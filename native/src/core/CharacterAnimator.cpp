@@ -1370,9 +1370,18 @@ void CharacterAnimator::applyProceduralIK(
 ) const {
   if (!overlay || !target_ || target_->nodes.empty() || overlay->koProgress > 0.001f) return;
 
-  const float crouch = std::clamp(overlay->crouchWeight, 0.0f, 1.0f);
+  const float cowerW = std::clamp(overlay->cowerWeight, 0.0f, 1.0f);
+  const float crouch = std::clamp(std::max(overlay->crouchWeight, cowerW * 0.78f), 0.0f, 1.0f);
   const float holdW = std::clamp(overlay->weaponHoldWeight, 0.0f, 1.0f);
-  if (crouch <= 0.005f && holdW <= 0.01f) return;
+  const float civActionW = std::max({
+    overlay->phoneLookWeight,
+    overlay->carryCupWeight,
+    overlay->carrySideWeight,
+    overlay->carryParcelWeight,
+    overlay->talkGestureWeight,
+    cowerW
+  });
+  if (crouch <= 0.005f && holdW <= 0.01f && civActionW <= 0.01f) return;
 
   auto findNode = [&](const char* canon) -> int32_t {
     auto it = canonicalToTargetNode_.find(canon);
@@ -1762,6 +1771,100 @@ void CharacterAnimator::applyProceduralIK(
         // Reset phalanx to rest local rotation before applying clean grip curl so source fist/open poses don't fight
         const glm::quat grippedLocal = glm::normalize(target_->nodes[bn].restR * glm::angleAxis(curlRad, fi.localAxis));
         localR[bn] = glm::normalize(glm::slerp(localR[bn], grippedLocal, sideW));
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 3. Living-City Civilian Two-Bone IK (PearPhone, Coffee Cup, Briefcase/Bag, Parcel, Conversation & Cower)
+  // ---------------------------------------------------------------------------
+  if (holdW <= 0.01f && civActionW > 0.01f) {
+    const int32_t spine2 = findNode("Spine2");
+    const int32_t neck   = findNode("Neck");
+    const int32_t head   = findNode("Head");
+    const int32_t rArm   = findNode("RightArm");
+    const int32_t rFore  = findNode("RightForeArm");
+    const int32_t rHand  = findNode("RightHand");
+    const int32_t lArm   = findNode("LeftArm");
+    const int32_t lFore  = findNode("LeftForeArm");
+    const int32_t lHand  = findNode("LeftHand");
+
+    if (spine2 >= 0) {
+      const glm::vec3 sp2C = qToCanon * worldPos[spine2];
+      const float t = overlay->timeSec + overlay->seed;
+
+      if (cowerW > 0.01f) {
+        // Defensive cower: hunch upper spine + raise both hands to shield head
+        rotateBoneWorld(spine2, glm::angleAxis(+0.42f * cowerW, qFromCanon * glm::vec3(1.0f, 0.0f, 0.0f)), 1.0f);
+        if (head >= 0) rotateBoneWorld(head, glm::angleAxis(+0.35f * cowerW, qFromCanon * glm::vec3(1.0f, 0.0f, 0.0f)), 1.0f);
+        const glm::vec3 spNowC = qToCanon * worldPos[spine2];
+        if (rArm >= 0 && rFore >= 0 && rHand >= 0) {
+          const glm::vec3 tgtR = qFromCanon * (spNowC + glm::vec3(-0.13f, +0.23f, +0.16f) * unitScale);
+          const glm::vec3 polR = worldPos[rArm] + qFromCanon * glm::vec3(-0.24f, -0.32f, +0.12f) * unitScale;
+          solveTwoBoneIK(rArm, rFore, rHand, tgtR, polR, cowerW);
+        }
+        if (lArm >= 0 && lFore >= 0 && lHand >= 0) {
+          const glm::vec3 tgtL = qFromCanon * (spNowC + glm::vec3(+0.13f, +0.23f, +0.16f) * unitScale);
+          const glm::vec3 polL = worldPos[lArm] + qFromCanon * glm::vec3(+0.24f, -0.32f, +0.12f) * unitScale;
+          solveTwoBoneIK(lArm, lFore, lHand, tgtL, polL, cowerW);
+        }
+      } else {
+        const float phoneW  = std::clamp(overlay->phoneLookWeight, 0.0f, 1.0f);
+        const float cupW    = std::clamp(overlay->carryCupWeight, 0.0f, 1.0f);
+        const float sideW   = std::clamp(overlay->carrySideWeight, 0.0f, 1.0f);
+        const float parcelW = std::clamp(overlay->carryParcelWeight, 0.0f, 1.0f);
+        const float talkW   = std::clamp(overlay->talkGestureWeight, 0.0f, 1.0f);
+
+        if (phoneW > 0.01f) {
+          // Glance down at glowing PearPhone held in right hand
+          if (neck >= 0) rotateBoneWorld(neck, glm::angleAxis(+0.20f * phoneW, qFromCanon * glm::vec3(1.0f, 0.0f, 0.0f)), 1.0f);
+          if (head >= 0) rotateBoneWorld(head, glm::angleAxis(+0.28f * phoneW, qFromCanon * glm::vec3(1.0f, 0.0f, 0.0f)), 1.0f);
+          if (rArm >= 0 && rFore >= 0 && rHand >= 0) {
+            const glm::vec3 tgtR = qFromCanon * (sp2C + glm::vec3(-0.09f, -0.02f, +0.27f) * unitScale);
+            const glm::vec3 polR = worldPos[rArm] + qFromCanon * glm::vec3(-0.22f, -0.44f, -0.08f) * unitScale;
+            solveTwoBoneIK(rArm, rFore, rHand, tgtR, polR, phoneW);
+          }
+        } else if (parcelW > 0.01f) {
+          // Two-handed courier parcel box carry at waist height
+          if (rArm >= 0 && rFore >= 0 && rHand >= 0) {
+            const glm::vec3 tgtR = qFromCanon * (sp2C + glm::vec3(-0.14f, -0.15f, +0.26f) * unitScale);
+            const glm::vec3 polR = worldPos[rArm] + qFromCanon * glm::vec3(-0.26f, -0.40f, -0.10f) * unitScale;
+            solveTwoBoneIK(rArm, rFore, rHand, tgtR, polR, parcelW);
+          }
+          if (lArm >= 0 && lFore >= 0 && lHand >= 0) {
+            const glm::vec3 tgtL = qFromCanon * (sp2C + glm::vec3(+0.14f, -0.15f, +0.26f) * unitScale);
+            const glm::vec3 polL = worldPos[lArm] + qFromCanon * glm::vec3(+0.26f, -0.40f, -0.10f) * unitScale;
+            solveTwoBoneIK(lArm, lFore, lHand, tgtL, polL, parcelW);
+          }
+        } else if (cupW > 0.01f && rArm >= 0 && rFore >= 0 && rHand >= 0) {
+          // Steady right-hand takeout coffee carry (occasional sip motion!)
+          const float sipCycle = std::max(0.0f, std::sin(t * 0.55f) - 0.82f) / 0.18f;
+          const glm::vec3 cupOff = glm::mix(glm::vec3(-0.14f, -0.08f, +0.23f), glm::vec3(-0.04f, +0.16f, +0.20f), sipCycle);
+          const glm::vec3 tgtR = qFromCanon * (sp2C + cupOff * unitScale);
+          const glm::vec3 polR = worldPos[rArm] + qFromCanon * glm::vec3(-0.24f, -0.42f, -0.08f) * unitScale;
+          solveTwoBoneIK(rArm, rFore, rHand, tgtR, polR, cupW);
+        } else if (sideW > 0.01f && rArm >= 0 && rFore >= 0 && rHand >= 0) {
+          // Outward hip clearance for leather briefcase / luxury shopping bag
+          const glm::vec3 tgtR = qFromCanon * (sp2C + glm::vec3(-0.25f, -0.43f, +0.03f) * unitScale);
+          const glm::vec3 polR = worldPos[rArm] + qFromCanon * glm::vec3(-0.30f, -0.22f, -0.14f) * unitScale;
+          solveTwoBoneIK(rArm, rFore, rHand, tgtR, polR, sideW * 0.72f);
+        }
+
+        if (talkW > 0.01f) {
+          // Natural sidewalk conversation head nods/turns & expressive left-hand gesture
+          const float nod = std::sin(t * 2.4f) * 0.09f * talkW;
+          const float yawLook = std::sin(t * 1.15f + 1.1f) * 0.14f * talkW;
+          if (head >= 0) {
+            rotateBoneWorld(head, glm::angleAxis(nod, qFromCanon * glm::vec3(1.0f, 0.0f, 0.0f)), 1.0f);
+            rotateBoneWorld(head, glm::angleAxis(yawLook, glm::vec3(0.0f, 1.0f, 0.0f)), 1.0f);
+          }
+          if (lArm >= 0 && lFore >= 0 && lHand >= 0 && parcelW <= 0.01f) {
+            const float gWave = 0.5f + 0.5f * std::sin(t * 1.85f);
+            const glm::vec3 tgtL = qFromCanon * (sp2C + glm::vec3(+0.16f + 0.05f * gWave, -0.14f + 0.08f * gWave, +0.22f) * unitScale);
+            const glm::vec3 polL = worldPos[lArm] + qFromCanon * glm::vec3(+0.26f, -0.42f, -0.10f) * unitScale;
+            solveTwoBoneIK(lArm, lFore, lHand, tgtL, polL, talkW * (0.35f + 0.45f * gWave));
+          }
+        }
       }
     }
   }

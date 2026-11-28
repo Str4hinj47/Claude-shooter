@@ -32,6 +32,8 @@ struct DynamicPropPose {
   glm::quat rotation{1.0f, 0.0f, 0.0f, 0.0f};
   glm::vec3 halfExtents{0.35f};
   glm::vec3 color{0.7f, 0.5f, 0.3f};
+  float emissive = 0.0f;
+  float roughness = 0.78f;
 };
 
 /**

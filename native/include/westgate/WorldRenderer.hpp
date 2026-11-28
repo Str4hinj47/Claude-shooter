@@ -16,7 +16,7 @@
 
 namespace westgate {
 
-constexpr size_t kMaxSkinSlots = 128;
+constexpr size_t kMaxSkinSlots = 192;
 constexpr size_t kMaxPointLights = 24;
 constexpr size_t kNumHouseGlbs = 12;
 
@@ -58,6 +58,8 @@ enum class SkinnedPartKind : uint8_t {
   Sports = 10,
   DogHusky = 11,
   Deer = 12,
+  Delivery = 13,
+  Firefighter = 14,
 };
 
 struct SkinnedRenderCharacter {
@@ -68,6 +70,7 @@ struct SkinnedRenderCharacter {
   const std::array<glm::mat4, kMaxSkinBones>* palette = nullptr;
   glm::quat extraLocalRot{1.0f, 0.0f, 0.0f, 0.0f};
   float uniformScale = 1.0f;
+  uint8_t variantIdx = 0;
 };
 
 struct WorldRenderAssets {
@@ -83,8 +86,18 @@ struct WorldRenderAssets {
   const GltfModel* militaryModel = nullptr;
   const GltfModel* constructionModel = nullptr;
   const GltfModel* sportsModel = nullptr;
+  const GltfModel* deliveryModel = nullptr;
+  const GltfModel* firefighterModel = nullptr;
   const GltfModel* dogHuskyModel = nullptr;
   const GltfModel* deerModel = nullptr;
+
+  // Multi-variant PBR wardrobe & skin-diversity bind groups per civilian archetype
+  std::vector<const GltfModel*> civilianVariants;
+  std::vector<const GltfModel*> deliveryVariants;
+  std::vector<const GltfModel*> businessVariants;
+  std::vector<const GltfModel*> sportsVariants;
+  std::vector<const GltfModel*> constructionVariants;
+  std::vector<const GltfModel*> firefighterVariants;
 };
 
 class WorldRenderer {
@@ -216,6 +229,7 @@ private:
     uint32_t indexOffset = 0;
     uint32_t indexCount = 0;
     WGPUBindGroup texBindGroup = nullptr;
+    std::vector<WGPUBindGroup> variantBindGroups;
   };
 
   struct SkinnedMeshGpu {
@@ -224,6 +238,7 @@ private:
     std::vector<SkinnedSubmesh> submeshes;
     std::vector<GpuTextureBinding> ownedTextures;
     std::vector<WGPUBindGroup> ownedBindGroups;
+    std::unordered_map<uint64_t, WGPUTextureView> texHashCache;
   };
 
   struct SkinSlot {
@@ -278,6 +293,7 @@ private:
   );
   bool loadGlbUnitBoxBatch(WgpuContext& ctx, const std::string& glbPath, uint32_t maxInstances, InstancedGlbBatch& outBatch);
   void buildSkinnedMesh(WgpuContext& ctx, const GltfModel& model, SkinnedMeshGpu& outMesh);
+  void addSkinnedMeshVariant(WgpuContext& ctx, const GltfModel& variantModel, SkinnedMeshGpu& ioMesh);
   GpuTextureBinding createRgbaTexture(WgpuContext& ctx, uint32_t w, uint32_t h, const uint8_t* rgba8, bool createDefaultMatBg = false);
   WGPUBindGroup createPbrMatBindGroup(
     WgpuContext& ctx,
@@ -417,6 +433,8 @@ private:
   SkinnedMeshGpu militaryGpu_;
   SkinnedMeshGpu constructionGpu_;
   SkinnedMeshGpu sportsGpu_;
+  SkinnedMeshGpu deliveryGpu_;
+  SkinnedMeshGpu firefighterGpu_;
   SkinnedMeshGpu dogHuskyGpu_;
   SkinnedMeshGpu deerGpu_;
 

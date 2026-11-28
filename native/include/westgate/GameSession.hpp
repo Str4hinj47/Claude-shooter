@@ -104,6 +104,27 @@ enum class NpcModelKind : uint8_t {
   Military = 4,
   Construction = 5,
   Sports = 6,
+  Delivery = 7,
+  Firefighter = 8,
+};
+
+enum class CivilianPropKind : uint8_t {
+  None = 0,
+  Phone = 1,
+  Coffee = 2,
+  Briefcase = 3,
+  ShoppingBag = 4,
+  Parcel = 5,
+};
+
+enum class CivilianActivity : uint8_t {
+  Strolling = 0,
+  BriskCommute = 1,
+  Jogging = 2,
+  Conversing = 3,
+  CheckingPhone = 4,
+  WindowShopping = 5,
+  Cowering = 6,
 };
 
 enum class EnemyRole : uint8_t {
@@ -316,6 +337,14 @@ struct NpcEntity {
   float samplePos = 0.0f;
   bool forward = true;
   glm::vec3 homePos{0.0f};
+  uint8_t variantIdx = 0;
+  float heightScale = 1.0f;
+  float walkSpeed = 1.52f;
+  float sidewalkOffset = 6.5f;
+  CivilianPropKind carriedProp = CivilianPropKind::None;
+  CivilianActivity activity = CivilianActivity::Strolling;
+  float activityTimer = 0.0f;
+  int socialPartnerId = -1;
 };
 
 struct IronPitFighterDef {

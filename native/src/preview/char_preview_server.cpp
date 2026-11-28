@@ -164,11 +164,21 @@ struct PreviewStudioAssets {
 
   GltfModel bizBaseModel;
   GltfModel vossModel;
+  GltfModel civBaseModel;
+  GltfModel delBaseModel;
+  GltfModel sptBaseModel;
+  GltfModel conBaseModel;
+  GltfModel firBaseModel;
   GltfModel bodyModel;
   GltfModel shortsModel;
   GltfModel hairModel;
 
   CharacterAnimator vossAnim;
+  CharacterAnimator civAnim;
+  CharacterAnimator delAnim;
+  CharacterAnimator sptAnim;
+  CharacterAnimator conAnim;
+  CharacterAnimator firAnim;
   CharacterAnimator bodyAnim;
   CharacterAnimator shortsAnim;
   CharacterAnimator hairAnim;
@@ -181,6 +191,7 @@ struct PreviewStudioAssets {
 
   mutable std::mutex suitCacheMutex;
   mutable std::unordered_map<std::string, ByteBuffer> cachedSuitTexBins;
+  mutable std::unordered_map<std::string, ByteBuffer> cachedCivRigBins;
 
   bool init(const std::filesystem::path& root) {
     repoRoot = root;
@@ -246,6 +257,18 @@ struct PreviewStudioAssets {
     bodyAnim.initForTarget(bodyModel);
     if (!shortsModel.primitives.empty()) shortsAnim.initForTarget(shortsModel);
     if (!hairModel.primitives.empty()) hairAnim.initForTarget(hairModel);
+
+    auto loadCivBase = [&](const char* rel, GltfModel& mdl, CharacterAnimator& anim) {
+      if (GltfAssetLoader::loadGlb((pub / rel).string(), mdl, true, nullptr)) {
+        CharacterTailor::polishCharacterModel(mdl);
+        anim.initForTarget(mdl);
+      }
+    };
+    loadCivBase("characters/civilian.glb", civBaseModel, civAnim);
+    loadCivBase("characters/delivery.glb", delBaseModel, delAnim);
+    loadCivBase("characters/sports.glb", sptBaseModel, sptAnim);
+    loadCivBase("characters/construction.glb", conBaseModel, conAnim);
+    loadCivBase("characters/firefighter.glb", firBaseModel, firAnim);
 
     // Pre-encode Julian Voss Rig ("RIG1")
     cachedVossRigBin.writeU32(0x52494731u);
@@ -332,6 +355,60 @@ struct PreviewStudioAssets {
     return cachedSuitTexBins.emplace(presetId, std::move(buf)).first->second;
   }
 
+  const ByteBuffer& getOrBuildCivilianRigBin(const std::string& civId) const {
+    std::lock_guard<std::mutex> lock(suitCacheMutex);
+    auto it = cachedCivRigBins.find(civId);
+    if (it != cachedCivRigBins.end()) return it->second;
+
+    const auto& allVars = CharacterTailor::civilianVariants();
+    const CivilianVariantDef* found = allVars.empty() ? nullptr : &allVars.front();
+    for (const auto& v : allVars) {
+      if (v.id == civId) { found = &v; break; }
+    }
+    if (!found) return cachedVossRigBin;
+
+    const GltfModel* baseMdl = &civBaseModel;
+    switch (found->archetype) {
+      case CivilianArchetypeKind::UrbanCasual:   baseMdl = &civBaseModel; break;
+      case CivilianArchetypeKind::StreetFlannel: baseMdl = &delBaseModel; break;
+      case CivilianArchetypeKind::CorporateExec: baseMdl = &bizBaseModel; break;
+      case CivilianArchetypeKind::CoastalAthlete:baseMdl = &sptBaseModel; break;
+      case CivilianArchetypeKind::HarborTrades:  baseMdl = &conBaseModel; break;
+      case CivilianArchetypeKind::FireRescue:    baseMdl = &firBaseModel; break;
+    }
+    if (baseMdl->primitives.empty()) return cachedVossRigBin;
+
+    GltfModel tailored;
+    CharacterTailor::applyCivilianTailoring(*baseMdl, tailored, repoRoot / "public", found->archetype, found->variantIdx);
+
+    ByteBuffer buf;
+    buf.writeU32(0x52494731u);
+    buf.writeU32(1u);
+    buf.writeF32(3.14159265f);
+    appendGltfPartToRigBuffer(tailored, glm::vec4(1.0f), buf);
+    return cachedCivRigBins.emplace(civId, std::move(buf)).first->second;
+  }
+
+  const CharacterAnimator& resolveSinglePartAnim(const std::string& rigStr) const {
+    if (rigStr.rfind("civ:", 0) == 0) {
+      const std::string civId = rigStr.substr(4);
+      for (const auto& v : CharacterTailor::civilianVariants()) {
+        if (v.id == civId) {
+          switch (v.archetype) {
+            case CivilianArchetypeKind::UrbanCasual:   return civAnim;
+            case CivilianArchetypeKind::StreetFlannel: return delAnim;
+            case CivilianArchetypeKind::CorporateExec: return vossAnim;
+            case CivilianArchetypeKind::CoastalAthlete:return sptAnim;
+            case CivilianArchetypeKind::HarborTrades:  return conAnim;
+            case CivilianArchetypeKind::FireRescue:    return firAnim;
+          }
+        }
+      }
+      return civAnim;
+    }
+    return vossAnim;
+  }
+
   ByteBuffer bakeAnimationPacket(const std::unordered_map<std::string, std::string>& q) const {
     const auto getStr = [&](const char* k, const char* def) -> std::string {
       auto it = q.find(k);
@@ -342,7 +419,9 @@ struct PreviewStudioAssets {
       return (it != q.end() && !it->second.empty()) ? std::atoi(it->second.c_str()) : def;
     };
 
-    const bool isVoss = (getStr("rig", "voss") != "brawler");
+    const std::string rigStr = getStr("rig", "voss");
+    const bool isVoss = (rigStr != "brawler");
+    const CharacterAnimator& singleAnim = resolveSinglePartAnim(rigStr);
     const std::string reqAnim = getStr("anim", "Idle");
     const bool hasWeapon = (getInt("hasWeapon", 1) != 0);
     const int weaponSlot = std::clamp(getInt("weaponSlot", 2), 1, 6);
@@ -360,6 +439,7 @@ struct PreviewStudioAssets {
     float sprintLean = 0.0f;
     float crouchWeight = 0.0f;
     float airWeight = 0.0f;
+    float phoneW = 0.0f, cupW = 0.0f, parcelW = 0.0f, talkW = 0.0f, cowerW = 0.0f;
     bool presetAim = forceAim;
     bool isFireLoop = false;
     bool isReloadLoop = false;
@@ -370,6 +450,16 @@ struct PreviewStudioAssets {
       baseClipId = "Walk"; baseIdleWeight = 0.15f;
     } else if (reqAnim == "Run") {
       baseClipId = "Run"; baseIdleWeight = 0.10f; sprintLean = 0.92f;
+    } else if (reqAnim == "CivPhone") {
+      baseClipId = "Walk"; baseIdleWeight = 0.15f; phoneW = 1.0f;
+    } else if (reqAnim == "CivCoffee") {
+      baseClipId = "Walk"; baseIdleWeight = 0.15f; cupW = 0.92f;
+    } else if (reqAnim == "CivParcel") {
+      baseClipId = "Walk"; baseIdleWeight = 0.15f; parcelW = 0.96f;
+    } else if (reqAnim == "CivTalk") {
+      baseClipId = "Idle"; baseIdleWeight = 0.85f; talkW = 0.90f;
+    } else if (reqAnim == "CivCower") {
+      baseClipId = "Idle"; baseIdleWeight = 0.30f; cowerW = 1.0f;
     } else if (reqAnim == "CrouchIdle") {
       baseClipId = "Idle"; crouchWeight = 1.0f;
     } else if (reqAnim == "CrouchWalk") {
@@ -489,6 +579,11 @@ struct PreviewStudioAssets {
       ov.weaponMagLocal = weapMount.magPos;
       ov.outWeaponGripLocalPos = &localWeapPos;
       ov.outWeaponLocalRot = &localWeapRot;
+      ov.phoneLookWeight = phoneW;
+      ov.carryCupWeight = cupW;
+      ov.carryParcelWeight = parcelW;
+      ov.talkGestureWeight = talkW;
+      ov.cowerWeight = cowerW;
 
       const float sampleT = (isFireLoop || isReloadLoop)
         ? std::fmod(tSec, std::max(0.01f, srcClip.duration))
@@ -499,11 +594,11 @@ struct PreviewStudioAssets {
       const glm::mat4 charWorld = glm::mat4_cast(charRot);
 
       if (isVoss) {
-        vossAnim.evaluateClip(srcClip, sampleT, pal0, &ov);
+        singleAnim.evaluateClip(srcClip, sampleT, pal0, &ov);
         out.writeFloats(reinterpret_cast<const float*>(pal0.data()), kMaxSkinBones * 16u);
 
         for (int bi = 0; bi < 6; ++bi) {
-          const glm::vec3 lp = vossAnim.animatedBonePos(markerNames[bi], pal0, {0.0f, 1.0f, 0.0f});
+          const glm::vec3 lp = singleAnim.animatedBonePos(markerNames[bi], pal0, {0.0f, 1.0f, 0.0f});
           const glm::vec3 wp = glm::vec3(charWorld * glm::vec4(lp, 1.0f));
           out.writeF32(wp.x); out.writeF32(wp.y); out.writeF32(wp.z);
         }
@@ -648,9 +743,15 @@ void handleClient(int clientFd, const PreviewStudioAssets* studio) {
     sendResponse(clientFd, 200, "OK", "text/html; charset=utf-8", html.data(), html.size());
   } else if (path == "/api/rig.bin") {
     const auto q = parseQuery(query);
-    const bool brawler = (q.count("rig") && q.at("rig") == "brawler");
-    const auto& bin = brawler ? studio->cachedBrawlerRigBin : studio->cachedVossRigBin;
-    sendResponse(clientFd, 200, "OK", "application/octet-stream", bin.data.data(), bin.data.size());
+    const std::string rigVal = q.count("rig") ? q.at("rig") : "voss";
+    if (rigVal == "brawler") {
+      sendResponse(clientFd, 200, "OK", "application/octet-stream", studio->cachedBrawlerRigBin.data.data(), studio->cachedBrawlerRigBin.data.size());
+    } else if (rigVal.rfind("civ:", 0) == 0) {
+      const auto& bin = studio->getOrBuildCivilianRigBin(rigVal.substr(4));
+      sendResponse(clientFd, 200, "OK", "application/octet-stream", bin.data.data(), bin.data.size());
+    } else {
+      sendResponse(clientFd, 200, "OK", "application/octet-stream", studio->cachedVossRigBin.data.data(), studio->cachedVossRigBin.data.size());
+    }
   } else if (path == "/api/suit.bin") {
     const auto q = parseQuery(query);
     const std::string suitId = q.count("suit") ? q.at("suit") : "noir";

@@ -42,6 +42,14 @@ struct CharacterPoseOverlay {
   glm::vec3 weaponMagLocal{0.00f, -0.055f, 0.130f};
   glm::vec3* outWeaponGripLocalPos = nullptr;
   glm::quat* outWeaponLocalRot = nullptr;
+
+  // Living-City Civilian IK & Upper-Body Activity Overlays
+  float phoneLookWeight = 0.0f;    // Right hand holds PearPhone in front of chest + head looks down
+  float carryCupWeight = 0.0f;     // Right hand holds takeout coffee cup level in front of ribs
+  float carrySideWeight = 0.0f;    // Right hand clears hip slightly for briefcase / shopping bag
+  float carryParcelWeight = 0.0f;  // Two-handed waist cradle for Westgate Express parcel box
+  float talkGestureWeight = 0.0f;  // Animated sidewalk conversation hand gestures & head nods
+  float cowerWeight = 0.0f;        // Defensive crouch + both hands shielding head during gunfire
 };
 
 /**

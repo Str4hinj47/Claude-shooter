@@ -374,7 +374,8 @@
         <button id="btnHasWeapon" class="hasWep active" onclick="setHasWeapon(true)">WEAPON EQUIPPED</button>
       </div>
       <div class="deckTabs">
-        <button id="tabBtnAnim" class="active" onclick="switchTab('anim')">Animations (22)</button>
+        <button id="tabBtnAnim" class="active" onclick="switchTab('anim')">Animations</button>
+        <button id="tabBtnCiv" onclick="switchTab('civ')">Civilians (25)</button>
         <button id="tabBtnWep" onclick="switchTab('wep')">Weapons (6)</button>
         <button id="tabBtnRig" onclick="switchTab('rig')">Suits (10)</button>
       </div>
@@ -388,12 +389,24 @@
           <div class="animGrid" id="animGroupLoco"></div>
         </div>
         <div>
+          <div class="secTitle">Living-City Civilian Activities</div>
+          <div class="animGrid" id="animGroupCiv"></div>
+        </div>
+        <div>
           <div class="secTitle">Firearm Poses &amp; Actions</div>
           <div class="animGrid" id="animGroupGun"></div>
         </div>
         <div>
           <div class="secTitle">Hand-to-Hand / Iron Pit CQC</div>
           <div class="animGrid" id="animGroupCqc"></div>
+        </div>
+      </div>
+
+      <!-- TAB 1B: 25 DIVERSE CIVILIANS -->
+      <div id="tabCiv" class="tabPanel">
+        <div>
+          <div class="secTitle">Westgate Bay Pedestrian Cast — 6 Archetypes · 25 PBR Presets</div>
+          <div class="weaponList" id="civList"></div>
         </div>
       </div>
 
@@ -497,6 +510,13 @@ const ANIM_GROUPS = {
     { id: 'CrouchWalk',  label: 'Crouch Walk' },
     { id: 'Airborne',    label: 'Jump / Air' },
   ],
+  civ: [
+    { id: 'CivPhone',    label: 'Check PearPhone' },
+    { id: 'CivCoffee',   label: 'Takeout Coffee' },
+    { id: 'CivParcel',   label: 'Express Parcel' },
+    { id: 'CivTalk',     label: 'Sidewalk Chat' },
+    { id: 'CivCower',    label: 'Gunfire Cower' },
+  ],
   gun: [
     { id: 'WeaponIdle',  label: 'Weapon Ready' },
     { id: 'AimStand',    label: 'ADS Aim (Stand)' },
@@ -541,6 +561,39 @@ const SUIT_PRESETS = [
   { id: 'cobalt',        name: 'Cobalt Executive',     sub: 'Royal Slate-Blue · White Shirt · Crimson Tie',   suit: '#243f66', tie: '#941c24', glove: 'Obsidian Leather' },
 ];
 
+const CIVILIAN_PRESETS = [
+  { id: 'civ_charcoal_henley',  name: 'Charcoal Wool Overshirt',  sub: 'Urban Casual · Indigo Raw Denim · Fitzpatrick II',   col: '#3f454f', acc: '#2a4668', cat: 'Urban' },
+  { id: 'civ_camel_suede',      name: 'Camel Suede Bomber',       sub: 'Urban Casual · Faded Blue Jeans · Fitzpatrick IV',   col: '#b58354', acc: '#5c7ea3', cat: 'Urban' },
+  { id: 'civ_olive_field',      name: 'Olive Canvas Field Jacket',sub: 'Urban Casual · Dark Selvedge · Fitzpatrick I',       col: '#44523c', acc: '#1e293b', cat: 'Urban' },
+  { id: 'civ_burgundy_cord',    name: 'Burgundy Corduroy Blazer', sub: 'Urban Casual · Slate Chinos · Fitzpatrick V',        col: '#662532', acc: '#3a3d45', cat: 'Urban' },
+  { id: 'civ_navy_harrington',  name: 'Navy Harrington Jacket',   sub: 'Urban Casual · Khaki Chinos · Fitzpatrick III',      col: '#223654', acc: '#b8a382', cat: 'Urban' },
+  { id: 'civ_obsidian_leather', name: 'Obsidian Moto Jacket',     sub: 'Urban Casual · Black Denim · Fitzpatrick IV',        col: '#24272e', acc: '#8f242c', cat: 'Urban' },
+
+  { id: 'flannel_crimson',      name: 'Crimson Lumberjack Plaid', sub: 'Street Flannel · Charcoal Beanie · Fitzpatrick II',  col: '#b8292f', acc: '#2b2e36', cat: 'Street' },
+  { id: 'flannel_forest',       name: 'Forest & Gold Flannel',    sub: 'Street Flannel · Olive Beanie · Fitzpatrick IV',     col: '#2c593d', acc: '#c79b3b', cat: 'Street' },
+  { id: 'flannel_cobalt',       name: 'Pacific Cobalt Check',     sub: 'Street Flannel · Navy Beanie · Fitzpatrick I',       col: '#2c588f', acc: '#dce4ee', cat: 'Street' },
+  { id: 'flannel_ochre',        name: 'Mustard Ochre Flannel',    sub: 'Street Flannel · Burgundy Beanie · Fitzpatrick VI',  col: '#bf862b', acc: '#59222b', cat: 'Street' },
+  { id: 'courier_express',      name: 'Westgate Express Courier', sub: 'Uniform Shirt · Express Cap · Fitzpatrick III',      col: '#236478', acc: '#e09f2d', cat: 'Courier' },
+
+  { id: 'exec_banker_grey',     name: "Downtown Banker's Grey",   sub: 'Corporate Exec · Bare Hands · Fitzpatrick II',       col: '#58606d', acc: '#1f3558', cat: 'Exec' },
+  { id: 'exec_sand_linen',      name: 'Riviera Sandstone Linen',  sub: 'Sovereign Hills · Bare Hands · Fitzpatrick IV',      col: '#c4b296', acc: '#b5493a', cat: 'Exec' },
+  { id: 'exec_mid_blue',        name: 'Pacific Executive Blue',   sub: 'Corporate Exec · Bare Hands · Fitzpatrick V',        col: '#2b4770', acc: '#b88d32', cat: 'Exec' },
+  { id: 'exec_taupe_tweed',     name: 'Sovereign Taupe Tweed',    sub: 'Sovereign Hills · Bare Hands · Fitzpatrick I',       col: '#6e6256', acc: '#264736', cat: 'Exec' },
+  { id: 'exec_slate_plum',      name: 'Financial Slate Suit',     sub: 'Corporate Exec · Bare Hands · Fitzpatrick III',      col: '#3b424f', acc: '#592842', cat: 'Exec' },
+
+  { id: 'jogger_cobalt',        name: 'Coastal Track Runner',     sub: 'Cobalt Tech Singlet · Sneakers · Fitzpatrick II',    col: '#225ea8', acc: '#f0f4f8', cat: 'Jogger' },
+  { id: 'jogger_crimson',       name: 'Mirror Park Sprinter',     sub: 'Crimson Singlet · Gold Trim · Fitzpatrick V',        col: '#b82834', acc: '#f2c641', cat: 'Jogger' },
+  { id: 'jogger_emerald',       name: 'Venice Canal Jogger',      sub: 'Emerald Singlet · Sneakers · Fitzpatrick IV',        col: '#267a5c', acc: '#e6ecea', cat: 'Jogger' },
+  { id: 'beach_swimmer',        name: 'Del Sol Beach Swimmer',    sub: 'Coastline Only · Teal Trunks · Fitzpatrick III',     col: '#1e6b9e', acc: '#d9a989', cat: 'Beach' },
+
+  { id: 'trades_hivis',         name: 'Seaport Dock Supervisor',  sub: 'Steel Workshirt · Yellow Hardhat · Fitz III',        col: '#3b6998', acc: '#e8c42a', cat: 'Harbor' },
+  { id: 'trades_orange',        name: 'Municipal Road Crew',      sub: 'Rust Flannel · Orange Hardhat · Fitz V',             col: '#8f422c', acc: '#e06224', cat: 'Harbor' },
+  { id: 'trades_olive',         name: 'Harbor Rigging Mechanic',  sub: 'Olive Workshirt · White Hardhat · Fitz IV',          col: '#4a5940', acc: '#e6e8ec', cat: 'Harbor' },
+
+  { id: 'rescue_turnout',       name: 'WGFR Engine Firefighter',  sub: 'Navy Turnout · Reflective Lime · Yellow Helmet',     col: '#242b38', acc: '#d8e63a', cat: 'Fire' },
+  { id: 'rescue_battalion',     name: 'WGFR Battalion Chief',     sub: 'Slate Turnout · Red Chief Helmet · Fitz IV',         col: '#333946', acc: '#bd2428', cat: 'Fire' },
+];
+
 const state = {
   rig: 'voss',
   suitId: 'noir',
@@ -565,9 +618,11 @@ const state = {
 
 function switchTab(tab) {
   document.getElementById('tabAnim').classList.toggle('active', tab === 'anim');
+  document.getElementById('tabCiv').classList.toggle('active', tab === 'civ');
   document.getElementById('tabWep').classList.toggle('active', tab === 'wep');
   document.getElementById('tabRig').classList.toggle('active', tab === 'rig');
   document.getElementById('tabBtnAnim').classList.toggle('active', tab === 'anim');
+  document.getElementById('tabBtnCiv').classList.toggle('active', tab === 'civ');
   document.getElementById('tabBtnWep').classList.toggle('active', tab === 'wep');
   document.getElementById('tabBtnRig').classList.toggle('active', tab === 'rig');
 }
@@ -585,6 +640,7 @@ function initUi() {
     });
   };
   makeAnimBtns('animGroupLoco', ANIM_GROUPS.loco);
+  makeAnimBtns('animGroupCiv',  ANIM_GROUPS.civ);
   makeAnimBtns('animGroupGun',  ANIM_GROUPS.gun);
   makeAnimBtns('animGroupCqc',  ANIM_GROUPS.cqc);
 
@@ -611,6 +667,20 @@ function initUi() {
                    <span class="badge">${s.glove}</span>`;
     b.onclick = () => selectSuit(s.id);
     sList.appendChild(b);
+  });
+
+  const cList = document.getElementById('civList');
+  CIVILIAN_PRESETS.forEach(c => {
+    const b = document.createElement('button');
+    b.className = 'wepItem' + (state.rig === ('civ:' + c.id) ? ' active' : '');
+    b.dataset.civ = c.id;
+    b.innerHTML = `<div style="display:flex;align-items:center;gap:10px;">
+                     <span style="display:inline-flex;width:24px;height:24px;border-radius:5px;border:1.5px solid rgba(255,255,255,0.35);background:linear-gradient(135deg, ${c.col} 62%, ${c.acc} 62%);flex-shrink:0;"></span>
+                     <div><div class="wTitle">${c.name}</div><div class="wSub">${c.sub}</div></div>
+                   </div>
+                   <span class="badge">${c.cat}</span>`;
+    b.onclick = () => selectCivilian(c.id);
+    cList.appendChild(b);
   });
 
   document.getElementById('scrubber').addEventListener('input', (e) => {
@@ -676,11 +746,30 @@ async function setRig(rigName) {
   state.rig = rigName;
   document.getElementById('btnRigVoss').classList.toggle('active', rigName === 'voss');
   document.getElementById('btnRigBrawler').classList.toggle('active', rigName === 'brawler');
+  document.querySelectorAll('[data-civ]').forEach(el => {
+    el.classList.toggle('active', ('civ:' + el.dataset.civ) === rigName);
+  });
   await ensureRigLoaded(rigName);
   if (rigName === 'voss') {
     await applySuitPresetGpu(state.suitId);
   }
   await fetchAnimClip();
+}
+
+async function selectCivilian(civId) {
+  if (state.hasWeapon) {
+    state.hasWeapon = false;
+    document.getElementById('btnNoWeapon').classList.add('active');
+    document.getElementById('btnHasWeapon').classList.remove('active');
+    document.getElementById('weaponPanelBlock').classList.add('disabledBlock');
+    updateWeaponLabel();
+  }
+  if (state.anim === 'WeaponIdle' || state.anim.startsWith('Aim') || state.anim === 'FireRecoil' || state.anim === 'Reload') {
+    state.anim = 'Walk';
+    document.querySelectorAll('[data-anim]').forEach(b => b.classList.toggle('active', b.dataset.anim === 'Walk'));
+    document.getElementById('stClip').textContent = 'Walk';
+  }
+  await setRig('civ:' + civId);
 }
 
 let suitReqToken = 0;
@@ -1848,11 +1937,16 @@ function renderFrame(now) {
   if (qp.get('wep') !== null) state.weaponSlot = parseInt(qp.get('wep'), 10);
   if (qp.get('aim') !== null) state.aim = parseInt(qp.get('aim'), 10);
   if (qp.get('fin') !== null) state.finish = parseInt(qp.get('fin'), 10);
+  if (qp.get('hasWeapon') !== null) state.hasWeapon = (parseInt(qp.get('hasWeapon'), 10) !== 0);
+  if (qp.get('rig')) state.rig = qp.get('rig');
   if (qp.get('anim')) state.anim = qp.get('anim');
   if (qp.get('hideui') === '1') {
     document.querySelectorAll('.hud-top, .drawer, .drawer-fab').forEach(el => { el.style.display = 'none'; });
   }
   initUi();
+  document.getElementById('btnNoWeapon').classList.toggle('active', !state.hasWeapon);
+  document.getElementById('btnHasWeapon').classList.toggle('active', state.hasWeapon);
+  document.getElementById('weaponPanelBlock').classList.toggle('disabledBlock', !state.hasWeapon);
   updateWeaponLabel();
   try {
     const dbg = gl.getExtension('WEBGL_debug_renderer_info');
@@ -1867,10 +1961,10 @@ function renderFrame(now) {
     });
     fetch('api/diag?info=' + encodeURIComponent(info)).catch(() => {});
   } catch (_) {}
-  await Promise.all([ensureRigLoaded('voss'), loadWeaponsGpu()]);
-  if (qp.get('suit') && qp.get('suit') !== 'noir') {
+  await Promise.all([ensureRigLoaded(state.rig), loadWeaponsGpu()]);
+  if (state.rig === 'voss' && qp.get('suit') && qp.get('suit') !== 'noir') {
     state.suitId = qp.get('suit');
-    await applySuitPreset(state.suitId);
+    await applySuitPresetGpu(state.suitId);
   }
   await fetchAnimClip();
   if (qp.get('oneshot') === '1') {

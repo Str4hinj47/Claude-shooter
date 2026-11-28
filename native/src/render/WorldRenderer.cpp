@@ -897,17 +897,35 @@ bool WorldRenderer::init(
   }
   buildPropAndVehicleBatches(ctx, world, assets.assetsRoot);
 
+  auto buildSkinnedWithVariants = [&](const GltfModel* fallbackModel,
+                                      const std::vector<const GltfModel*>& variants,
+                                      SkinnedMeshGpu& gpuMesh) {
+    if (!variants.empty() && variants[0]) {
+      buildSkinnedMesh(ctx, *variants[0], gpuMesh);
+      for (auto& sub : gpuMesh.submeshes) {
+        sub.variantBindGroups.push_back(sub.texBindGroup);
+      }
+      for (size_t vi = 1; vi < variants.size(); ++vi) {
+        if (variants[vi]) addSkinnedMeshVariant(ctx, *variants[vi], gpuMesh);
+      }
+    } else if (fallbackModel) {
+      buildSkinnedMesh(ctx, *fallbackModel, gpuMesh);
+    }
+  };
+
   if (assets.playerBody) buildSkinnedMesh(ctx, *assets.playerBody, playerBodyGpu_);
   if (assets.playerShorts) buildSkinnedMesh(ctx, *assets.playerShorts, playerShortsGpu_);
   if (assets.playerHair) buildSkinnedMesh(ctx, *assets.playerHair, playerHairGpu_);
-  if (assets.businessModel) buildSkinnedMesh(ctx, *assets.businessModel, businessGpu_);
-  if (assets.civilianModel) buildSkinnedMesh(ctx, *assets.civilianModel, civilianGpu_);
+  buildSkinnedWithVariants(assets.businessModel, assets.businessVariants, businessGpu_);
+  buildSkinnedWithVariants(assets.civilianModel, assets.civilianVariants, civilianGpu_);
   if (assets.policeModel) buildSkinnedMesh(ctx, *assets.policeModel, policeGpu_);
   if (assets.securityModel) buildSkinnedMesh(ctx, *assets.securityModel, securityGpu_);
   if (assets.vanguardSoldier) buildSkinnedMesh(ctx, *assets.vanguardSoldier, vanguardSoldierGpu_);
   if (assets.militaryModel) buildSkinnedMesh(ctx, *assets.militaryModel, militaryGpu_);
-  if (assets.constructionModel) buildSkinnedMesh(ctx, *assets.constructionModel, constructionGpu_);
-  if (assets.sportsModel) buildSkinnedMesh(ctx, *assets.sportsModel, sportsGpu_);
+  buildSkinnedWithVariants(assets.constructionModel, assets.constructionVariants, constructionGpu_);
+  buildSkinnedWithVariants(assets.sportsModel, assets.sportsVariants, sportsGpu_);
+  buildSkinnedWithVariants(assets.deliveryModel, assets.deliveryVariants, deliveryGpu_);
+  buildSkinnedWithVariants(assets.firefighterModel, assets.firefighterVariants, firefighterGpu_);
   if (assets.dogHuskyModel) buildSkinnedMesh(ctx, *assets.dogHuskyModel, dogHuskyGpu_);
   if (assets.deerModel) buildSkinnedMesh(ctx, *assets.deerModel, deerGpu_);
 
@@ -1840,7 +1858,7 @@ void WorldRenderer::buildPropAndVehicleBatches(WgpuContext& ctx, const WorldData
   markerInstVbo_ = createBufferWithData(ctx.device(), ctx.queue(), WGPUBufferUsage_Vertex, nullptr, markerCapacity_ * sizeof(InstanceAttrib));
   markerStaging_.reserve(markerCapacity_);
 
-  dynPropCapacity_ = 256;
+  dynPropCapacity_ = 512;
   dynPropInstVbo_ = createBufferWithData(ctx.device(), ctx.queue(), WGPUBufferUsage_Vertex, nullptr, dynPropCapacity_ * sizeof(InstanceAttrib));
   dynPropStaging_.reserve(dynPropCapacity_);
 
@@ -2203,6 +2221,78 @@ void WorldRenderer::buildSkinnedMesh(WgpuContext& ctx, const GltfModel& model, S
   }
 }
 
+void WorldRenderer::addSkinnedMeshVariant(WgpuContext& ctx, const GltfModel& variantModel, SkinnedMeshGpu& ioMesh) {
+  if (ioMesh.submeshes.empty() || variantModel.primitives.size() != ioMesh.submeshes.size()) return;
+
+  auto hashTexData = [](const GltfTextureData& td) -> uint64_t {
+    uint64_t h = 14695981039346656037ull;
+    h = (h ^ td.width) * 1099511628211ull;
+    h = (h ^ td.height) * 1099511628211ull;
+    h = (h ^ td.rgba8.size()) * 1099511628211ull;
+    const size_t n = td.rgba8.size();
+    const size_t step = std::max<size_t>(1, n / 4096);
+    for (size_t i = 0; i < n; i += step) {
+      h = (h ^ td.rgba8[i]) * 1099511628211ull;
+    }
+    return h;
+  };
+
+  std::unordered_map<int32_t, WGPUTextureView> texViewCache;
+  auto getTexView = [&](int32_t idx, WGPUTextureView fallback) -> WGPUTextureView {
+    if (idx < 0 || static_cast<size_t>(idx) >= variantModel.textures.size()) return fallback;
+    auto it = texViewCache.find(idx);
+    if (it != texViewCache.end()) return it->second;
+    const auto& td = variantModel.textures[idx];
+    if (td.width == 0 || td.height == 0 || td.rgba8.empty()) return fallback;
+    const uint64_t th = hashTexData(td);
+    auto hit = ioMesh.texHashCache.find(th);
+    if (hit != ioMesh.texHashCache.end()) {
+      texViewCache[idx] = hit->second;
+      return hit->second;
+    }
+    GpuTextureBinding gtb = createRgbaTexture(ctx, td.width, td.height, td.rgba8.data(), false);
+    ioMesh.ownedTextures.push_back(gtb);
+    ioMesh.texHashCache[th] = gtb.view;
+    texViewCache[idx] = gtb.view;
+    return gtb.view;
+  };
+
+  std::unordered_map<uint64_t, WGPUBindGroup> matBgCache;
+  for (size_t pi = 0; pi < variantModel.primitives.size(); ++pi) {
+    const auto& prim = variantModel.primitives[pi];
+    WGPUBindGroup texBg = ioMesh.submeshes[pi].texBindGroup;
+    if (prim.materialIndex >= 0 && static_cast<size_t>(prim.materialIndex) < variantModel.materials.size()) {
+      const auto& mat = variantModel.materials[prim.materialIndex];
+      const int32_t alb = mat.baseColorTexIndex;
+      const int32_t nrm = mat.normalTexIndex;
+      const int32_t mr  = mat.metallicRoughnessTexIndex;
+      const int32_t em  = mat.emissiveTexIndex;
+      if (alb >= 0 || nrm >= 0 || mr >= 0 || em >= 0) {
+        const uint64_t key =
+          (static_cast<uint64_t>(static_cast<uint16_t>(alb + 1)) << 48) |
+          (static_cast<uint64_t>(static_cast<uint16_t>(nrm + 1)) << 32) |
+          (static_cast<uint64_t>(static_cast<uint16_t>(mr + 1))  << 16) |
+          static_cast<uint64_t>(static_cast<uint16_t>(em + 1));
+        auto it = matBgCache.find(key);
+        if (it != matBgCache.end()) {
+          texBg = it->second;
+        } else {
+          texBg = createPbrMatBindGroup(
+            ctx,
+            getTexView(alb, defaultWhiteTex_.view),
+            getTexView(nrm, defaultFlatNormalTex_.view),
+            getTexView(mr, defaultWhiteTex_.view),
+            getTexView(em, defaultWhiteTex_.view)
+          );
+          ioMesh.ownedBindGroups.push_back(texBg);
+          matBgCache[key] = texBg;
+        }
+      }
+    }
+    ioMesh.submeshes[pi].variantBindGroups.push_back(texBg);
+  }
+}
+
 void WorldRenderer::render(
   WgpuContext& ctx,
   const WorldData& world,
@@ -2441,7 +2531,7 @@ void WorldRenderer::render(
       dp.halfExtents.x * 2.0f, dp.halfExtents.y * 2.0f, dp.halfExtents.z * 2.0f,
       dp.rotation,
       dp.color.r, dp.color.g, dp.color.b,
-      0.0f, 0.78f, 5.0f
+      dp.emissive, dp.roughness, 5.0f
     ));
   }
   if (!dynPropStaging_.empty()) {
@@ -2646,7 +2736,9 @@ void WorldRenderer::render(
         ch.part == SkinnedPartKind::VanguardSoldier ||
         ch.part == SkinnedPartKind::Military ||
         ch.part == SkinnedPartKind::Construction ||
-        ch.part == SkinnedPartKind::Sports) {
+        ch.part == SkinnedPartKind::Sports ||
+        ch.part == SkinnedPartKind::Delivery ||
+        ch.part == SkinnedPartKind::Firefighter) {
       modelYaw += 3.14159265f;
     }
     su.model = glm::translate(glm::mat4(1.0f), ch.position) *
@@ -2845,6 +2937,8 @@ void WorldRenderer::render(
           case SkinnedPartKind::Military: drawSkinShadow(militaryGpu_); break;
           case SkinnedPartKind::Construction: drawSkinShadow(constructionGpu_); break;
           case SkinnedPartKind::Sports: drawSkinShadow(sportsGpu_); break;
+          case SkinnedPartKind::Delivery: drawSkinShadow(deliveryGpu_); break;
+          case SkinnedPartKind::Firefighter: drawSkinShadow(firefighterGpu_); break;
           case SkinnedPartKind::DogHusky: drawSkinShadow(dogHuskyGpu_); break;
           case SkinnedPartKind::Deer: drawSkinShadow(deerGpu_); break;
         }
@@ -3004,12 +3098,17 @@ void WorldRenderer::render(
       wgpuRenderPassEncoderSetPipeline(pass, skinnedPipeline_);
       for (uint32_t ci = 0; ci < charCount; ++ci) {
         wgpuRenderPassEncoderSetBindGroup(pass, 1, skinSlots_[ci].bindGroup, 0, nullptr);
+        const uint8_t varIdx = characters[ci].variantIdx;
         const auto drawSkinFwd = [&](const SkinnedMeshGpu& mesh) {
           if (!mesh.vbo || !mesh.ibo) return;
           wgpuRenderPassEncoderSetVertexBuffer(pass, 0, mesh.vbo, 0, WGPU_WHOLE_SIZE);
           wgpuRenderPassEncoderSetIndexBuffer(pass, mesh.ibo, WGPUIndexFormat_Uint32, 0, WGPU_WHOLE_SIZE);
           for (const auto& sub : mesh.submeshes) {
-            wgpuRenderPassEncoderSetBindGroup(pass, 2, sub.texBindGroup ? sub.texBindGroup : defaultWhiteTex_.bindGroup, 0, nullptr);
+            WGPUBindGroup bg = sub.texBindGroup;
+            if (!sub.variantBindGroups.empty()) {
+              bg = sub.variantBindGroups[std::min<size_t>(varIdx, sub.variantBindGroups.size() - 1)];
+            }
+            wgpuRenderPassEncoderSetBindGroup(pass, 2, bg ? bg : defaultWhiteTex_.bindGroup, 0, nullptr);
             wgpuRenderPassEncoderDrawIndexed(pass, sub.indexCount, 1, sub.indexOffset, 0, 0);
           }
         };
@@ -3025,6 +3124,8 @@ void WorldRenderer::render(
           case SkinnedPartKind::Military: drawSkinFwd(militaryGpu_); break;
           case SkinnedPartKind::Construction: drawSkinFwd(constructionGpu_); break;
           case SkinnedPartKind::Sports: drawSkinFwd(sportsGpu_); break;
+          case SkinnedPartKind::Delivery: drawSkinFwd(deliveryGpu_); break;
+          case SkinnedPartKind::Firefighter: drawSkinFwd(firefighterGpu_); break;
           case SkinnedPartKind::DogHusky: drawSkinFwd(dogHuskyGpu_); break;
           case SkinnedPartKind::Deer: drawSkinFwd(deerGpu_); break;
         }
@@ -3212,6 +3313,8 @@ void WorldRenderer::shutdown() {
   relSkin(militaryGpu_);
   relSkin(constructionGpu_);
   relSkin(sportsGpu_);
+  relSkin(deliveryGpu_);
+  relSkin(firefighterGpu_);
   relSkin(dogHuskyGpu_);
   relSkin(deerGpu_);
   relTex(defaultWhiteTex_);

@@ -482,7 +482,8 @@ bool GameSession::spawnRandomEvent(
 
     NpcEntity thief;
     thief.id = nextNpcId_++;
-    thief.kind = NpcModelKind::Sports;
+    thief.kind = NpcModelKind::Delivery;
+    thief.variantIdx = 0;
     thief.role = EnemyRole::Target;
     thief.pos = {gx, gy, gz};
     thief.homePos = thief.pos;
@@ -490,7 +491,7 @@ bool GameSession::spawnRandomEvent(
     thief.hp = 65.0f;
     thief.maxHp = 65.0f;
     thief.fleeing = true;
-    thief.colorTint = {0.95f, 0.35f, 0.18f};
+    thief.colorTint = {1.0f, 1.0f, 1.0f};
     thief.displayName = "Purse Snatcher";
     activeRandomEvent_.npcIds.push_back(thief.id);
     npcs_.push_back(thief);
@@ -533,7 +534,8 @@ bool GameSession::spawnRandomEvent(
     for (int b = 0; b < 2; ++b) {
       NpcEntity brawler;
       brawler.id = nextNpcId_++;
-      brawler.kind = (b == 0) ? NpcModelKind::Construction : NpcModelKind::Sports;
+      brawler.kind = (b == 0) ? NpcModelKind::Construction : NpcModelKind::Delivery;
+      brawler.variantIdx = (b == 0) ? 2u : 1u;
       brawler.role = EnemyRole::Guard;
       brawler.isContractGuard = true;
       brawler.suspicion = 1.0f;
@@ -541,7 +543,7 @@ bool GameSession::spawnRandomEvent(
       brawler.homePos = brawler.pos;
       brawler.hp = 85.0f;
       brawler.maxHp = 85.0f;
-      brawler.colorTint = (b == 0) ? glm::vec3(0.88f, 0.52f, 0.16f) : glm::vec3(0.75f, 0.22f, 0.26f);
+      brawler.colorTint = glm::vec3(1.0f);
       brawler.displayName = "Street Brawler";
       activeRandomEvent_.npcIds.push_back(brawler.id);
       npcs_.push_back(brawler);

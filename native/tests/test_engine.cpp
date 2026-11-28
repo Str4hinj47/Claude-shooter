@@ -1838,6 +1838,99 @@ int main() {
     std::printf("[PASS] Julian Voss (business.glb) 10 Savile Row Suits + Two-Bone IK & 6-Stage Physical Reload OK\n");
   }
 
+  // 25. Living-City Civilian Variety: 6 Archetypes, 25 Bespoke PBR Variants, District Spawning, Props & Social IK
+  {
+    const std::filesystem::path pubDir = std::filesystem::path(WESTGATE_SOURCE_ROOT) / "public";
+    const auto& civVars = westgate::CharacterTailor::civilianVariants();
+    WG_CHECK(civVars.size() == 25);
+    WG_CHECK(westgate::CharacterTailor::civilianVariantCount(westgate::CivilianArchetypeKind::UrbanCasual) == 6);
+    WG_CHECK(westgate::CharacterTailor::civilianVariantCount(westgate::CivilianArchetypeKind::StreetFlannel) == 5);
+    WG_CHECK(westgate::CharacterTailor::civilianVariantCount(westgate::CivilianArchetypeKind::CorporateExec) == 5);
+    WG_CHECK(westgate::CharacterTailor::civilianVariantCount(westgate::CivilianArchetypeKind::CoastalAthlete) == 4);
+    WG_CHECK(westgate::CharacterTailor::civilianVariantCount(westgate::CivilianArchetypeKind::HarborTrades) == 3);
+    WG_CHECK(westgate::CharacterTailor::civilianVariantCount(westgate::CivilianArchetypeKind::FireRescue) == 2);
+
+    // Load & tailor representative presets across civilian.glb, delivery.glb, sports.glb, construction.glb & firefighter.glb
+    westgate::GltfModel civBase, delBase, sptBase, firBase;
+    std::string cErr;
+    WG_CHECK(westgate::GltfAssetLoader::loadGlb((pubDir / "characters/civilian.glb").string(), civBase, true, &cErr));
+    WG_CHECK(westgate::GltfAssetLoader::loadGlb((pubDir / "characters/delivery.glb").string(), delBase, true, &cErr));
+    WG_CHECK(westgate::GltfAssetLoader::loadGlb((pubDir / "characters/sports.glb").string(), sptBase, true, &cErr));
+    WG_CHECK(westgate::GltfAssetLoader::loadGlb((pubDir / "characters/firefighter.glb").string(), firBase, true, &cErr));
+    westgate::CharacterTailor::polishCharacterModel(civBase);
+    westgate::CharacterTailor::polishCharacterModel(delBase);
+    westgate::CharacterTailor::polishCharacterModel(sptBase);
+    westgate::CharacterTailor::polishCharacterModel(firBase);
+
+    westgate::GltfModel civV0, civV1, delV0, sptSwim, sptJog, firChief;
+    westgate::CharacterTailor::applyCivilianTailoring(civBase, civV0, pubDir, westgate::CivilianArchetypeKind::UrbanCasual, 0);
+    westgate::CharacterTailor::applyCivilianTailoring(civBase, civV1, pubDir, westgate::CivilianArchetypeKind::UrbanCasual, 1);
+    westgate::CharacterTailor::applyCivilianTailoring(delBase, delV0, pubDir, westgate::CivilianArchetypeKind::StreetFlannel, 0);
+    westgate::CharacterTailor::applyCivilianTailoring(sptBase, sptSwim, pubDir, westgate::CivilianArchetypeKind::CoastalAthlete, 0);
+    westgate::CharacterTailor::applyCivilianTailoring(sptBase, sptJog, pubDir, westgate::CivilianArchetypeKind::CoastalAthlete, 1);
+    westgate::CharacterTailor::applyCivilianTailoring(firBase, firChief, pubDir, westgate::CivilianArchetypeKind::FireRescue, 1);
+
+    WG_CHECK(!civV0.textures.empty() && civV0.textures.back().width == 512 && civV0.textures.back().height == 512);
+    // Verify UrbanCasual variants 0 vs 1 and CoastalAthlete swimmer (v0) vs clothed jogger (v1) produce distinct PBR albedo maps
+    const auto& albCiv0 = civV0.textures[static_cast<size_t>(civV0.materials[0].baseColorTexIndex)].rgba8;
+    const auto& albCiv1 = civV1.textures[static_cast<size_t>(civV1.materials[0].baseColorTexIndex)].rgba8;
+    const auto& albSwim = sptSwim.textures[static_cast<size_t>(sptSwim.materials[0].baseColorTexIndex)].rgba8;
+    const auto& albJog  = sptJog.textures[static_cast<size_t>(sptJog.materials[0].baseColorTexIndex)].rgba8;
+    WG_CHECK(albCiv0.size() == 512u * 512u * 4u && albCiv0 != albCiv1);
+    WG_CHECK(albSwim.size() == 512u * 512u * 4u && albSwim != albJog);
+    WG_CHECK(!delV0.textures.empty() && !firChief.textures.empty());
+
+    // Verify GameSession civilian diversity, stature range, props & social conversing pairs
+    westgate::GameSession civSess;
+    civSess.init(world, &player, &physics);
+    int cntCiv = 0, cntDel = 0, cntBiz = 0, cntSpt = 0, cntCon = 0, cntFir = 0;
+    int cntProps = 0, cntSocial = 0;
+    float minH = 10.0f, maxH = 0.0f;
+    for (const auto& n : civSess.npcs()) {
+      if (n.role != westgate::EnemyRole::Civilian) continue;
+      if (n.kind == westgate::NpcModelKind::Civilian) ++cntCiv;
+      else if (n.kind == westgate::NpcModelKind::Delivery) ++cntDel;
+      else if (n.kind == westgate::NpcModelKind::Business) ++cntBiz;
+      else if (n.kind == westgate::NpcModelKind::Sports) ++cntSpt;
+      else if (n.kind == westgate::NpcModelKind::Construction) ++cntCon;
+      else if (n.kind == westgate::NpcModelKind::Firefighter) ++cntFir;
+      if (n.carriedProp != westgate::CivilianPropKind::None) ++cntProps;
+      if (n.activity == westgate::CivilianActivity::Conversing) ++cntSocial;
+      minH = std::min(minH, n.heightScale);
+      maxH = std::max(maxH, n.heightScale);
+      // Verify zero whole-body RGB skin tinting on civilians
+      WG_CHECK(glm::length(n.colorTint - glm::vec3(1.0f)) < 1e-4f);
+    }
+    WG_CHECK(cntCiv > 0 && cntDel > 0 && cntBiz > 0 && cntSpt > 0 && cntCon > 0 && cntFir > 0);
+    WG_CHECK(cntProps >= 20 && cntSocial >= 6);
+    WG_CHECK(minH < 0.96f && maxH > 1.03f);
+
+    // Verify Civilian Two-Bone IK (Phone look, Parcel carry & Gunfire Cower)
+    westgate::CharacterAnimator delAnim;
+    delAnim.initForTarget(delBase);
+    westgate::GltfModel bizAnimSrc;
+    WG_CHECK(westgate::GltfAssetLoader::loadGlb((pubDir / "characters/business.glb").string(), bizAnimSrc, false, &cErr));
+    westgate::CharacterAnimator::SourceClip walkClip;
+    WG_CHECK(westgate::CharacterAnimator::buildSourceClip("Walk", bizAnimSrc, 0, true, walkClip));
+    std::array<glm::mat4, westgate::kMaxSkinBones> palBase{}, palPhone{}, palCower{};
+    delAnim.evaluateClip(walkClip, 0.2f, palBase, nullptr);
+    westgate::CharacterPoseOverlay phOv{};
+    phOv.phoneLookWeight = 1.0f;
+    delAnim.evaluateClip(walkClip, 0.2f, palPhone, &phOv);
+    westgate::CharacterPoseOverlay cwOv{};
+    cwOv.cowerWeight = 1.0f;
+    delAnim.evaluateClip(walkClip, 0.2f, palCower, &cwOv);
+    const glm::vec3 rhBase  = delAnim.animatedBonePos("RightHand", palBase, glm::vec3(0.0f));
+    const glm::vec3 rhPhone = delAnim.animatedBonePos("RightHand", palPhone, glm::vec3(0.0f));
+    const glm::vec3 hdBase  = delAnim.animatedBonePos("Head", palBase, glm::vec3(0.0f));
+    const glm::vec3 hdCower = delAnim.animatedBonePos("Head", palCower, glm::vec3(0.0f));
+    WG_CHECK(glm::distance(rhBase, rhPhone) > 0.08f);
+    WG_CHECK(hdCower.y < hdBase.y - 0.12f);
+
+    std::printf("[PASS] Living-City Civilians: 6 Archetypes, 25 PBR Outfits, Props (%d), Social Pairs (%d) & IK OK\n",
+                cntProps, cntSocial);
+  }
+
   std::printf("ALL WESTGATE NATIVE C++20 ENGINE TESTS PASSED.\n");
   return 0;
 }

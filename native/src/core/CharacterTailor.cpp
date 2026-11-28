@@ -405,7 +405,35 @@ void CharacterTailor::smoothSuitShoulderWeights(GltfModel& model) {
   }
 }
 
-void CharacterTailor::polishBaseBusinessman(GltfModel& bizModel) {
+void CharacterTailor::polishCharacterModel(GltfModel& bizModel) {
+  // Cap oversized 2048x2048 character textures at 1024x1024 (4x lower CPU & GPU mipmap memory, crisp close-up detail)
+  for (auto& td : bizModel.textures) {
+    while ((td.width > 1024u || td.height > 1024u) && td.width >= 2u && td.height >= 2u &&
+           td.rgba8.size() >= static_cast<size_t>(td.width) * td.height * 4u) {
+      const uint32_t nw = std::max(1u, td.width / 2u);
+      const uint32_t nh = std::max(1u, td.height / 2u);
+      std::vector<uint8_t> dst(static_cast<size_t>(nw) * nh * 4u);
+      for (uint32_t y = 0; y < nh; ++y) {
+        const uint32_t sy0 = std::min(td.height - 1u, y * 2u);
+        const uint32_t sy1 = std::min(td.height - 1u, y * 2u + 1u);
+        for (uint32_t x = 0; x < nw; ++x) {
+          const uint32_t sx0 = std::min(td.width - 1u, x * 2u);
+          const uint32_t sx1 = std::min(td.width - 1u, x * 2u + 1u);
+          const uint8_t* p00 = &td.rgba8[(static_cast<size_t>(sy0) * td.width + sx0) * 4u];
+          const uint8_t* p10 = &td.rgba8[(static_cast<size_t>(sy0) * td.width + sx1) * 4u];
+          const uint8_t* p01 = &td.rgba8[(static_cast<size_t>(sy1) * td.width + sx0) * 4u];
+          const uint8_t* p11 = &td.rgba8[(static_cast<size_t>(sy1) * td.width + sx1) * 4u];
+          uint8_t* o = &dst[(static_cast<size_t>(y) * nw + x) * 4u];
+          for (int c = 0; c < 4; ++c) {
+            o[c] = static_cast<uint8_t>((uint32_t(p00[c]) + p10[c] + p01[c] + p11[c] + 2u) >> 2u);
+          }
+        }
+      }
+      td.width = nw;
+      td.height = nh;
+      td.rgba8 = std::move(dst);
+    }
+  }
   upgradeCharacterNormals(bizModel, 56.0f);
   smoothSuitShoulderWeights(bizModel);
   auto addSolidOrm = [&](uint8_t roughByte) -> int32_t {
@@ -466,6 +494,10 @@ void CharacterTailor::polishBaseBusinessman(GltfModel& bizModel) {
       if (m.metallicRoughnessTexIndex < 0) m.metallicRoughnessTexIndex = addSolidOrm(242u);
     }
   }
+}
+
+void CharacterTailor::polishBaseBusinessman(GltfModel& bizModel) {
+  polishCharacterModel(bizModel);
 }
 
 void CharacterTailor::applyBusinessSuitTailoring(
@@ -834,6 +866,828 @@ void CharacterTailor::applyBusinessSuitTailoring(
     mat.baseColor = glm::vec4(1.0f);
     mat.metallic = 0.0f;
     mat.roughness = 1.0f; // Modulated per-pixel by ormTex.g (0.95 suit, 0.70 gloves, 0.52 shoes)
+  }
+}
+
+const std::vector<CivilianVariantDef>& CharacterTailor::civilianVariants() {
+  static const std::vector<CivilianVariantDef> kCivVariants = {
+    // -----------------------------------------------------------------------
+    // 1. UrbanCasual (civilian.glb — 6 distinct jackets, shirts, denim/chinos & skin tones)
+    // -----------------------------------------------------------------------
+    {CivilianArchetypeKind::UrbanCasual, 0, "civ_charcoal_henley",  "Charcoal Wool Overshirt",
+     "#3f454f", "#9e4b3b", "#2a4668", "#8f5b44", "#222222", "#e2b89d", "#241b16", "suit_wool",  true},
+    {CivilianArchetypeKind::UrbanCasual, 1, "civ_camel_suede",      "Camel Suede Bomber",
+     "#b58354", "#eceae4", "#5c7ea3", "#e6e4de", "#222222", "#966445", "#141110", "suit_linen", true},
+    {CivilianArchetypeKind::UrbanCasual, 2, "civ_olive_field",      "Olive Canvas Field Jacket",
+     "#44523c", "#c8ccd2", "#1e293b", "#452e22", "#222222", "#ebcfc0", "#4a3322", "suit_twill", true},
+    {CivilianArchetypeKind::UrbanCasual, 3, "civ_burgundy_cord",    "Burgundy Corduroy Blazer",
+     "#662532", "#e8dfc8", "#3a3d45", "#522128", "#222222", "#66412c", "#0f0d0d", "suit_twill", true},
+    {CivilianArchetypeKind::UrbanCasual, 4, "civ_navy_harrington",  "Navy Harrington Jacket",
+     "#223654", "#9ec0de", "#b8a382", "#e8e8ea", "#222222", "#cfa282", "#1c1714", "suit_wool",  true},
+    {CivilianArchetypeKind::UrbanCasual, 5, "civ_obsidian_leather", "Obsidian Moto Jacket",
+     "#24272e", "#8f242c", "#1b1e24", "#202228", "#222222", "#b88662", "#121010", "suit_wool",  true},
+
+    // -----------------------------------------------------------------------
+    // 2. StreetFlannel (delivery.glb — 5 plaid flannels, couriers, cuffed jeans & beanies)
+    // -----------------------------------------------------------------------
+    {CivilianArchetypeKind::StreetFlannel, 0, "flannel_crimson",    "Crimson Lumberjack Flannel",
+     "#b8292f", "#24161a", "#5f7fa3", "#1d1f24", "#2b2e36", "#dfb397", "#1e1713", "suit_twill", true},
+    {CivilianArchetypeKind::StreetFlannel, 1, "flannel_forest",     "Forest & Gold Plaid",
+     "#2c593d", "#c79b3b", "#243b59", "#a87442", "#3b4734", "#8f5d3e", "#120f0e", "suit_twill", true},
+    {CivilianArchetypeKind::StreetFlannel, 2, "flannel_cobalt",     "Pacific Cobalt Check",
+     "#2c588f", "#dce4ee", "#474c54", "#3d291e", "#1d2d47", "#ebd0c0", "#4f3724", "suit_twill", true},
+    {CivilianArchetypeKind::StreetFlannel, 3, "flannel_ochre",      "Mustard Ochre Flannel",
+     "#bf862b", "#2e241b", "#222f42", "#5c3a24", "#59222b", "#613d29", "#0e0c0c", "suit_twill", true},
+    {CivilianArchetypeKind::StreetFlannel, 4, "courier_express",    "Westgate Express Courier",
+     "#236478", "#e09f2d", "#8c7a62", "#1f2226", "#1c3b47", "#c79979", "#1a1512", "shirt_cotton", true},
+
+    // -----------------------------------------------------------------------
+    // 3. CorporateExec (business.glb — 5 bare-handed downtown suits & summer linen)
+    // -----------------------------------------------------------------------
+    {CivilianArchetypeKind::CorporateExec, 0, "exec_banker_grey",   "Downtown Banker's Grey",
+     "#58606d", "#d8e6f5", "#1f3558", "#23252b", "#222222", "#e4baa0", "#29201a", "suit_wool",  true},
+    {CivilianArchetypeKind::CorporateExec, 1, "exec_sand_linen",    "Riviera Sandstone Linen",
+     "#c4b296", "#f4f2ec", "#b5493a", "#6b442b", "#222222", "#996747", "#141110", "suit_linen", true},
+    {CivilianArchetypeKind::CorporateExec, 2, "exec_mid_blue",      "Pacific Executive Blue",
+     "#2b4770", "#f2f4f8", "#b88d32", "#4f301f", "#222222", "#69432e", "#0f0d0d", "suit_twill", true},
+    {CivilianArchetypeKind::CorporateExec, 3, "exec_taupe_tweed",   "Sovereign Taupe Tweed",
+     "#6e6256", "#f0eadf", "#264736", "#3b281e", "#222222", "#eccfc0", "#6b6866", "suit_wool",  true},
+    {CivilianArchetypeKind::CorporateExec, 4, "exec_slate_plum",    "Financial Slate Suit",
+     "#3b424f", "#e6def0", "#592842", "#1d1f24", "#222222", "#c49472", "#181412", "suit_twill", true},
+
+    // -----------------------------------------------------------------------
+    // 4. CoastalAthlete (sports.glb — 1 beach swimmer + 3 clothed coastal joggers)
+    // -----------------------------------------------------------------------
+    {CivilianArchetypeKind::CoastalAthlete, 0, "beach_swimmer",     "Del Sol Beach Swimmer",
+     "#1e6b9e", "#e8eef5", "#1b2838", "#e0ded8", "#222222", "#d9a989", "#2b2018", "shirt_cotton", false},
+    {CivilianArchetypeKind::CoastalAthlete, 1, "jogger_cobalt",     "Coastal Track Runner",
+     "#225ea8", "#f0f4f8", "#1f242d", "#1e3a6e", "#222222", "#e8c4ad", "#3d2a1d", "shirt_cotton", true},
+    {CivilianArchetypeKind::CoastalAthlete, 2, "jogger_crimson",    "Mirror Park Sprinter",
+     "#b82834", "#f2c641", "#23262e", "#262930", "#222222", "#6b4530", "#100e0e", "shirt_cotton", true},
+    {CivilianArchetypeKind::CoastalAthlete, 3, "jogger_emerald",    "Venice Canal Jogger",
+     "#267a5c", "#e6ecea", "#2b3340", "#1e3b30", "#222222", "#b88662", "#1a1512", "shirt_cotton", true},
+
+    // -----------------------------------------------------------------------
+    // 5. HarborTrades (construction.glb — 3 dockworkers & municipal trades)
+    // -----------------------------------------------------------------------
+    {CivilianArchetypeKind::HarborTrades, 0, "trades_hivis",        "Seaport Dock Supervisor",
+     "#3b6998", "#d4dce6", "#2b4566", "#2b2623", "#e8c42a", "#dea98a", "#2b211a", "suit_twill", true},
+    {CivilianArchetypeKind::HarborTrades, 1, "trades_orange",       "Municipal Road Crew",
+     "#8f422c", "#e6dcc8", "#354458", "#38281e", "#e06224", "#6e4731", "#121010", "suit_twill", true},
+    {CivilianArchetypeKind::HarborTrades, 2, "trades_olive",        "Harbor Rigging Mechanic",
+     "#4a5940", "#cfd4cc", "#263242", "#242426", "#e6e8ec", "#c49370", "#4f4c4a", "suit_twill", true},
+
+    // -----------------------------------------------------------------------
+    // 6. FireRescue (firefighter.glb — 2 civic fire & rescue responders)
+    // -----------------------------------------------------------------------
+    {CivilianArchetypeKind::FireRescue, 0, "rescue_turnout",        "WGFR Engine Firefighter",
+     "#242b38", "#d8e63a", "#262d3a", "#1c1d21", "#e2c428", "#e0b498", "#241b15", "suit_twill", true},
+    {CivilianArchetypeKind::FireRescue, 1, "rescue_battalion",      "WGFR Battalion Chief",
+     "#333946", "#dce842", "#2b313d", "#1c1d21", "#bd2428", "#8c5b3e", "#121010", "suit_twill", true},
+  };
+  return kCivVariants;
+}
+
+int CharacterTailor::civilianVariantCount(CivilianArchetypeKind archetype) {
+  int cnt = 0;
+  for (const auto& v : civilianVariants()) {
+    if (v.archetype == archetype) ++cnt;
+  }
+  return std::max(1, cnt);
+}
+
+const CivilianVariantDef& CharacterTailor::findCivilianVariant(CivilianArchetypeKind archetype, int variantIdx) {
+  const auto& all = civilianVariants();
+  std::vector<const CivilianVariantDef*> matches;
+  for (const auto& v : all) {
+    if (v.archetype == archetype) matches.push_back(&v);
+  }
+  if (!matches.empty()) {
+    const int idx = ((variantIdx % static_cast<int>(matches.size())) + static_cast<int>(matches.size())) %
+                    static_cast<int>(matches.size());
+    return *matches[static_cast<size_t>(idx)];
+  }
+  return all.front();
+}
+
+void CharacterTailor::applyCivilianTailoring(
+  const GltfModel& polishedBaseModel,
+  GltfModel& outModel,
+  const std::filesystem::path& publicDir,
+  CivilianArchetypeKind archetype,
+  int variantIdx
+) {
+  if (archetype == CivilianArchetypeKind::CorporateExec) {
+    // CorporateExec reuses business.glb's Savile Row cloth tailoring, then restores natural bare skin hands
+    // and applies multi-ethnic face/hand skin & hair diversity so Julian Voss's gloves stay unique!
+    outModel = polishedBaseModel;
+  } else {
+    outModel = polishedBaseModel;
+  }
+
+  const CivilianVariantDef& vd = findCivilianVariant(archetype, variantIdx);
+  const ClothPack& fabricPack = getCachedClothPack(publicDir, vd.clothPackId ? vd.clothPackId : "suit_twill");
+  const ClothPack& shirtPack  = getCachedClothPack(publicDir, "shirt_cotton");
+
+  const RgbByte primRgb  = parseHexRgb(vd.primaryHex);
+  const RgbByte secRgb   = parseHexRgb(vd.secondaryHex);
+  const RgbByte pantsRgb = parseHexRgb(vd.pantsHex);
+  const RgbByte shoeRgb  = parseHexRgb(vd.shoeHex);
+  const RgbByte gearRgb  = parseHexRgb(vd.headgearHex);
+  const RgbByte skinRgb  = parseHexRgb(vd.skinHex);
+  const RgbByte hairRgb  = parseHexRgb(vd.hairHex);
+
+  // Compute bind-pose world/model vertex positions so every UV texel gets exact 3D meter (vx, vy, vz) & bone tags
+  const size_t nodeCount = polishedBaseModel.nodes.size();
+  std::vector<glm::mat4> nodeWorld(nodeCount, glm::mat4(1.0f));
+  std::vector<uint8_t> nodeDone(nodeCount, 0u);
+  auto evalNodeWorld = [&](auto& self, size_t ni) -> const glm::mat4& {
+    if (nodeDone[ni]) return nodeWorld[ni];
+    const auto& nd = polishedBaseModel.nodes[ni];
+    const glm::mat4 localM =
+      glm::translate(glm::mat4(1.0f), nd.restT) *
+      glm::mat4_cast(nd.restR) *
+      glm::scale(glm::mat4(1.0f), nd.restS);
+    if (nd.parent >= 0 && static_cast<size_t>(nd.parent) < nodeCount) {
+      nodeWorld[ni] = self(self, static_cast<size_t>(nd.parent)) * localM;
+    } else {
+      nodeWorld[ni] = localM;
+    }
+    nodeDone[ni] = 1u;
+    return nodeWorld[ni];
+  };
+  for (size_t ni = 0; ni < nodeCount; ++ni) evalNodeWorld(evalNodeWorld, ni);
+
+  const size_t jointCount = polishedBaseModel.skin.jointNodeIndices.size();
+  std::vector<glm::mat4> restSkinMat(jointCount, glm::mat4(1.0f));
+  std::vector<uint8_t> jointTag(jointCount, 1u); // 1=torso, 2=hand, 3=foot, 4=leg, 5=arm, 6=head
+  for (size_t ji = 0; ji < jointCount; ++ji) {
+    const int32_t ni = polishedBaseModel.skin.jointNodeIndices[ji];
+    if (ni >= 0 && static_cast<size_t>(ni) < nodeCount && ji < polishedBaseModel.skin.inverseBindMatrices.size()) {
+      restSkinMat[ji] = nodeWorld[static_cast<size_t>(ni)] * polishedBaseModel.skin.inverseBindMatrices[ji];
+    }
+    if (ni < 0 || static_cast<size_t>(ni) >= polishedBaseModel.nodes.size()) continue;
+    const std::string nm = toLowerCopy(polishedBaseModel.nodes[ni].name);
+    if (containsAny(nm, {"foot", "toebase"})) jointTag[ji] = 3u;
+    else if (containsAny(nm, {"hand", "finger", "thumb", "index", "mid", "ring", "pinky"})) jointTag[ji] = 2u;
+    else if (containsAny(nm, {"upleg", "thigh", "calf", "leg", "knee"})) jointTag[ji] = 4u;
+    else if (containsAny(nm, {"upperarm", "forearm", "clavicle", "shoulder"})) jointTag[ji] = 5u;
+    else if (containsAny(nm, {"head", "neck"})) jointTag[ji] = 6u;
+  }
+
+  auto recolorSkin = [&](float r, float g, float b, float& outR, float& outG, float& outB) {
+    const float lum = (0.299f * r + 0.587f * g + 0.114f * b) / 255.0f;
+    const float microShade = std::clamp(lum / 0.67f, 0.32f, 1.32f);
+    // Preserve subtle natural lip/cheek vascular warmth while shifting melanin cleanly
+    const float blush = std::clamp((r - g * 1.18f) / 65.0f, 0.0f, 0.35f);
+    outR = std::clamp(skinRgb.r * microShade * (1.0f + blush * 0.28f), 8.0f, 252.0f);
+    outG = std::clamp(skinRgb.g * microShade * (1.0f - blush * 0.10f), 6.0f, 248.0f);
+    outB = std::clamp(skinRgb.b * microShade * (1.0f - blush * 0.14f), 5.0f, 244.0f);
+  };
+
+  constexpr uint32_t kCivTexSz = 512u;
+
+  for (size_t matIdx = 0; matIdx < outModel.materials.size(); ++matIdx) {
+    auto& mat = outModel.materials[matIdx];
+    const std::string low = toLowerCopy(mat.name);
+    if (containsAny(low, {"opacity", "eyebrow", "eyelash", "visor", "tools"})) {
+      continue;
+    }
+    if (mat.baseColorTexIndex < 0 || static_cast<size_t>(mat.baseColorTexIndex) >= polishedBaseModel.textures.size()) {
+      continue;
+    }
+    const GltfTextureData& origAlb = polishedBaseModel.textures[mat.baseColorTexIndex];
+    if (origAlb.width == 0 || origAlb.height == 0 || origAlb.rgba8.empty()) continue;
+
+    const bool isHeadMat   = containsAny(low, {"head", "face", "skin"});
+    const bool isHelmetMat = containsAny(low, {"helmet"});
+    const uint32_t w = std::min<uint32_t>(kCivTexSz, origAlb.width);
+    const uint32_t h = std::min<uint32_t>(kCivTexSz, origAlb.height);
+    const size_t totalPx = static_cast<size_t>(w) * h;
+
+    // Rasterize barycentric 3D vertex coordinates (vx, vy) & skeletal region tag into UV space
+    std::vector<uint8_t> uvTag(totalPx, 0u);
+    std::vector<float> uvPosX(totalPx, 0.0f);
+    std::vector<float> uvPosY(totalPx, -1.0f); // -1.0 = unrasterized UV gutter
+    for (const auto& prim : polishedBaseModel.primitives) {
+      if (prim.materialIndex != static_cast<int32_t>(matIdx) || prim.vertices.empty()) continue;
+      const size_t vCnt = prim.vertices.size();
+      std::vector<uint8_t> vTag(vCnt, 1u);
+      std::vector<float> vFoot(vCnt, 0.0f), vHand(vCnt, 0.0f);
+      std::vector<glm::vec3> vSkinnedPos(vCnt, glm::vec3(0.0f));
+      for (size_t vi = 0; vi < vCnt; ++vi) {
+        float bestW = -1.0f;
+        uint8_t bestT = 1u;
+        glm::mat4 skinM(0.0f);
+        float wSum = 0.0f;
+        for (int c = 0; c < 4; ++c) {
+          const uint32_t ji = prim.vertices[vi].joints[c];
+          const float wt = prim.vertices[vi].weights[c];
+          if (ji < jointCount) {
+            if (wt > bestW) {
+              bestW = wt;
+              bestT = jointTag[ji];
+            }
+            if (wt > 0.0f) {
+              skinM += restSkinMat[ji] * wt;
+              wSum += wt;
+              if (jointTag[ji] == 3u) vFoot[vi] += wt;
+              if (jointTag[ji] == 2u) vHand[vi] += wt;
+            }
+          }
+        }
+        vTag[vi] = bestT;
+        vSkinnedPos[vi] = (wSum > 1e-4f)
+          ? glm::vec3(skinM * glm::vec4(prim.vertices[vi].position, 1.0f))
+          : prim.vertices[vi].position;
+      }
+
+      const size_t triCnt = prim.indices.size() / 3u;
+      for (size_t ti = 0; ti < triCnt; ++ti) {
+        const uint32_t i0 = prim.indices[ti * 3u + 0u];
+        const uint32_t i1 = prim.indices[ti * 3u + 1u];
+        const uint32_t i2 = prim.indices[ti * 3u + 2u];
+        if (i0 >= vCnt || i1 >= vCnt || i2 >= vCnt) continue;
+
+        auto wrap01 = [](float q) { return q - std::floor(q); };
+        const glm::vec2 uv0(wrap01(prim.vertices[i0].uv.x) * w, wrap01(prim.vertices[i0].uv.y) * h);
+        const glm::vec2 uv1(wrap01(prim.vertices[i1].uv.x) * w, wrap01(prim.vertices[i1].uv.y) * h);
+        const glm::vec2 uv2(wrap01(prim.vertices[i2].uv.x) * w, wrap01(prim.vertices[i2].uv.y) * h);
+        if (std::max({uv0.x, uv1.x, uv2.x}) - std::min({uv0.x, uv1.x, uv2.x}) > w * 0.55f) continue;
+        if (std::max({uv0.y, uv1.y, uv2.y}) - std::min({uv0.y, uv1.y, uv2.y}) > h * 0.55f) continue;
+
+        const float area = (uv1.x - uv0.x) * (uv2.y - uv0.y) - (uv1.y - uv0.y) * (uv2.x - uv0.x);
+        if (std::abs(area) < 1e-4f) continue;
+        const float invArea = 1.0f / area;
+        const float sgn = (area >= 0.0f) ? 1.0f : -1.0f;
+        const glm::vec2 e0 = uv1 - uv0, e1 = uv2 - uv1, e2 = uv0 - uv2;
+        const float tol = -1.35f * std::max({glm::length(e0), glm::length(e1), glm::length(e2), 1.0f});
+
+        // Majority-weight triangle tag so sleeve/trouser cuff triangles never bleed into hand/shoe
+        const float footAvg = (vFoot[i0] + vFoot[i1] + vFoot[i2]) / 3.0f;
+        const float handAvg = (vHand[i0] + vHand[i1] + vHand[i2]) / 3.0f;
+        uint8_t triTag = vTag[i0];
+        if (footAvg > 0.48f) triTag = 3u;
+        else if (handAvg > 0.48f) triTag = 2u;
+        else if (triTag == 2u || triTag == 3u) triTag = 1u;
+
+        const glm::vec3 p0 = vSkinnedPos[i0];
+        const glm::vec3 p1 = vSkinnedPos[i1];
+        const glm::vec3 p2 = vSkinnedPos[i2];
+
+        const int minX = std::max(0, static_cast<int>(std::floor(std::min({uv0.x, uv1.x, uv2.x}))) - 1);
+        const int maxX = std::min(static_cast<int>(w) - 1, static_cast<int>(std::ceil(std::max({uv0.x, uv1.x, uv2.x}))) + 1);
+        const int minY = std::max(0, static_cast<int>(std::floor(std::min({uv0.y, uv1.y, uv2.y}))) - 1);
+        const int maxY = std::min(static_cast<int>(h) - 1, static_cast<int>(std::ceil(std::max({uv0.y, uv1.y, uv2.y}))) + 1);
+
+        for (int py = minY; py <= maxY; ++py) {
+          for (int px = minX; px <= maxX; ++px) {
+            const glm::vec2 p(px + 0.5f, py + 0.5f);
+            const float c0 = (e0.x * (p.y - uv0.y) - e0.y * (p.x - uv0.x)) * sgn;
+            const float c1 = (e1.x * (p.y - uv1.y) - e1.y * (p.x - uv1.x)) * sgn;
+            const float c2 = (e2.x * (p.y - uv2.y) - e2.y * (p.x - uv2.x)) * sgn;
+            const bool strictInside = (c0 >= -0.02f && c1 >= -0.02f && c2 >= -0.02f);
+            const size_t idx = static_cast<size_t>(py) * w + px;
+            // True interior texels always write; dilated UV-seam gutter halo only fills empty gutter texels (uvTag == 0)
+            // so neighboring arm/back triangles NEVER overwrite interior chest/shorts texels!
+            if (strictInside || (uvTag[idx] == 0u && c0 >= tol && c1 >= tol && c2 >= tol)) {
+              const float w0 = std::clamp(((uv1.x - p.x) * (uv2.y - p.y) - (uv1.y - p.y) * (uv2.x - p.x)) * invArea, 0.0f, 1.0f);
+              const float w1 = std::clamp(((uv2.x - p.x) * (uv0.y - p.y) - (uv2.y - p.y) * (uv0.x - p.x)) * invArea, 0.0f, 1.0f);
+              const float w2 = std::max(0.0f, 1.0f - w0 - w1);
+              uvTag[idx] = strictInside ? (triTag | 0x80u) : triTag;
+              uvPosX[idx] = p0.x * w0 + p1.x * w1 + p2.x * w2;
+              uvPosY[idx] = p0.y * w0 + p1.y * w1 + p2.y * w2;
+            }
+          }
+        }
+      }
+    }
+
+    std::vector<uint8_t> d;
+    resizeRgbaBilinear(origAlb.rgba8.data(), origAlb.width, origAlb.height, w, h, d);
+
+    std::vector<uint8_t> origNorm;
+    if (mat.normalTexIndex >= 0 && static_cast<size_t>(mat.normalTexIndex) < polishedBaseModel.textures.size()) {
+      const GltfTextureData& on = polishedBaseModel.textures[mat.normalTexIndex];
+      if (on.width > 0 && on.height > 0 && !on.rgba8.empty()) {
+        resizeRgbaBilinear(on.rgba8.data(), on.width, on.height, w, h, origNorm);
+      }
+    }
+
+    GltfTextureData ormTex;
+    ormTex.width = w;
+    ormTex.height = h;
+    ormTex.rgba8.resize(totalPx * 4u, 255u);
+
+    GltfTextureData normTex;
+    normTex.width = w;
+    normTex.height = h;
+    normTex.rgba8.resize(totalPx * 4u, 255u);
+
+    // 1) Helmet material (construction.glb hardhat / firefighter.glb turnout helmet)
+    if (isHelmetMat) {
+      for (size_t pi = 0; pi < totalPx; ++pi) {
+        const size_t i = pi * 4u;
+        const float r = d[i], g = d[i + 1], b = d[i + 2];
+        const float lum = (0.299f * r + 0.587f * g + 0.114f * b) / 255.0f;
+        const float maxC = std::max({r, g, b}) / 255.0f;
+        const float minC = std::min({r, g, b}) / 255.0f;
+        // Keep black rubber ear-muffs / straps dark; recolor painted shell cleanly
+        if (lum > 0.24f) {
+          const float sh = std::clamp(0.55f + lum * 0.72f, 0.35f, 1.25f);
+          d[i + 0] = static_cast<uint8_t>(clampByte(gearRgb.r * sh));
+          d[i + 1] = static_cast<uint8_t>(clampByte(gearRgb.g * sh));
+          d[i + 2] = static_cast<uint8_t>(clampByte(gearRgb.b * sh));
+          ormTex.rgba8[i + 0] = static_cast<uint8_t>(clampByte(195.0f + 60.0f * lum));
+          ormTex.rgba8[i + 1] = (maxC - minC < 0.10f && lum > 0.68f) ? 68u : 92u; // glossy ABS polycarbonate shell!
+          ormTex.rgba8[i + 2] = 0u;
+        } else {
+          ormTex.rgba8[i + 0] = 190u;
+          ormTex.rgba8[i + 1] = 215u;
+          ormTex.rgba8[i + 2] = 0u;
+        }
+        if (!origNorm.empty()) {
+          normTex.rgba8[i + 0] = origNorm[i + 0];
+          normTex.rgba8[i + 1] = origNorm[i + 1];
+          normTex.rgba8[i + 2] = origNorm[i + 2];
+        } else {
+          normTex.rgba8[i + 0] = 128u;
+          normTex.rgba8[i + 1] = 128u;
+          normTex.rgba8[i + 2] = 255u;
+        }
+      }
+      outModel.textures[mat.baseColorTexIndex].width = w;
+      outModel.textures[mat.baseColorTexIndex].height = h;
+      outModel.textures[mat.baseColorTexIndex].rgba8 = std::move(d);
+      if (mat.normalTexIndex >= 0 && static_cast<size_t>(mat.normalTexIndex) < outModel.textures.size()) {
+        outModel.textures[mat.normalTexIndex] = std::move(normTex);
+      }
+      mat.metallicRoughnessTexIndex = static_cast<int32_t>(outModel.textures.size());
+      outModel.textures.push_back(std::move(ormTex));
+      mat.baseColor = glm::vec4(1.0f);
+      mat.metallic = 0.0f;
+      mat.roughness = 1.0f;
+      continue;
+    }
+
+    // 2) Head material: Multi-ethnic facial skin + hair/beard tone + knit beanie (on StreetFlannel)
+    if (isHeadMat) {
+      for (size_t pi = 0; pi < totalPx; ++pi) {
+        const size_t i = pi * 4u;
+        const float r = d[i], g = d[i + 1], b = d[i + 2];
+        const float maxC = std::max({r, g, b});
+        const float minC = std::min({r, g, b});
+        const float sat = (maxC > 1.0f) ? ((maxC - minC) / maxC) : 0.0f;
+        const float lum = (0.299f * r + 0.587f * g + 0.114f * b) / 255.0f;
+        const float vy = uvPosY[pi];
+
+        float nx = 0.0f, ny = 0.0f;
+        if (!origNorm.empty()) {
+          nx = (static_cast<float>(origNorm[i + 0]) / 127.5f - 1.0f) * 1.25f;
+          ny = (static_cast<float>(origNorm[i + 1]) / 127.5f - 1.0f) * 1.25f;
+        }
+        int roughB = 192;
+        int aoB = 242;
+
+        // Knit wool beanie on StreetFlannel (delivery.glb crown/forehead cap: low chroma & high Y)
+        if (archetype == CivilianArchetypeKind::StreetFlannel && vy > 1.635f && sat < 0.24f) {
+          const float u = static_cast<float>(pi % w) / static_cast<float>(w);
+          const float rib = std::sin(u * 380.0f);
+          nx += rib * 0.36f;
+          const float sh = std::clamp(0.55f + lum * 1.45f + rib * 0.08f, 0.34f, 1.28f);
+          d[i + 0] = static_cast<uint8_t>(clampByte(gearRgb.r * sh));
+          d[i + 1] = static_cast<uint8_t>(clampByte(gearRgb.g * sh));
+          d[i + 2] = static_cast<uint8_t>(clampByte(gearRgb.b * sh));
+          roughB = 228;
+          aoB = static_cast<int>(clampByte(215.0f + rib * 25.0f));
+        } else if (sat < 0.15f && lum > 0.54f) {
+          // Eye sclera / teeth highlights: keep crisp natural white
+          roughB = 72;
+        } else if (lum < 0.23f || (sat < 0.20f && lum < 0.32f)) {
+          // Painted scalp hair, beard, eyebrows & eyelashes
+          const float hSh = std::clamp(0.55f + lum * 2.8f, 0.35f, 1.45f);
+          d[i + 0] = static_cast<uint8_t>(clampByte(hairRgb.r * hSh));
+          d[i + 1] = static_cast<uint8_t>(clampByte(hairRgb.g * hSh));
+          d[i + 2] = static_cast<uint8_t>(clampByte(hairRgb.b * hSh));
+          roughB = 236;
+          aoB = 220;
+        } else if (!(lum > 0.75f && sat < 0.14f) && r >= g * 0.94f && g >= b * 0.84f && sat >= 0.09f) {
+          // Facial / neck / ear human skin (excludes white sclera/teeth while catching soft jawline shadows)
+          float sr = r, sg = g, sb = b;
+          recolorSkin(r, g, b, sr, sg, sb);
+          const float blend = std::clamp((sat - 0.08f) / 0.10f, 0.0f, 1.0f);
+          d[i + 0] = static_cast<uint8_t>(clampByte(r * (1.0f - blend) + sr * blend));
+          d[i + 1] = static_cast<uint8_t>(clampByte(g * (1.0f - blend) + sg * blend));
+          d[i + 2] = static_cast<uint8_t>(clampByte(b * (1.0f - blend) + sb * blend));
+          roughB = 186;
+          aoB = static_cast<int>(clampByte(205.0f + 50.0f * lum));
+        }
+
+        ormTex.rgba8[i + 0] = static_cast<uint8_t>(aoB);
+        ormTex.rgba8[i + 1] = static_cast<uint8_t>(roughB);
+        ormTex.rgba8[i + 2] = 0u;
+        ormTex.rgba8[i + 3] = 255u;
+
+        const float nInv = 1.0f / std::sqrt(nx * nx + ny * ny + 1.0f);
+        normTex.rgba8[i + 0] = static_cast<uint8_t>(clampByte((nx * nInv * 0.5f + 0.5f) * 255.0f));
+        normTex.rgba8[i + 1] = static_cast<uint8_t>(clampByte((ny * nInv * 0.5f + 0.5f) * 255.0f));
+        normTex.rgba8[i + 2] = static_cast<uint8_t>(clampByte((1.0f * nInv * 0.5f + 0.5f) * 255.0f));
+        normTex.rgba8[i + 3] = 255u;
+      }
+
+      outModel.textures[mat.baseColorTexIndex].width = w;
+      outModel.textures[mat.baseColorTexIndex].height = h;
+      outModel.textures[mat.baseColorTexIndex].rgba8 = std::move(d);
+      if (mat.normalTexIndex >= 0 && static_cast<size_t>(mat.normalTexIndex) < outModel.textures.size()) {
+        outModel.textures[mat.normalTexIndex] = std::move(normTex);
+      } else {
+        mat.normalTexIndex = static_cast<int32_t>(outModel.textures.size());
+        outModel.textures.push_back(std::move(normTex));
+      }
+      mat.metallicRoughnessTexIndex = static_cast<int32_t>(outModel.textures.size());
+      outModel.textures.push_back(std::move(ormTex));
+      mat.baseColor = glm::vec4(1.0f);
+      mat.metallic = 0.0f;
+      mat.roughness = 1.0f;
+      continue;
+    }
+
+    // 3) Body material: Local seam high-pass AO + UV-island chroma neighborhood + Archetype-specific PBR tailoring
+    std::vector<float> pixLuma(totalPx, 0.0f);
+    std::vector<float> pixRB(totalPx, 0.0f);
+    std::vector<float> blurH(totalPx, 0.0f), blurHV(totalPx, 0.0f);
+    std::vector<float> blurRBH(totalPx, 0.0f), blurRB(totalPx, 0.0f);
+    for (size_t k = 0; k < totalPx; ++k) {
+      pixLuma[k] = (0.299f * d[k * 4] + 0.587f * d[k * 4 + 1] + 0.114f * d[k * 4 + 2]) / 255.0f;
+      pixRB[k]   = static_cast<float>(d[k * 4]) - static_cast<float>(d[k * 4 + 2]);
+    }
+    for (uint32_t py = 0; py < h; ++py) {
+      const size_t row = static_cast<size_t>(py) * w;
+      for (uint32_t px = 0; px < w; ++px) {
+        float acc = 0.0f, accRB = 0.0f; int cnt = 0;
+        for (int dx = -4; dx <= 4; ++dx) {
+          const int sx = static_cast<int>(px) + dx;
+          if (sx >= 0 && sx < static_cast<int>(w)) {
+            acc += pixLuma[row + sx];
+            accRB += pixRB[row + sx];
+            ++cnt;
+          }
+        }
+        const float inv = 1.0f / static_cast<float>(std::max(1, cnt));
+        blurH[row + px] = acc * inv;
+        blurRBH[row + px] = accRB * inv;
+      }
+    }
+    for (uint32_t py = 0; py < h; ++py) {
+      for (uint32_t px = 0; px < w; ++px) {
+        float acc = 0.0f, accRB = 0.0f; int cnt = 0;
+        for (int dy = -4; dy <= 4; ++dy) {
+          const int sy = static_cast<int>(py) + dy;
+          if (sy >= 0 && sy < static_cast<int>(h)) {
+            acc += blurH[static_cast<size_t>(sy) * w + px];
+            accRB += blurRBH[static_cast<size_t>(sy) * w + px];
+            ++cnt;
+          }
+        }
+        const float inv = 1.0f / static_cast<float>(std::max(1, cnt));
+        blurHV[static_cast<size_t>(py) * w + px] = acc * inv;
+        blurRB[static_cast<size_t>(py) * w + px] = accRB * inv;
+      }
+    }
+
+    auto smoothstepF = [](float edge0, float edge1, float x) -> float {
+      const float t = std::clamp((x - edge0) / (edge1 - edge0), 0.0f, 1.0f);
+      return t * t * (3.0f - 2.0f * t);
+    };
+
+    for (uint32_t py = 0; py < h; ++py) {
+      const float v = (static_cast<float>(py) + 0.5f) / static_cast<float>(h);
+      for (uint32_t px = 0; px < w; ++px) {
+        const float u = (static_cast<float>(px) + 0.5f) / static_cast<float>(w);
+        const size_t pi = static_cast<size_t>(py) * w + px;
+        const size_t i = pi * 4u;
+
+        const float r = d[i], g = d[i + 1], b = d[i + 2];
+        const float maxC = std::max({r, g, b});
+        const float minC = std::min({r, g, b});
+        const float sat = (maxC > 1.0f) ? ((maxC - minC) / maxC) : 0.0f;
+        const float lum = pixLuma[pi];
+        const float localDiff = lum - blurHV[pi];
+        const uint8_t tag = static_cast<uint8_t>(uvTag[pi] & 0x7Fu);
+        const float vx = uvPosX[pi];
+        const float vy = uvPosY[pi];
+
+        float nx = 0.0f, ny = 0.0f;
+        if (!origNorm.empty()) {
+          nx = (static_cast<float>(origNorm[i + 0]) / 127.5f - 1.0f) * 1.45f;
+          ny = (static_cast<float>(origNorm[i + 1]) / 127.5f - 1.0f) * 1.45f;
+        }
+        const float bakedSlope = std::min(1.0f, std::sqrt(nx * nx + ny * ny));
+
+        float outR = r, outG = g, outB = b;
+        int aoB = static_cast<int>(clampByte(255.0f * std::clamp(0.92f + localDiff * 3.2f - bakedSlope * 0.16f, 0.34f, 1.0f)));
+        int roughB = 185;
+        int metalB = 0;
+
+        // Sample photogrammetry fabric weave helper
+        auto sampleFabricWeave = [&](const ClothPack& cp, float tileScale, float nAmp, float& outWeaveContrast, int& outRough, float& outPackAo) {
+          outWeaveContrast = 0.0f;
+          outRough = 172;
+          outPackAo = 1.0f;
+          if (cp.valid) {
+            const uint32_t sz = ClothPack::kSize;
+            const uint32_t tx = static_cast<uint32_t>(std::floor(u * tileScale * sz)) % sz;
+            const uint32_t ty = static_cast<uint32_t>(std::floor(v * tileScale * sz)) % sz;
+            const size_t ti = (static_cast<size_t>(ty) * sz + tx) * 4u;
+            const float cl = (cp.color[ti] + cp.color[ti + 1] + cp.color[ti + 2]) / (3.0f * 255.0f);
+            outWeaveContrast = (cl - cp.meanLuma) * 0.95f;
+            outRough = std::clamp(static_cast<int>(std::lround(145.0f + (cp.rough[ti] / 255.0f) * 65.0f)), 135, 222);
+            nx += (static_cast<float>(cp.normal[ti]) / 127.5f - 1.0f) * nAmp;
+            ny += (static_cast<float>(cp.normal[ti + 1]) / 127.5f - 1.0f) * nAmp;
+            if (!cp.ao.empty()) outPackAo = 0.78f + 0.22f * (cp.ao[ti] / 255.0f);
+          }
+        };
+
+        // Diagonal selvedge denim twill weave helper
+        auto applyDenimTwill = [&](const RgbByte& targetRgb, float baseMeanLum, float cuffBoost) {
+          const float diag = std::sin((u * 290.0f + v * 290.0f) * 3.14159265f);
+          const float slub = std::sin(v * 520.0f) * 0.04f;
+          nx += diag * 0.34f;
+          ny += diag * 0.34f;
+          const float sh = std::clamp((lum / std::max(0.16f, baseMeanLum)) * 0.92f + localDiff * 2.2f + diag * 0.07f + slub, 0.38f, 1.42f);
+          const float cMix = std::clamp(cuffBoost, 0.0f, 0.55f);
+          outR = clampByte((targetRgb.r * (1.0f - cMix) + 210.0f * cMix) * sh);
+          outG = clampByte((targetRgb.g * (1.0f - cMix) + 216.0f * cMix) * sh);
+          outB = clampByte((targetRgb.b * (1.0f - cMix) + 226.0f * cMix) * sh);
+          roughB = 204;
+        };
+
+        const float islandRB = blurRB[pi];
+        // Bare hands on non-gloved civilians: require actual warm skin UV island (never dark jacket sleeve cuffs!)
+        const bool inBizHandBox = (archetype == CivilianArchetypeKind::CorporateExec) &&
+                                  (v >= 0.808f) && (u <= 0.242f || u >= 0.758f) && (r > 62.0f) && (r - g >= 4.0f) && (r - b >= 8.0f);
+        const bool isBareHand = (archetype != CivilianArchetypeKind::FireRescue) &&
+                                (inBizHandBox || (tag == 2u && lum > 0.24f && r >= g * 0.96f && r > b + 7.0f));
+        const bool isNeckSkin = (vy > 1.44f && r > g * 1.08f && g > b * 1.06f && sat > 0.16f && archetype != CivilianArchetypeKind::FireRescue);
+
+        if (isBareHand || isNeckSkin) {
+          recolorSkin(r, g, b, outR, outG, outB);
+          roughB = 188;
+        } else if (archetype == CivilianArchetypeKind::CoastalAthlete) {
+          // sports.glb: Clothed Coastal Jogger (variants 1..3) vs Del Sol Beach Swimmer (variant 0)
+          float skinR = r, skinG = g, skinB = b;
+          recolorSkin(r, g, b, skinR, skinG, skinB);
+          outR = skinR; outG = skinG; outB = skinB;
+          roughB = 184;
+
+          const bool isShorts = (vy >= 0.60f && vy <= 0.99f) && ((lum < 0.36f) || (b > r + 16.0f));
+          if (isShorts) {
+            const float stripeW = smoothstepF(0.136f, 0.148f, std::abs(vx));
+            const float sh = std::clamp(0.68f + lum * 1.45f + localDiff * 2.0f, 0.44f, 1.28f);
+            outR = clampByte((pantsRgb.r * (1.0f - stripeW) + secRgb.r * stripeW) * sh);
+            outG = clampByte((pantsRgb.g * (1.0f - stripeW) + secRgb.g * stripeW) * sh);
+            outB = clampByte((pantsRgb.b * (1.0f - stripeW) + secRgb.b * stripeW) * sh);
+            roughB = 168;
+          } else if (vd.clothedTorso && vy >= 0.0f && vy < 0.125f) {
+            // Smooth anti-aliased Running Sneaker (white EVA midsole + breathable mesh upper + clean ankle collar)
+            const float shoeAlpha = 1.0f - smoothstepF(0.098f, 0.122f, vy);
+            const float soleW = 1.0f - smoothstepF(0.028f, 0.042f, vy);
+            const float meshDimple = std::sin(u * 420.0f) * std::sin(v * 420.0f);
+            nx += meshDimple * 0.32f * shoeAlpha;
+            ny += meshDimple * 0.32f * shoeAlpha;
+            const float sh = std::clamp(0.72f + lum * 0.38f + meshDimple * 0.05f, 0.52f, 1.16f);
+            const float sr = (shoeRgb.r * (1.0f - soleW) + 238.0f * soleW) * sh;
+            const float sg = (shoeRgb.g * (1.0f - soleW) + 240.0f * soleW) * sh;
+            const float sb = (shoeRgb.b * (1.0f - soleW) + 244.0f * soleW) * sh;
+            outR = clampByte(skinR * (1.0f - shoeAlpha) + sr * shoeAlpha);
+            outG = clampByte(skinG * (1.0f - shoeAlpha) + sg * shoeAlpha);
+            outB = clampByte(skinB * (1.0f - shoeAlpha) + sb * shoeAlpha);
+            roughB = static_cast<int>(184.0f * (1.0f - shoeAlpha) + 188.0f * shoeAlpha);
+            aoB = static_cast<int>(aoB * (1.0f - shoeAlpha) + (soleW > 0.5f ? 212.0f : 234.0f) * shoeAlpha);
+            // Smooth anti-aliased athletic singlet on Spine..Spine2/Shoulder torso (zero jagged border noise!)
+          } else if (vd.clothedTorso && (tag == 1u || tag == 5u) && vy >= 0.92f && vy <= 1.46f) {
+            const float neckEll = std::sqrt((vx * vx) / (0.092f * 0.092f) + ((vy - 1.455f) * (vy - 1.455f)) / (0.140f * 0.140f));
+            const float armSpan = 0.168f - 0.048f * std::clamp((vy - 1.15f) / 0.27f, 0.0f, 1.0f);
+            const float inNeck  = smoothstepF(0.94f, 1.06f, neckEll);
+            const float inArm   = 1.0f - smoothstepF(armSpan - 0.014f, armSpan + 0.008f, std::abs(vx));
+            const float inHem   = smoothstepF(0.925f, 0.950f, vy) * (1.0f - smoothstepF(1.425f, 1.452f, vy));
+            const float singW   = inNeck * inArm * inHem;
+            if (singW > 0.01f) {
+              const float trimNeck = (1.0f - smoothstepF(1.06f, 1.18f, neckEll)) * smoothstepF(0.94f, 1.03f, neckEll);
+              const float trimArm  = smoothstepF(armSpan - 0.028f, armSpan - 0.014f, std::abs(vx)) * inArm;
+              const float trimW    = std::clamp(std::max(trimNeck, trimArm), 0.0f, 1.0f);
+              float wv = 0.0f, pAo = 1.0f; int cR = 178;
+              sampleFabricWeave(shirtPack, 24.0f, 0.85f * singW, wv, cR, pAo);
+              const float jersey = std::sin(u * 360.0f) * std::cos(v * 360.0f) * 0.04f;
+              const float sh = std::clamp(0.70f + lum * 0.42f + wv * 0.5f + jersey, 0.48f, 1.18f);
+              const float cr = (primRgb.r * (1.0f - trimW) + secRgb.r * trimW) * sh;
+              const float cg = (primRgb.g * (1.0f - trimW) + secRgb.g * trimW) * sh;
+              const float cb = (primRgb.b * (1.0f - trimW) + secRgb.b * trimW) * sh;
+              outR = clampByte(skinR * (1.0f - singW) + cr * singW);
+              outG = clampByte(skinG * (1.0f - singW) + cg * singW);
+              outB = clampByte(skinB * (1.0f - singW) + cb * singW);
+              roughB = 182;
+            }
+          }
+        } else if (archetype == CivilianArchetypeKind::UrbanCasual) {
+          // civilian.glb UV islands: warm terracotta sneakers (bottom), blue denim trousers (B > R),
+          // warm brick collared shirt (R > B + 18), and neutral grey outer jacket/overshirt!
+          const bool isShoeIsland  = (vy >= 0.0f && vy < 0.16f && islandRB > 12.0f);
+          const bool isDenimIsland = !isShoeIsland && ((b > r + 7.0f) || (islandRB < -6.0f));
+          const bool isShirtIsland = !isShoeIsland && !isDenimIsland && (islandRB > 16.0f || r > b + 20.0f);
+          if (isShoeIsland) {
+            const float sh = std::clamp(0.58f + lum * 1.15f + localDiff * 2.0f, 0.36f, 1.28f);
+            outR = clampByte(shoeRgb.r * sh);
+            outG = clampByte(shoeRgb.g * sh);
+            outB = clampByte(shoeRgb.b * sh);
+            roughB = 148;
+          } else if (isDenimIsland) {
+            applyDenimTwill(pantsRgb, 0.34f, 0.0f);
+          } else if (isShirtIsland) {
+            float wv = 0.0f, pAo = 1.0f; int cR = 180;
+            sampleFabricWeave(shirtPack, 22.0f, 0.85f, wv, cR, pAo);
+            const float sh = std::clamp((lum / 0.42f) * 0.92f + wv + localDiff * 2.2f, 0.42f, 1.26f);
+            outR = clampByte(secRgb.r * sh);
+            outG = clampByte(secRgb.g * sh);
+            outB = clampByte(secRgb.b * sh);
+            roughB = cR;
+          } else {
+            float wv = 0.0f, pAo = 1.0f; int cR = 166;
+            sampleFabricWeave(fabricPack, 13.0f, 1.35f, wv, cR, pAo);
+            const float sh = std::clamp((lum / 0.28f) * 0.88f + wv + localDiff * 3.4f, 0.40f, 1.32f);
+            outR = clampByte(primRgb.r * sh);
+            outG = clampByte(primRgb.g * sh);
+            outB = clampByte(primRgb.b * sh);
+            roughB = (std::string(vd.id) == "civ_obsidian_leather") ? 112 : cR;
+            aoB = static_cast<int>(clampByte(aoB * pAo));
+          }
+        } else if (archetype == CivilianArchetypeKind::StreetFlannel) {
+          // delivery.glb UV islands: matte black boots (lum < 0.18 at bottom), cool blue jeans (islandRB < 8),
+          // and red/black woven plaid shirt (islandRB >= 8)! Zero waist/boot triangle bleed!
+          const bool isFlannelIsland = (islandRB >= 8.0f) || (r > b + 28.0f);
+          const bool isBootIsland    = !isFlannelIsland && (vy >= 0.0f && vy < 0.275f && lum < 0.20f && b < r + 10.0f);
+          if (isBootIsland) {
+            const float sh = std::clamp(0.55f + lum * 2.4f + localDiff * 2.4f, 0.34f, 1.32f);
+            outR = clampByte(shoeRgb.r * sh);
+            outG = clampByte(shoeRgb.g * sh);
+            outB = clampByte(shoeRgb.b * sh);
+            roughB = 128;
+          } else if (!isFlannelIsland) {
+            const float rolledCuff = (vy >= 0.0f && vy < 0.355f && lum > 0.50f) ? 0.42f : 0.0f;
+            applyDenimTwill(pantsRgb, 0.46f, rolledCuff);
+          } else if (lum > 0.66f && sat < 0.20f) {
+            // Crisp pearl shirt buttons & collar tee
+            outR = 232; outG = 232; outB = 236;
+            roughB = 120;
+          } else if (std::string(vd.id) == "courier_express") {
+            // Westgate Express solid cotton courier uniform shirt with subtle collar/pocket piping
+            float wv = 0.0f, pAo = 1.0f; int cR = 176;
+            sampleFabricWeave(shirtPack, 20.0f, 0.95f, wv, cR, pAo);
+            const float accent = smoothstepF(0.38f, 0.46f, lum) * 0.28f;
+            const float sh = std::clamp(0.68f + (lum - 0.22f) * 0.95f + wv + localDiff * 2.4f, 0.44f, 1.24f);
+            outR = clampByte((primRgb.r * (1.0f - accent) + secRgb.r * accent) * sh);
+            outG = clampByte((primRgb.g * (1.0f - accent) + secRgb.g * accent) * sh);
+            outB = clampByte((primRgb.b * (1.0f - accent) + secRgb.b * accent) * sh);
+            roughB = cR;
+          } else {
+            // Authentic woven lumberjack plaid: dark check grid lines (lum < 0.14), secondary cross-band (0.14..0.24), rich primary squares (> 0.24)
+            float wv = 0.0f, pAo = 1.0f; int cR = 178;
+            sampleFabricWeave(fabricPack, 14.0f, 1.25f, wv, cR, pAo);
+            const float darkLine = smoothstepF(0.06f, 0.17f, lum);
+            const float mainSq   = smoothstepF(0.19f, 0.31f, lum);
+            const float crossBand = darkLine * (1.0f - mainSq);
+            const float baseR = primRgb.r * (0.22f * (1.0f - darkLine) + mainSq) + (0.52f * primRgb.r + 0.48f * secRgb.r) * crossBand;
+            const float baseG = primRgb.g * (0.22f * (1.0f - darkLine) + mainSq) + (0.52f * primRgb.g + 0.48f * secRgb.g) * crossBand;
+            const float baseB = primRgb.b * (0.22f * (1.0f - darkLine) + mainSq) + (0.52f * primRgb.b + 0.48f * secRgb.b) * crossBand;
+            const float sh = std::clamp(0.86f + wv + localDiff * 2.4f, 0.52f, 1.28f);
+            outR = clampByte(baseR * sh);
+            outG = clampByte(baseG * sh);
+            outB = clampByte(baseB * sh);
+            roughB = cR;
+          }
+        } else if (archetype == CivilianArchetypeKind::CorporateExec) {
+          // business.glb: Bare-hand corporate suits (Oxford shoes, silk tie, crisp poplin shirt, herringbone suit)
+          const bool isShoe  = (tag == 3u) && (vy >= 0.0f && vy < 0.135f);
+          const bool isTie   = !isShoe && (v >= 0.825f) && (u >= 0.34f && u <= 0.66f) && (r > g + 14.0f) && (r > b + 12.0f);
+          const bool isShirt = !isShoe && !isTie && (lum >= 0.36f) && ((maxC - minC) <= 34.0f);
+          if (isShoe) {
+            const float sh = std::clamp(0.58f + (lum - 0.08f) * 3.2f + localDiff * 2.4f, 0.40f, 1.32f);
+            outR = clampByte(shoeRgb.r * sh + 5.0f);
+            outG = clampByte(shoeRgb.g * sh + 5.0f);
+            outB = clampByte(shoeRgb.b * sh + 6.0f);
+            roughB = 72;
+          } else if (isTie) {
+            const float silk = std::sin((u * 380.0f + v * 380.0f) * 3.14159f) * 0.07f;
+            const float sh = std::clamp(0.55f + lum * 1.25f + silk, 0.38f, 1.28f);
+            outR = clampByte(pantsRgb.r * sh);
+            outG = clampByte(pantsRgb.g * sh);
+            outB = clampByte(pantsRgb.b * sh);
+            roughB = 104;
+          } else if (isShirt) {
+            const float sh = std::clamp(0.74f + (lum - 0.55f) * 0.90f + localDiff * 1.8f, 0.54f, 1.10f);
+            outR = clampByte(secRgb.r * sh);
+            outG = clampByte(secRgb.g * sh);
+            outB = clampByte(secRgb.b * sh);
+            roughB = 184;
+          } else {
+            float wv = 0.0f, pAo = 1.0f; int cR = 158;
+            sampleFabricWeave(fabricPack, 12.0f, 1.40f, wv, cR, pAo);
+            const float sh = std::clamp(0.76f + (lum - 0.085f) * 2.8f + wv + localDiff * 3.6f, 0.44f, 1.30f);
+            outR = clampByte(primRgb.r * sh);
+            outG = clampByte(primRgb.g * sh);
+            outB = clampByte(primRgb.b * sh);
+            roughB = cR;
+            aoB = static_cast<int>(clampByte(aoB * pAo));
+          }
+        } else if (archetype == CivilianArchetypeKind::HarborTrades) {
+          // construction.glb: Work boots + Oiled leather toolbelt + Denim + Plaid workshirt
+          const bool isToolBelt = (islandRB > 20.0f && r > g && g > b + 14.0f);
+          const bool isBoot     = !isToolBelt && (vy >= 0.0f && vy < 0.145f && lum < 0.22f);
+          const bool isJeans    = !isToolBelt && !isBoot && (vy >= 0.0f && vy < 0.90f && b >= r - 4.0f);
+          if (isBoot) {
+            const float sh = std::clamp(0.55f + lum * 2.0f, 0.36f, 1.24f);
+            outR = clampByte(shoeRgb.r * sh);
+            outG = clampByte(shoeRgb.g * sh);
+            outB = clampByte(shoeRgb.b * sh);
+            roughB = 142;
+          } else if (isToolBelt) {
+            roughB = 136;
+          } else if (isJeans) {
+            applyDenimTwill(pantsRgb, 0.42f, 0.0f);
+          } else {
+            float wv = 0.0f, pAo = 1.0f; int cR = 178;
+            sampleFabricWeave(fabricPack, 14.0f, 1.20f, wv, cR, pAo);
+            const float checkT = std::clamp((lum - 0.25f) / 0.42f, 0.0f, 1.0f);
+            const float sh = std::clamp(0.65f + lum * 0.85f + wv + localDiff * 2.2f, 0.40f, 1.25f);
+            outR = clampByte((primRgb.r * (1.0f - checkT * 0.45f) + secRgb.r * (checkT * 0.45f)) * sh);
+            outG = clampByte((primRgb.g * (1.0f - checkT * 0.45f) + secRgb.g * (checkT * 0.45f)) * sh);
+            outB = clampByte((primRgb.b * (1.0f - checkT * 0.45f) + secRgb.b * (checkT * 0.45f)) * sh);
+            roughB = cR;
+          }
+        } else if (archetype == CivilianArchetypeKind::FireRescue) {
+          // firefighter.glb: Smooth blend between high-vis lime/silver reflective tape & Nomex turnout coat!
+          const float limeTape   = smoothstepF(18.0f, 38.0f, std::min(r - b, g - b));
+          const float silverTape = smoothstepF(0.42f, 0.62f, lum);
+          const float reflW      = std::max(limeTape, silverTape);
+          float wv = 0.0f, pAo = 1.0f; int cR = 188;
+          sampleFabricWeave(fabricPack, 14.0f, 1.25f * (1.0f - reflW), wv, cR, pAo);
+          const float sh = std::clamp(0.75f + lum * 1.45f + wv + localDiff * 2.6f, 0.42f, 1.30f);
+          const float coatR = clampByte(primRgb.r * sh);
+          const float coatG = clampByte(primRgb.g * sh);
+          const float coatB = clampByte(primRgb.b * sh);
+          outR = clampByte(coatR * (1.0f - reflW) + r * reflW);
+          outG = clampByte(coatG * (1.0f - reflW) + g * reflW);
+          outB = clampByte(coatB * (1.0f - reflW) + b * reflW);
+          roughB = static_cast<int>(cR * (1.0f - reflW) + 74.0f * reflW);
+          metalB = static_cast<int>(64.0f * reflW);
+        }
+
+        d[i + 0] = static_cast<uint8_t>(outR);
+        d[i + 1] = static_cast<uint8_t>(outG);
+        d[i + 2] = static_cast<uint8_t>(outB);
+
+        ormTex.rgba8[i + 0] = static_cast<uint8_t>(aoB);
+        ormTex.rgba8[i + 1] = static_cast<uint8_t>(roughB);
+        ormTex.rgba8[i + 2] = static_cast<uint8_t>(metalB);
+        ormTex.rgba8[i + 3] = 255u;
+
+        const float nInv = 1.0f / std::sqrt(nx * nx + ny * ny + 1.0f);
+        normTex.rgba8[i + 0] = static_cast<uint8_t>(clampByte((nx * nInv * 0.5f + 0.5f) * 255.0f));
+        normTex.rgba8[i + 1] = static_cast<uint8_t>(clampByte((ny * nInv * 0.5f + 0.5f) * 255.0f));
+        normTex.rgba8[i + 2] = static_cast<uint8_t>(clampByte((1.0f * nInv * 0.5f + 0.5f) * 255.0f));
+        normTex.rgba8[i + 3] = 255u;
+      }
+    }
+
+    outModel.textures[mat.baseColorTexIndex].width = w;
+    outModel.textures[mat.baseColorTexIndex].height = h;
+    outModel.textures[mat.baseColorTexIndex].rgba8 = std::move(d);
+
+    if (mat.normalTexIndex >= 0 && static_cast<size_t>(mat.normalTexIndex) < outModel.textures.size()) {
+      outModel.textures[mat.normalTexIndex] = std::move(normTex);
+    } else {
+      mat.normalTexIndex = static_cast<int32_t>(outModel.textures.size());
+      outModel.textures.push_back(std::move(normTex));
+    }
+
+    mat.metallicRoughnessTexIndex = static_cast<int32_t>(outModel.textures.size());
+    outModel.textures.push_back(std::move(ormTex));
+    mat.baseColor = glm::vec4(1.0f);
+    mat.metallic = 0.0f;
+    mat.roughness = 1.0f;
+  }
+
+  // Downscale any untouched auxiliary textures (opacity, tools, etc.) > 512x512 so VRAM & preview streaming stay crisp & fast
+  for (auto& td : outModel.textures) {
+    if (td.width > kCivTexSz || td.height > kCivTexSz) {
+      const uint32_t nw = std::min<uint32_t>(kCivTexSz, td.width);
+      const uint32_t nh = std::min<uint32_t>(kCivTexSz, td.height);
+      std::vector<uint8_t> smallRgba;
+      resizeRgbaBilinear(td.rgba8.data(), td.width, td.height, nw, nh, smallRgba);
+      td.width = nw;
+      td.height = nh;
+      td.rgba8 = std::move(smallRgba);
+    }
   }
 }
 

@@ -287,9 +287,9 @@ int main(int argc, char** argv) {
     return assetsRoot / rel;
   };
 
-  // Load character models & animation clips (Julian Voss Bespoke Suit + Bare-Knuckle Fighter + 7 City/Tactical Archetypes)
+  // Load character models & animation clips (Julian Voss Bespoke Suit + Bare-Knuckle Fighter + 9 City/Tactical Archetypes & 25 Civilian PBR Presets)
   westgate::GltfModel bodyModel, shortsModel, hairModel, vossModel;
-  westgate::GltfModel bizModel, civModel, polModel, secModel, milModel, conModel, sptModel;
+  westgate::GltfModel bizModel, civModel, polModel, secModel, milModel, conModel, sptModel, delModel, firModel;
   const bool hasBody = westgate::GltfAssetLoader::loadGlb(resolveAsset("characters/fighter/base_body.glb").string(), bodyModel, true, nullptr);
   const bool hasShorts = westgate::GltfAssetLoader::loadGlb(resolveAsset("characters/fighter/clothing_shorts.glb").string(), shortsModel, true, nullptr);
   const bool hasHair = westgate::GltfAssetLoader::loadGlb(resolveAsset("characters/fighter/hair_short02.glb").string(), hairModel, true, nullptr);
@@ -305,6 +305,74 @@ int main(int argc, char** argv) {
   const bool hasMil = westgate::GltfAssetLoader::loadGlb(resolveAsset("characters/military.glb").string(), milModel, true, nullptr);
   const bool hasCon = westgate::GltfAssetLoader::loadGlb(resolveAsset("characters/construction.glb").string(), conModel, true, nullptr);
   const bool hasSpt = westgate::GltfAssetLoader::loadGlb(resolveAsset("characters/sports.glb").string(), sptModel, true, nullptr);
+  const bool hasDel = westgate::GltfAssetLoader::loadGlb(resolveAsset("characters/delivery.glb").string(), delModel, true, nullptr);
+  const bool hasFir = westgate::GltfAssetLoader::loadGlb(resolveAsset("characters/firefighter.glb").string(), firModel, true, nullptr);
+
+  // Polish vertex normals + orthonormalize MikkTSpace-style tangents across all city/tactical character meshes
+  if (hasCiv) westgate::CharacterTailor::polishCharacterModel(civModel);
+  if (hasPol) westgate::CharacterTailor::polishCharacterModel(polModel);
+  if (hasSec) westgate::CharacterTailor::polishCharacterModel(secModel);
+  if (hasMil) westgate::CharacterTailor::polishCharacterModel(milModel);
+  if (hasCon) westgate::CharacterTailor::polishCharacterModel(conModel);
+  if (hasSpt) westgate::CharacterTailor::polishCharacterModel(sptModel);
+  if (hasDel) westgate::CharacterTailor::polishCharacterModel(delModel);
+  if (hasFir) westgate::CharacterTailor::polishCharacterModel(firModel);
+
+  // Synthesize 25 bespoke PBR civilian outfits (Fitzpatrick I-VI skin diversity, hair melanin, photogrammetry cloth & athletic gear)
+  std::vector<westgate::GltfModel> civVariantModels(6), delVariantModels(5), bizVariantModels(5),
+                                   sptVariantModels(4), conVariantModels(3), firVariantModels(2);
+  if (hasCiv) {
+    for (uint8_t v = 0; v < 6; ++v) {
+      westgate::CharacterTailor::applyCivilianTailoring(civModel, civVariantModels[v], publicRoot, westgate::CivilianArchetypeKind::UrbanCasual, v);
+    }
+  }
+  if (hasDel) {
+    for (uint8_t v = 0; v < 5; ++v) {
+      westgate::CharacterTailor::applyCivilianTailoring(delModel, delVariantModels[v], publicRoot, westgate::CivilianArchetypeKind::StreetFlannel, v);
+    }
+  }
+  if (hasBiz) {
+    for (uint8_t v = 0; v < 5; ++v) {
+      westgate::CharacterTailor::applyCivilianTailoring(bizModel, bizVariantModels[v], publicRoot, westgate::CivilianArchetypeKind::CorporateExec, v);
+    }
+  }
+  if (hasSpt) {
+    for (uint8_t v = 0; v < 4; ++v) {
+      westgate::CharacterTailor::applyCivilianTailoring(sptModel, sptVariantModels[v], publicRoot, westgate::CivilianArchetypeKind::CoastalAthlete, v);
+    }
+  }
+  if (hasCon) {
+    for (uint8_t v = 0; v < 3; ++v) {
+      westgate::CharacterTailor::applyCivilianTailoring(conModel, conVariantModels[v], publicRoot, westgate::CivilianArchetypeKind::HarborTrades, v);
+    }
+  }
+  if (hasFir) {
+    for (uint8_t v = 0; v < 2; ++v) {
+      westgate::CharacterTailor::applyCivilianTailoring(firModel, firVariantModels[v], publicRoot, westgate::CivilianArchetypeKind::FireRescue, v);
+    }
+  }
+  // Replace 2048x2048 base textures with 512x512 variant[0] textures & strip redundant variant geometry copies before WebGPU upload
+  if (hasCiv) civModel.textures = civVariantModels[0].textures;
+  if (hasDel) delModel.textures = delVariantModels[0].textures;
+  if (hasSpt) sptModel.textures = sptVariantModels[0].textures;
+  if (hasCon) conModel.textures = conVariantModels[0].textures;
+  if (hasFir) firModel.textures = firVariantModels[0].textures;
+  auto stripRedundantVariantGeom = [](std::vector<westgate::GltfModel>& vars) {
+    for (size_t vi = 0; vi < vars.size(); ++vi) {
+      for (auto& p : vars[vi].primitives) {
+        p.vertices.clear(); p.vertices.shrink_to_fit();
+        p.indices.clear();  p.indices.shrink_to_fit();
+      }
+      vars[vi].animations.clear();
+      vars[vi].nodes.clear();
+    }
+  };
+  stripRedundantVariantGeom(civVariantModels);
+  stripRedundantVariantGeom(delVariantModels);
+  stripRedundantVariantGeom(bizVariantModels);
+  stripRedundantVariantGeom(sptVariantModels);
+  stripRedundantVariantGeom(conVariantModels);
+  stripRedundantVariantGeom(firVariantModels);
   westgate::GltfModel dogModel, deerModel;
   const bool hasDog = westgate::GltfAssetLoader::loadGlb(resolveAsset("models/dog_husky.glb").string(), dogModel, true, nullptr);
   const bool hasDeer = westgate::GltfAssetLoader::loadGlb(resolveAsset("models/deer.glb").string(), deerModel, true, nullptr);
@@ -350,7 +418,7 @@ int main(int argc, char** argv) {
   }
 
   westgate::CharacterAnimator bodyAnim, shortsAnim, hairAnim, vossAnim;
-  westgate::CharacterAnimator bizAnim, civAnim, polAnim, secAnim, milAnim, conAnim, sptAnim;
+  westgate::CharacterAnimator bizAnim, civAnim, polAnim, secAnim, milAnim, conAnim, sptAnim, delAnim, firAnim;
   if (hasBody) bodyAnim.initForTarget(bodyModel);
   if (hasShorts) shortsAnim.initForTarget(shortsModel);
   if (hasHair) hairAnim.initForTarget(hairModel);
@@ -362,6 +430,8 @@ int main(int argc, char** argv) {
   if (hasMil) milAnim.initForTarget(milModel);
   if (hasCon) conAnim.initForTarget(conModel);
   if (hasSpt) sptAnim.initForTarget(sptModel);
+  if (hasDel) delAnim.initForTarget(delModel);
+  if (hasFir) firAnim.initForTarget(firModel);
   westgate::CharacterAnimator dogAnim, deerAnim;
   if (hasDog) dogAnim.initForTarget(dogModel);
   if (hasDeer) deerAnim.initForTarget(deerModel);
@@ -638,8 +708,16 @@ int main(int argc, char** argv) {
   renderAssets.militaryModel = hasMil ? &milModel : nullptr;
   renderAssets.constructionModel = hasCon ? &conModel : nullptr;
   renderAssets.sportsModel = hasSpt ? &sptModel : nullptr;
+  renderAssets.deliveryModel = hasDel ? &delModel : nullptr;
+  renderAssets.firefighterModel = hasFir ? &firModel : nullptr;
   renderAssets.dogHuskyModel = hasDog ? &dogModel : nullptr;
   renderAssets.deerModel = hasDeer ? &deerModel : nullptr;
+  if (hasCiv) for (const auto& m : civVariantModels) renderAssets.civilianVariants.push_back(&m);
+  if (hasDel) for (const auto& m : delVariantModels) renderAssets.deliveryVariants.push_back(&m);
+  if (hasBiz) for (const auto& m : bizVariantModels) renderAssets.businessVariants.push_back(&m);
+  if (hasSpt) for (const auto& m : sptVariantModels) renderAssets.sportsVariants.push_back(&m);
+  if (hasCon) for (const auto& m : conVariantModels) renderAssets.constructionVariants.push_back(&m);
+  if (hasFir) for (const auto& m : firVariantModels) renderAssets.firefighterVariants.push_back(&m);
 
   westgate::WorldRenderer renderer;
   std::filesystem::path shaderPath = assetsRoot / "shaders" / "westgate.wgsl";
@@ -655,6 +733,19 @@ int main(int argc, char** argv) {
     if (window) SDL_DestroyWindow(window);
     if (!headlessMode) SDL_Quit();
     return 1;
+  }
+
+  // Reclaim ~600 MB of CPU staging RAM now that all 25 civilian PBR variants & NPC meshes are uploaded to GPU!
+  // (Keep bizModel + vossModel intact so live Savile Row wardrobe switching on Julian Voss remains instant.)
+  civVariantModels.clear(); civVariantModels.shrink_to_fit();
+  delVariantModels.clear(); delVariantModels.shrink_to_fit();
+  bizVariantModels.clear(); bizVariantModels.shrink_to_fit();
+  sptVariantModels.clear(); sptVariantModels.shrink_to_fit();
+  conVariantModels.clear(); conVariantModels.shrink_to_fit();
+  firVariantModels.clear(); firVariantModels.shrink_to_fit();
+  for (westgate::GltfModel* npcMdl : {&civModel, &polModel, &secModel, &milModel, &conModel, &sptModel, &delModel, &firModel}) {
+    npcMdl->textures.clear();
+    npcMdl->textures.shrink_to_fit();
   }
 
   applyLiveClientSettings(settings, window, gpu, renderer, streamer, session, audio, headlessMode);
@@ -691,6 +782,7 @@ int main(int argc, char** argv) {
   std::unordered_map<uint32_t, westgate::CharacterAnimState> npcAnimStates;
   std::vector<westgate::SkinnedRenderCharacter> renderChars;
   std::vector<westgate::DynamicPropPose> dynamicProps;
+  std::vector<westgate::DynamicPropPose> civilianHeldProps;
   std::vector<westgate::WeaponPartDrawInstance> weaponPartInstances;
 
   int headlessStep = 0;
@@ -1253,6 +1345,7 @@ int main(int argc, char** argv) {
     npcBossTemplate.finish = westgate::WeaponFinishKind::Gold;
     npcBossTemplate.bodyFinish = westgate::WeaponFinishKind::Gold;
     npcBossTemplate.accentFinish = westgate::WeaponFinishKind::Obsidian;
+    civilianHeldProps.clear();
 
     for (const auto& [dist, idx] : sortedNpcs) {
       if (renderChars.size() >= westgate::kMaxSkinSlots) break;
@@ -1285,6 +1378,14 @@ int main(int argc, char** argv) {
         part = westgate::SkinnedPartKind::Sports;
         anim = &sptAnim;
         ok = hasSpt;
+      } else if (npc.kind == westgate::NpcModelKind::Delivery) {
+        part = westgate::SkinnedPartKind::Delivery;
+        anim = &delAnim;
+        ok = hasDel;
+      } else if (npc.kind == westgate::NpcModelKind::Firefighter) {
+        part = westgate::SkinnedPartKind::Firefighter;
+        anim = &firAnim;
+        ok = hasFir;
       }
       if (!ok) continue;
 
@@ -1306,9 +1407,30 @@ int main(int argc, char** argv) {
         npcOv.weaponHoldWeight = 1.0f;
         npcOv.twoHandedWeapon = true;
         npcOv.aimWeight = (npc.alerted || session.wantedStars() > 0 || npc.sniperTracking || npc.role == westgate::EnemyRole::Ally) ? 0.85f : 0.30f;
+      } else if (npc.alive && !npcArmed && dist < 52.0f) {
+        if (npc.activity == westgate::CivilianActivity::Cowering) {
+          npcOv.cowerWeight = 1.0f;
+        } else if (!npc.fleeing) {
+          if (npc.activity == westgate::CivilianActivity::CheckingPhone) {
+            npcOv.phoneLookWeight = 1.0f;
+          } else if (npc.carriedProp == westgate::CivilianPropKind::Phone) {
+            npcOv.phoneLookWeight = (clipUse == "Idle") ? 0.90f : 0.62f;
+          } else if (npc.carriedProp == westgate::CivilianPropKind::Coffee) {
+            npcOv.carryCupWeight = 0.88f;
+          } else if (npc.carriedProp == westgate::CivilianPropKind::Parcel) {
+            npcOv.carryParcelWeight = 0.95f;
+          } else if (npc.carriedProp == westgate::CivilianPropKind::Briefcase ||
+                     npc.carriedProp == westgate::CivilianPropKind::ShoppingBag) {
+            npcOv.carrySideWeight = 0.85f;
+          }
+          if (npc.activity == westgate::CivilianActivity::Conversing) {
+            npcOv.talkGestureWeight = 0.85f;
+          }
+        }
       }
       anim->evaluateState(npcSt, clips, npcPalettes[palIdx], &npcOv);
       const glm::vec4 tint = glm::mix(glm::vec4(npc.colorTint, 1.0f), glm::vec4(1.6f, 0.4f, 0.4f, 1.0f), npc.hitFlash);
+      const float npcScale = (npc.heightScale > 0.5f) ? npc.heightScale : 1.0f;
 
       if (isCarried) {
         // Drape carried corpse horizontally across Voss's right shoulder with walk sway
@@ -1318,13 +1440,14 @@ int main(int argc, char** argv) {
         const glm::vec3 carryPos = pPos + glm::vec3(0.0f, 1.38f, 0.0f) + right * 0.16f - fwd * 0.12f;
         const glm::quat carryRot = glm::angleAxis(1.52f + sway, glm::vec3(0.0f, 0.0f, 1.0f)) *
                                    glm::angleAxis(0.28f, glm::vec3(1.0f, 0.0f, 0.0f));
-        renderChars.push_back({carryPos, player.yaw(), tint, part, &npcPalettes[palIdx], carryRot});
+        renderChars.push_back({carryPos, player.yaw(), tint, part, &npcPalettes[palIdx], carryRot, npcScale, npc.variantIdx});
       } else {
-        renderChars.push_back({npc.pos, npc.yawRad, tint, part, &npcPalettes[palIdx]});
+        renderChars.push_back({npc.pos, npc.yawRad, tint, part, &npcPalettes[palIdx], glm::quat(1.0f, 0.0f, 0.0f, 0.0f), npcScale, npc.variantIdx});
+        const glm::mat4 npcWorld = glm::translate(glm::mat4(1.0f), npc.pos) *
+                                   glm::rotate(glm::mat4(1.0f), npc.yawRad + 3.14159265f, glm::vec3(0.0f, 1.0f, 0.0f)) *
+                                   glm::scale(glm::mat4(1.0f), glm::vec3(npcScale));
         if (!session.gunsmithOpen() && npcArmed && dist < 55.0f) {
           const glm::vec3 localHand = anim->animatedBonePos("RightHand", npcPalettes[palIdx], {0.20f, 1.08f, -0.24f});
-          const glm::mat4 npcWorld = glm::translate(glm::mat4(1.0f), npc.pos) *
-                                     glm::rotate(glm::mat4(1.0f), npc.yawRad + 3.14159265f, glm::vec3(0.0f, 1.0f, 0.0f));
           const glm::vec3 handW = glm::vec3(npcWorld * glm::vec4(localHand, 1.0f));
           const auto& wpl = (npc.role == westgate::EnemyRole::Boss) ? npcBossTemplate
                           : ((npc.role == westgate::EnemyRole::Sniper) ? npcSniperTemplate : npcRifleTemplate);
@@ -1339,6 +1462,51 @@ int main(int argc, char** argv) {
             dist < 28.0f,
             weaponPartInstances
           );
+        } else if (!session.gunsmithOpen() && npc.alive && !npc.fleeing &&
+                   npc.activity != westgate::CivilianActivity::Cowering &&
+                   npc.carriedProp != westgate::CivilianPropKind::None && dist < 44.0f) {
+          const glm::vec3 localRHand = anim->animatedBonePos("RightHand", npcPalettes[palIdx], {0.20f, 1.00f, -0.18f});
+          const glm::vec3 handRW = glm::vec3(npcWorld * glm::vec4(localRHand, 1.0f));
+          const glm::quat yawQ = glm::angleAxis(npc.yawRad, glm::vec3(0.0f, 1.0f, 0.0f));
+          const glm::vec3 fwd(std::sin(npc.yawRad), 0.0f, std::cos(npc.yawRad));
+
+          if (npc.carriedProp == westgate::CivilianPropKind::Phone) {
+            // Sleek titanium PearPhone chassis + glowing OLED display
+            const glm::quat phoneRot = yawQ * glm::angleAxis(-0.62f, glm::vec3(1.0f, 0.0f, 0.0f));
+            civilianHeldProps.push_back({westgate::DynamicPropKind::Crate, handRW + fwd * 0.03f + glm::vec3(0.0f, 0.02f, 0.0f),
+                                         phoneRot, glm::vec3(0.038f, 0.005f, 0.076f), glm::vec3(0.14f, 0.15f, 0.18f), 0.0f, 0.22f});
+            civilianHeldProps.push_back({westgate::DynamicPropKind::Crate, handRW + fwd * 0.03f + glm::vec3(0.0f, 0.026f, 0.0f),
+                                         phoneRot, glm::vec3(0.033f, 0.002f, 0.068f), glm::vec3(0.55f, 0.78f, 1.00f), 0.72f, 0.12f});
+          } else if (npc.carriedProp == westgate::CivilianPropKind::Coffee) {
+            // Takeout craft espresso cup + kraft sleeve + white sip lid
+            civilianHeldProps.push_back({westgate::DynamicPropKind::Crate, handRW + fwd * 0.03f + glm::vec3(0.0f, 0.045f, 0.0f),
+                                         yawQ, glm::vec3(0.038f, 0.056f, 0.038f), glm::vec3(0.92f, 0.90f, 0.86f), 0.0f, 0.76f});
+            civilianHeldProps.push_back({westgate::DynamicPropKind::Crate, handRW + fwd * 0.03f + glm::vec3(0.0f, 0.045f, 0.0f),
+                                         yawQ, glm::vec3(0.041f, 0.026f, 0.041f), glm::vec3(0.58f, 0.40f, 0.24f), 0.0f, 0.84f});
+            civilianHeldProps.push_back({westgate::DynamicPropKind::Crate, handRW + fwd * 0.03f + glm::vec3(0.0f, 0.106f, 0.0f),
+                                         yawQ, glm::vec3(0.042f, 0.008f, 0.042f), glm::vec3(0.96f, 0.96f, 0.96f), 0.0f, 0.42f});
+          } else if (npc.carriedProp == westgate::CivilianPropKind::Briefcase) {
+            // Structured saddle/espresso leather executive attaché case
+            const glm::vec3 caseCol = ((npc.id & 1) == 0) ? glm::vec3(0.24f, 0.13f, 0.07f) : glm::vec3(0.10f, 0.10f, 0.12f);
+            civilianHeldProps.push_back({westgate::DynamicPropKind::Crate, handRW - glm::vec3(0.0f, 0.16f, 0.0f),
+                                         yawQ, glm::vec3(0.046f, 0.145f, 0.205f), caseCol, 0.0f, 0.34f});
+          } else if (npc.carriedProp == westgate::CivilianPropKind::ShoppingBag) {
+            // Luxury Sovereign Hills boutique shopping bag (cream, burgundy, emerald, or navy)
+            static const glm::vec3 kBagPalette[4] = {
+              {0.90f, 0.86f, 0.78f}, {0.48f, 0.12f, 0.16f}, {0.10f, 0.28f, 0.20f}, {0.12f, 0.16f, 0.28f}
+            };
+            civilianHeldProps.push_back({westgate::DynamicPropKind::Crate, handRW - glm::vec3(0.0f, 0.18f, 0.0f),
+                                         yawQ, glm::vec3(0.068f, 0.165f, 0.145f), kBagPalette[npc.id & 3], 0.0f, 0.56f});
+          } else if (npc.carriedProp == westgate::CivilianPropKind::Parcel) {
+            // Corrugated Westgate Express shipping box + packing tape strip held between both hands
+            const glm::vec3 localLHand = anim->animatedBonePos("LeftHand", npcPalettes[palIdx], {-0.20f, 1.00f, -0.18f});
+            const glm::vec3 handLW = glm::vec3(npcWorld * glm::vec4(localLHand, 1.0f));
+            const glm::vec3 boxCenter = 0.5f * (handRW + handLW) + fwd * 0.06f + glm::vec3(0.0f, 0.04f, 0.0f);
+            civilianHeldProps.push_back({westgate::DynamicPropKind::Crate, boxCenter,
+                                         yawQ, glm::vec3(0.165f, 0.125f, 0.145f), glm::vec3(0.68f, 0.50f, 0.31f), 0.0f, 0.82f});
+            civilianHeldProps.push_back({westgate::DynamicPropKind::Crate, boxCenter + glm::vec3(0.0f, 0.127f, 0.0f),
+                                         yawQ, glm::vec3(0.026f, 0.003f, 0.146f), glm::vec3(0.84f, 0.78f, 0.64f), 0.0f, 0.45f});
+          }
         }
       }
     }
@@ -1430,6 +1598,7 @@ int main(int argc, char** argv) {
       }
 
       physics.gatherDynamicProps(dynamicProps);
+      dynamicProps.insert(dynamicProps.end(), civilianHeldProps.begin(), civilianHeldProps.end());
       ImGui::Render();
 
       // Live 3D Cinematic Skyline Camera on Main Menu vs Gameplay/Pause Camera

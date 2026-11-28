@@ -987,33 +987,192 @@ void GameSession::init(const WorldData& world, PlayerController* player, Physics
     vehicles_.push_back(v);
   }
 
-  // 96 ambient city pedestrians walking sidewalks, plazas, Seaport & Del Sol
+  // 132 diverse district-aware civilians (6 rigged meshes × 25 PBR outfits, varied stature, gait, carried props & social pairs)
   if (!longRoads.empty()) {
-    const NpcModelKind pedKinds[5] = {
-      NpcModelKind::Civilian,
-      NpcModelKind::Business,
-      NpcModelKind::Sports,
-      NpcModelKind::Construction,
-      NpcModelKind::Civilian,
+    auto hashU32 = [](uint32_t x) -> uint32_t {
+      x ^= x >> 16;
+      x *= 0x7feb352du;
+      x ^= x >> 15;
+      x *= 0x846ca68bu;
+      x ^= x >> 16;
+      return x;
     };
-    for (int i = 0; i < 96; ++i) {
+
+    auto configureDistrictCivilian = [&](NpcEntity& ped, float wx, float wz, uint32_t seed) {
+      const uint32_t h1 = hashU32(seed * 747796405u + 2891336453u);
+      const uint32_t h2 = hashU32(h1 + 0x9e3779b9u);
+      const uint32_t h3 = hashU32(h2 + 0x85ebca6bu);
+
+      const bool isCoastal    = (wx < -520.0f);
+      const bool isDeepBeach  = (wx < -625.0f);
+      const bool isIndustrial = (wx > 360.0f || wz > 420.0f);
+      const bool isParkZone   = (wx > -340.0f && wx < 280.0f && wz < -240.0f);
+
+      const uint32_t roll = h1 % 100u;
+      if (isCoastal) {
+        if (roll < 34u) {
+          ped.kind = NpcModelKind::Sports;
+          ped.variantIdx = (isDeepBeach && (roll < 12u)) ? 0u : static_cast<uint8_t>(1u + (h2 % 3u));
+        } else if (roll < 68u) {
+          ped.kind = NpcModelKind::Civilian;
+          ped.variantIdx = static_cast<uint8_t>(h2 % 6u);
+        } else if (roll < 86u) {
+          ped.kind = NpcModelKind::Delivery;
+          ped.variantIdx = static_cast<uint8_t>(h2 % 4u); // casual flannel/beanie
+        } else {
+          ped.kind = NpcModelKind::Business;
+          ped.variantIdx = 1u; // Riviera Sandstone Summer Linen!
+        }
+      } else if (isIndustrial) {
+        if (roll < 34u) {
+          ped.kind = NpcModelKind::Construction;
+          ped.variantIdx = static_cast<uint8_t>(h2 % 3u);
+        } else if (roll < 68u) {
+          ped.kind = NpcModelKind::Delivery;
+          ped.variantIdx = static_cast<uint8_t>(h2 % 5u);
+        } else if (roll < 80u) {
+          ped.kind = NpcModelKind::Firefighter;
+          ped.variantIdx = static_cast<uint8_t>(h2 % 2u);
+        } else {
+          ped.kind = NpcModelKind::Civilian;
+          ped.variantIdx = static_cast<uint8_t>(h2 % 6u);
+        }
+      } else if (isParkZone) {
+        if (roll < 30u) {
+          ped.kind = NpcModelKind::Sports;
+          ped.variantIdx = static_cast<uint8_t>(1u + (h2 % 3u)); // clothed park joggers!
+        } else if (roll < 65u) {
+          ped.kind = NpcModelKind::Civilian;
+          ped.variantIdx = static_cast<uint8_t>(h2 % 6u);
+        } else if (roll < 84u) {
+          ped.kind = NpcModelKind::Delivery;
+          ped.variantIdx = static_cast<uint8_t>(h2 % 5u);
+        } else {
+          ped.kind = NpcModelKind::Business;
+          ped.variantIdx = static_cast<uint8_t>(h2 % 5u);
+        }
+      } else {
+        // Downtown / Sovereign Hills / Central Avenues
+        if (roll < 34u) {
+          ped.kind = NpcModelKind::Civilian;
+          ped.variantIdx = static_cast<uint8_t>(h2 % 6u);
+        } else if (roll < 64u) {
+          ped.kind = NpcModelKind::Business;
+          ped.variantIdx = static_cast<uint8_t>(h2 % 5u);
+        } else if (roll < 84u) {
+          ped.kind = NpcModelKind::Delivery;
+          ped.variantIdx = static_cast<uint8_t>(h2 % 5u);
+        } else if (roll < 94u) {
+          ped.kind = NpcModelKind::Sports;
+          ped.variantIdx = static_cast<uint8_t>(1u + (h2 % 3u)); // clothed city runner!
+        } else {
+          ped.kind = NpcModelKind::Firefighter;
+          ped.variantIdx = static_cast<uint8_t>(h2 % 2u);
+        }
+      }
+
+      // Natural human height diversity (0.92x .. 1.07x -> ~1.66m to 1.94m) & desynchronized animation clock
+      ped.heightScale = 0.92f + (static_cast<float>(h3 & 0xFFu) / 255.0f) * 0.15f;
+      ped.animTime = static_cast<float>((h3 >> 8) & 0xFFu) * 0.09f;
+      ped.colorTint = glm::vec3(1.0f); // Pure PBR tailored albedo — zero unnatural skin tinting!
+
+      // Assign authentic activity, gait speed & carried everyday prop
+      const uint32_t propRoll = (h3 >> 16) % 100u;
+      if (ped.kind == NpcModelKind::Sports && ped.variantIdx >= 1u) {
+        ped.activity = CivilianActivity::Jogging;
+        ped.walkSpeed = 2.95f + (static_cast<float>(h2 & 31u) / 31.0f) * 0.55f;
+        ped.animClip = "Run";
+        ped.carriedProp = CivilianPropKind::None;
+      } else if (ped.kind == NpcModelKind::Delivery && ped.variantIdx == 4u) {
+        ped.activity = CivilianActivity::BriskCommute;
+        ped.walkSpeed = 1.68f + (static_cast<float>(h2 & 15u) / 15.0f) * 0.22f;
+        ped.carriedProp = (propRoll < 72u) ? CivilianPropKind::Parcel : CivilianPropKind::Phone;
+      } else if (ped.kind == NpcModelKind::Business) {
+        ped.activity = (propRoll < 45u) ? CivilianActivity::BriskCommute : CivilianActivity::Strolling;
+        ped.walkSpeed = 1.42f + (static_cast<float>(h2 & 31u) / 31.0f) * 0.42f;
+        if (propRoll < 34u) ped.carriedProp = CivilianPropKind::Briefcase;
+        else if (propRoll < 58u) ped.carriedProp = CivilianPropKind::Phone;
+        else if (propRoll < 78u) ped.carriedProp = CivilianPropKind::Coffee;
+      } else if (ped.kind == NpcModelKind::Civilian) {
+        ped.activity = CivilianActivity::Strolling;
+        ped.walkSpeed = 1.24f + (static_cast<float>(h2 & 31u) / 31.0f) * 0.48f;
+        if (propRoll < 26u) ped.carriedProp = CivilianPropKind::Phone;
+        else if (propRoll < 50u) ped.carriedProp = CivilianPropKind::Coffee;
+        else if (propRoll < 70u) ped.carriedProp = CivilianPropKind::ShoppingBag;
+      } else {
+        ped.activity = CivilianActivity::Strolling;
+        ped.walkSpeed = 1.32f + (static_cast<float>(h2 & 31u) / 31.0f) * 0.36f;
+        if (ped.kind == NpcModelKind::Delivery && propRoll < 28u) ped.carriedProp = CivilianPropKind::Coffee;
+      }
+      ped.activityTimer = 5.0f + static_cast<float>(h1 % 14u);
+    };
+
+    // 108 mobile sidewalk commuters, joggers, shoppers & couriers
+    for (int i = 0; i < 108; ++i) {
       NpcEntity ped;
       ped.id = nextNpcId_++;
-      ped.kind = pedKinds[i % 5];
       ped.role = EnemyRole::Civilian;
-      ped.roadIdx = longRoads[static_cast<size_t>(i * 3 + 1) % longRoads.size()];
+      ped.roadIdx = longRoads[static_cast<size_t>(i * 5 + 3) % longRoads.size()];
       const auto& seg = world.roads[ped.roadIdx];
       const float maxS = static_cast<float>(seg.samples.size() - 1);
-      ped.samplePos = std::fmod(static_cast<float>(i) * 1.43f, std::max(1.0f, maxS - 0.1f));
+      ped.samplePos = std::fmod(static_cast<float>(i) * 1.67f + 0.35f, std::max(1.0f, maxS - 0.1f));
       ped.forward = (i % 2) == 0;
+      ped.sidewalkOffset = 5.95f + static_cast<float>((i * 7) % 11) * 0.12f;
       ped.animClip = "Walk";
       ped.maxHp = 80.0f;
       ped.hp = 80.0f;
       const size_t si = std::min<size_t>(static_cast<size_t>(ped.samplePos), seg.samples.size() - 1);
       const auto& sp = seg.samples[si];
-      ped.pos = glm::vec3(sp.pos.x + sp.rx * 6.5f, world.heightfield.sampleHeight(sp.pos.x, sp.pos.z) + 0.05f, sp.pos.z + sp.rz * 6.5f);
+      const float sideSgn = ped.forward ? 1.0f : -1.0f;
+      const float px = sp.pos.x + sp.rx * ped.sidewalkOffset * sideSgn;
+      const float pz = sp.pos.z + sp.rz * ped.sidewalkOffset * sideSgn;
+      ped.pos = glm::vec3(px, world.heightfield.sampleHeight(px, pz) + 0.05f, pz);
       ped.homePos = ped.pos;
+      configureDistrictCivilian(ped, px, pz, static_cast<uint32_t>(i + 101));
       npcs_.push_back(ped);
+    }
+
+    // 12 sidewalk & promenade conversational pairs (24 social civilians chatting with coffee/bags/phones)
+    for (int p = 0; p < 12; ++p) {
+      const size_t rIdx = longRoads[static_cast<size_t>(p * 7 + 2) % longRoads.size()];
+      const auto& seg = world.roads[rIdx];
+      if (seg.samples.size() < 4) continue;
+      const size_t si = (seg.samples.size() / 2 + static_cast<size_t>(p)) % (seg.samples.size() - 1);
+      const auto& sp = seg.samples[si];
+      const float sideSgn = (p % 2 == 0) ? 1.0f : -1.0f;
+      const glm::vec2 centerXZ(sp.pos.x + sp.rx * 7.35f * sideSgn, sp.pos.z + sp.rz * 7.35f * sideSgn);
+      // Keep well clear of Legion Square contract center (0, 0) & spawn driveway
+      if (glm::length(centerXZ) < 48.0f || glm::distance(centerXZ, glm::vec2(world.spawnPos.x, world.spawnPos.z)) < 26.0f) {
+        continue;
+      }
+      const glm::vec2 tang = glm::normalize(glm::vec2(-sp.rz, sp.rx));
+      NpcEntity a{}, b{};
+      a.id = nextNpcId_++;
+      b.id = nextNpcId_++;
+      a.role = b.role = EnemyRole::Civilian;
+      a.roadIdx = b.roadIdx = rIdx;
+      a.maxHp = a.hp = b.maxHp = b.hp = 80.0f;
+      const glm::vec2 posA = centerXZ - tang * 0.56f;
+      const glm::vec2 posB = centerXZ + tang * 0.56f;
+      a.pos = glm::vec3(posA.x, world.heightfield.sampleHeight(posA.x, posA.y) + 0.05f, posA.y);
+      b.pos = glm::vec3(posB.x, world.heightfield.sampleHeight(posB.x, posB.y) + 0.05f, posB.y);
+      a.homePos = a.pos;
+      b.homePos = b.pos;
+      a.yawRad = std::atan2(posB.x - posA.x, posB.y - posA.y);
+      b.yawRad = std::atan2(posA.x - posB.x, posA.y - posB.y);
+      configureDistrictCivilian(a, a.pos.x, a.pos.z, static_cast<uint32_t>(500 + p * 2));
+      configureDistrictCivilian(b, b.pos.x, b.pos.z, static_cast<uint32_t>(501 + p * 2));
+      // Chatting pairs stand facing each other (not jogging in place!)
+      if (a.kind == NpcModelKind::Sports && a.variantIdx == 0u) a.variantIdx = 1u;
+      if (b.kind == NpcModelKind::Sports && b.variantIdx == 0u) b.variantIdx = 2u;
+      if (a.carriedProp == CivilianPropKind::Parcel) a.carriedProp = CivilianPropKind::Coffee;
+      if (b.carriedProp == CivilianPropKind::Parcel) b.carriedProp = CivilianPropKind::Phone;
+      a.activity = b.activity = CivilianActivity::Conversing;
+      a.animClip = b.animClip = "Idle";
+      a.socialPartnerId = b.id;
+      b.socialPartnerId = a.id;
+      npcs_.push_back(a);
+      npcs_.push_back(b);
     }
   }
 
@@ -1628,7 +1787,19 @@ void GameSession::reportCrime(CrimeKind kind, const glm::vec3& pos, const WorldD
       continue;
     }
     if (d < 34.0f) {
-      npc.fleeing = true;
+      // Varied civilian panic: ~28% duck & cower defensively in place, ~72% sprint away!
+      if (!npc.isContractTarget && ((npc.id * 2654435761u) % 100u) < 28u) {
+        npc.fleeing = false;
+        npc.activity = CivilianActivity::Cowering;
+        npc.activityTimer = 7.5f;
+        npc.animClip = "Idle";
+      } else {
+        npc.fleeing = true;
+        if (npc.activity == CivilianActivity::Conversing || npc.activity == CivilianActivity::CheckingPhone ||
+            npc.activity == CivilianActivity::WindowShopping) {
+          npc.activity = CivilianActivity::Strolling;
+        }
+      }
       if (activeContractIdx_ >= 0 && !npc.isContractTarget) {
         contractSeenByWitness_ = true;
       }
@@ -3193,13 +3364,23 @@ void GameSession::updateNpcsAndPolice(float dt, PlayerController& player, Physic
         n.sniperTracking = true;
         n.sniperLaserEnd = pPos + glm::vec3(std::sin(animClock_ * 2.2f) * 1.4f, 1.15f, std::cos(animClock_ * 2.2f) * 1.4f);
       }
+    } else if (n.activity == CivilianActivity::Cowering) {
+      n.animClip = "Idle";
+      n.activityTimer -= dt;
+      if (n.activityTimer <= 0.0f) {
+        n.activity = (n.kind == NpcModelKind::Sports && n.variantIdx >= 1u)
+          ? CivilianActivity::Jogging
+          : CivilianActivity::Strolling;
+        n.activityTimer = 10.0f;
+      }
     } else if (n.fleeing) {
       const glm::vec3 away = n.pos - pPos;
       const float d = glm::length(glm::vec2(away.x, away.z));
       if (d > 0.1f && d < 55.0f) {
         const glm::vec2 dir = glm::normalize(glm::vec2(away.x, away.z));
-        n.pos.x = std::clamp(n.pos.x + dir.x * 5.2f * dt, world.worldMin + 15.0f, world.worldMax - 15.0f);
-        n.pos.z = std::clamp(n.pos.z + dir.y * 5.2f * dt, world.worldMin + 15.0f, world.worldMax - 15.0f);
+        const float sprintSpd = (4.8f + (n.id % 5) * 0.25f) * n.heightScale;
+        n.pos.x = std::clamp(n.pos.x + dir.x * sprintSpd * dt, world.worldMin + 15.0f, world.worldMax - 15.0f);
+        n.pos.z = std::clamp(n.pos.z + dir.y * sprintSpd * dt, world.worldMin + 15.0f, world.worldMax - 15.0f);
         n.pos.y = world.heightfield.sampleHeight(n.pos.x, n.pos.z);
         n.yawRad = std::atan2(dir.x, dir.y);
         n.animClip = "Run";
@@ -3207,28 +3388,101 @@ void GameSession::updateNpcsAndPolice(float dt, PlayerController& player, Physic
         n.fleeing = false;
         n.animClip = "Idle";
       }
+    } else if (!n.isContractTarget && !n.isContractGuard && n.activity == CivilianActivity::Conversing) {
+      n.animClip = "Idle";
+      bool partnerOk = false;
+      if (n.socialPartnerId > 0) {
+        for (const auto& other : npcs_) {
+          if (other.id == n.socialPartnerId && other.alive && !other.fleeing &&
+              other.activity == CivilianActivity::Conversing) {
+            n.yawRad = std::atan2(other.pos.x - n.pos.x, other.pos.z - n.pos.z);
+            partnerOk = true;
+            break;
+          }
+        }
+      }
+      if (!partnerOk) {
+        n.activity = CivilianActivity::Strolling;
+      }
     } else if (!n.isContractTarget && !n.isContractGuard && n.roadIdx < world.roads.size()) {
-      const auto& seg = world.roads[n.roadIdx];
-      if (seg.samples.size() >= 2) {
-        const float maxS = static_cast<float>(seg.samples.size() - 1);
-        const size_t curI = std::min<size_t>(static_cast<size_t>(n.samplePos), seg.samples.size() - 2);
-        const float segLen = std::max(1.5f, glm::length(seg.samples[curI + 1].pos - seg.samples[curI].pos));
-        const float walkMetersPerSec = 1.55f;
-        n.samplePos += (n.forward ? 1.0f : -1.0f) * (walkMetersPerSec / segLen) * dt;
-        if (n.samplePos >= maxS) { n.samplePos = maxS - 0.01f; n.forward = false; }
-        if (n.samplePos <= 0.0f) { n.samplePos = 0.01f; n.forward = true; }
-        const size_t i0 = std::min<size_t>(static_cast<size_t>(n.samplePos), seg.samples.size() - 2);
-        const float f = std::clamp(n.samplePos - static_cast<float>(i0), 0.0f, 1.0f);
-        const auto& s0 = seg.samples[i0];
-        const auto& s1 = seg.samples[i0 + 1];
-        const glm::vec3 p = glm::mix(s0.pos, s1.pos, f);
-        const glm::vec3 delta = s1.pos - s0.pos;
-        const float dLen = glm::length(delta);
-        const glm::vec3 dir = (dLen > 1e-4f) ? ((n.forward ? 1.0f : -1.0f) * (delta / dLen)) : glm::vec3(0.0f, 0.0f, 1.0f);
-        const glm::vec3 wp = p + glm::vec3(s0.rx, 0.0f, s0.rz) * (n.forward ? 6.5f : -6.5f);
-        n.pos = glm::vec3(wp.x, world.heightfield.sampleHeight(wp.x, wp.z), wp.z);
-        n.yawRad = std::atan2(dir.x, dir.z);
-        n.animClip = "Walk";
+      // Periodic micro-pauses for pedestrians checking PearPhones or window-shopping
+      if (n.activity == CivilianActivity::CheckingPhone || n.activity == CivilianActivity::WindowShopping) {
+        n.animClip = "Idle";
+        n.activityTimer -= dt;
+        if (n.activityTimer <= 0.0f) {
+          n.activity = CivilianActivity::Strolling;
+          n.activityTimer = 14.0f + static_cast<float>((n.id * 7) % 15);
+        }
+      } else {
+        if (n.activity != CivilianActivity::Jogging &&
+            (n.carriedProp == CivilianPropKind::Phone || n.carriedProp == CivilianPropKind::ShoppingBag)) {
+          n.activityTimer -= dt;
+          if (n.activityTimer <= 0.0f) {
+            n.activity = (n.carriedProp == CivilianPropKind::Phone)
+              ? CivilianActivity::CheckingPhone
+              : CivilianActivity::WindowShopping;
+            n.activityTimer = 3.6f + static_cast<float>(n.id % 4) * 0.65f;
+          }
+        }
+
+        const auto* segPtr = &world.roads[n.roadIdx];
+        if (segPtr->samples.size() >= 2) {
+          const float maxS = static_cast<float>(segPtr->samples.size() - 1);
+          const size_t curI = std::min<size_t>(static_cast<size_t>(n.samplePos), segPtr->samples.size() - 2);
+          const float segLen = std::max(1.5f, glm::length(segPtr->samples[curI + 1].pos - segPtr->samples[curI].pos));
+          const float spd = n.walkSpeed * n.heightScale;
+          n.samplePos += (n.forward ? 1.0f : -1.0f) * (spd / segLen) * dt;
+
+          // Connected intersection crosswalk routing: turn onto an intersecting street instead of ping-ponging!
+          auto tryTransferAtJunction = [&](const glm::vec3& endPt) -> bool {
+            struct Cand { size_t rIdx; bool startForward; };
+            Cand cands[8];
+            int candCnt = 0;
+            for (size_t ri = 0; ri < world.roads.size() && candCnt < 8; ++ri) {
+              if (ri == n.roadIdx || world.roads[ri].samples.size() < 4) continue;
+              const auto& rs = world.roads[ri].samples;
+              if (glm::distance(glm::vec2(endPt.x, endPt.z), glm::vec2(rs.front().pos.x, rs.front().pos.z)) < 28.0f) {
+                cands[candCnt++] = {ri, true};
+              } else if (glm::distance(glm::vec2(endPt.x, endPt.z), glm::vec2(rs.back().pos.x, rs.back().pos.z)) < 28.0f) {
+                cands[candCnt++] = {ri, false};
+              }
+            }
+            if (candCnt == 0) return false;
+            const int pick = static_cast<int>((static_cast<uint32_t>(n.id * 17 + static_cast<int>(animClock_))) % static_cast<uint32_t>(candCnt));
+            n.roadIdx = cands[pick].rIdx;
+            n.forward = cands[pick].startForward;
+            const float newMaxS = static_cast<float>(world.roads[n.roadIdx].samples.size() - 1);
+            n.samplePos = n.forward ? 0.05f : std::max(0.05f, newMaxS - 0.05f);
+            segPtr = &world.roads[n.roadIdx];
+            return true;
+          };
+
+          if (n.samplePos >= maxS) {
+            if (!tryTransferAtJunction(segPtr->samples.back().pos)) {
+              n.samplePos = maxS - 0.01f;
+              n.forward = false;
+            }
+          } else if (n.samplePos <= 0.0f) {
+            if (!tryTransferAtJunction(segPtr->samples.front().pos)) {
+              n.samplePos = 0.01f;
+              n.forward = true;
+            }
+          }
+
+          const size_t i0 = std::min<size_t>(static_cast<size_t>(n.samplePos), segPtr->samples.size() - 2);
+          const float f = std::clamp(n.samplePos - static_cast<float>(i0), 0.0f, 1.0f);
+          const auto& s0 = segPtr->samples[i0];
+          const auto& s1 = segPtr->samples[i0 + 1];
+          const glm::vec3 p = glm::mix(s0.pos, s1.pos, f);
+          const glm::vec3 delta = s1.pos - s0.pos;
+          const float dLen = glm::length(delta);
+          const glm::vec3 dir = (dLen > 1e-4f) ? ((n.forward ? 1.0f : -1.0f) * (delta / dLen)) : glm::vec3(0.0f, 0.0f, 1.0f);
+          const float sw = (n.sidewalkOffset > 1.0f) ? n.sidewalkOffset : 6.5f;
+          const glm::vec3 wp = p + glm::vec3(s0.rx, 0.0f, s0.rz) * (n.forward ? sw : -sw);
+          n.pos = glm::vec3(wp.x, world.heightfield.sampleHeight(wp.x, wp.z), wp.z);
+          n.yawRad = std::atan2(dir.x, dir.z);
+          n.animClip = (n.activity == CivilianActivity::Jogging) ? "Run" : "Walk";
+        }
       }
     } else {
       n.animClip = "Idle";
