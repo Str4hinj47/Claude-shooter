@@ -1,4 +1,5 @@
 #include "westgate/CharacterAnimator.hpp"
+#include "westgate/WeaponSystem3D.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -1506,11 +1507,29 @@ void CharacterAnimator::applyProceduralIK(
     const float yawLook = std::clamp(overlay->headLookYaw * 0.35f, -0.32f, 0.32f);
     const float recoil = std::clamp(overlay->recoilKick, 0.0f, 1.0f);
     const float rel = std::clamp(overlay->reloadProgress, 0.0f, 1.0f);
-    const float relTilt = (rel > 0.001f) ? std::sin(std::min(1.0f, rel * 1.18f) * kPi) : 0.0f;
+    const std::string effWeaponId = !overlay->weaponId.empty()
+      ? overlay->weaponId
+      : (overlay->twoHandedWeapon ? std::string("carbine") : std::string("pistol"));
+    const auto magKindEnum = static_cast<WeaponMagKind>(std::clamp(overlay->weaponMagKind, 0, 2));
+    const WeaponReloadKinematics relKin = WeaponSystem3D::evaluateReloadKinematics(effWeaponId, magKindEnum, rel);
+    const float relTilt = relKin.cantEnvelope;
     const float t = overlay->timeSec + overlay->seed * 7.13f;
     const float breathY = std::sin(t * 1.65f) * 0.003f * (1.0f - 0.7f * ads);
     const float strideY = std::sin(t * 8.6f) * 0.008f * sprintPort;
     const float strideX = std::cos(t * 4.3f) * 0.011f * sprintPort;
+
+    // Subtle operator glance down toward the magwell while indexing the fresh magazine (r in 0.32..0.72)
+    if (rel > 0.30f && rel < 0.76f) {
+      const float glance = std::sin(std::clamp((rel - 0.30f) / 0.44f, 0.0f, 1.0f) * kPi) * holdW;
+      const int32_t headIdx = findNode("Head");
+      const int32_t neckIdx = findNode("Neck");
+      const glm::quat glanceWorld = glm::normalize(
+        glm::angleAxis(0.16f * glance, qFromCanon * glm::vec3(1.0f, 0.0f, 0.0f)) *
+        glm::angleAxis(0.08f * glance, qFromCanon * glm::vec3(0.0f, 1.0f, 0.0f))
+      );
+      if (neckIdx >= 0) rotateBoneWorld(neckIdx, glanceWorld, 0.45f);
+      if (headIdx >= 0) rotateBoneWorld(headIdx, glanceWorld, 0.55f);
+    }
 
     glm::vec3 gripPosC(0.0f);
     float wYaw = 0.0f, wPitch = 0.0f, wRoll = 0.0f;
@@ -1518,25 +1537,26 @@ void CharacterAnimator::applyProceduralIK(
     if (overlay->twoHandedWeapon) {
       const glm::vec3 readyC(-0.135f * unitScale, spine2C.y + 0.038f * unitScale, spine2C.z + 0.258f * unitScale);
       const glm::vec3 adsC  (-0.082f * unitScale, spine2C.y + 0.145f * unitScale, spine2C.z + 0.270f * unitScale);
-      gripPosC = glm::mix(readyC, adsC, ads);
+      gripPosC = glm::mix(readyC, adsC, ads * (1.0f - 0.45f * relTilt));
       gripPosC += glm::vec3(+0.035f, +0.012f, -0.025f) * (sprintPort * unitScale);
-      gripPosC += glm::vec3(+0.028f, +0.014f, -0.018f) * (relTilt * unitScale);
+      gripPosC += (glm::vec3(+0.032f, +0.024f, -0.020f) * relTilt + relKin.gunImpulseCanon) * unitScale;
       gripPosC += glm::vec3(strideX, breathY + strideY + std::sin(pitch) * 0.14f + 0.010f * recoil, -(1.0f - std::cos(pitch)) * 0.09f - 0.036f * recoil);
 
-      wYaw   = glm::mix(0.13f, 0.015f, ads) + 0.46f * sprintPort + 0.22f * relTilt + yawLook;
-      wPitch = glm::mix(0.05f, 0.0f, ads) - pitch - 0.20f * sprintPort - 0.18f * relTilt - 0.11f * recoil;
-      wRoll  = glm::mix(0.05f, 0.02f, ads) - 0.36f * relTilt;
+      wYaw   = glm::mix(0.13f, 0.015f, ads) + 0.46f * sprintPort + 0.24f * relTilt + yawLook;
+      wPitch = glm::mix(0.05f, 0.0f, ads) - pitch - 0.20f * sprintPort - 0.20f * relTilt - 0.11f * recoil;
+      // Positive Z roll tilts the bottom of the magwell inward (+X) toward Julian's left hip pouch!
+      wRoll  = glm::mix(0.05f, 0.02f, ads) + 0.30f * relTilt;
     } else {
       const glm::vec3 readyC(-0.044f * unitScale, spine2C.y + 0.095f * unitScale, spine2C.z + 0.355f * unitScale);
       const glm::vec3 adsC  (-0.022f * unitScale, spine2C.y + 0.175f * unitScale, spine2C.z + 0.442f * unitScale);
       const glm::vec3 sprintRetC(-0.125f * unitScale, spine2C.y + 0.135f * unitScale, spine2C.z + 0.235f * unitScale);
-      gripPosC = glm::mix(glm::mix(readyC, adsC, ads), sprintRetC, sprintPort);
-      gripPosC += glm::vec3(+0.024f, -0.012f, -0.050f) * (relTilt * unitScale);
+      gripPosC = glm::mix(glm::mix(readyC, adsC, ads * (1.0f - 0.55f * relTilt)), sprintRetC, sprintPort);
+      gripPosC += (glm::vec3(+0.030f, -0.016f, -0.065f) * relTilt + relKin.gunImpulseCanon) * unitScale;
       gripPosC += glm::vec3(strideX * 0.5f, breathY + strideY + std::sin(pitch) * 0.16f + 0.018f * recoil, -(1.0f - std::cos(pitch)) * 0.10f - 0.045f * recoil);
 
-      wYaw   = glm::mix(0.03f, 0.005f, ads) + 0.18f * sprintPort + 0.20f * relTilt + yawLook;
-      wPitch = glm::mix(0.035f, 0.0f, ads) - pitch - 0.62f * sprintPort - 0.20f * relTilt - 0.22f * recoil;
-      wRoll  = glm::mix(0.04f, 0.0f, ads) - 0.34f * relTilt;
+      wYaw   = glm::mix(0.03f, 0.005f, ads) + 0.18f * sprintPort + 0.22f * relTilt + yawLook;
+      wPitch = glm::mix(0.035f, 0.0f, ads) - pitch - 0.62f * sprintPort - 0.22f * relTilt - 0.22f * recoil;
+      wRoll  = glm::mix(0.04f, 0.0f, ads) + 0.32f * relTilt;
     }
 
     const glm::quat weapRotC = glm::normalize(
@@ -1558,7 +1578,7 @@ void CharacterAnimator::applyProceduralIK(
       const glm::vec3 rWrist_c = rAnchor_c - rF_c * (0.060f * unitScale) - rP_c * (0.022f * unitScale);
       const glm::vec3 rWristRoot = qFromCanon * rWrist_c;
 
-      // Left Hand (Foregrip / Handguard / Pistol Cup / 4-Stage Tactical Reload)
+      // Left Hand (Foregrip / Handguard / Pistol Cup / Shared 6-Stage Physical Reload Kinematics)
       glm::vec3 lAnchorWeap(0.0f);
       glm::vec3 lF_weap(0.0f, 0.0f, 1.0f);
       glm::vec3 lP_weap(0.0f, 1.0f, 0.0f);
@@ -1578,32 +1598,18 @@ void CharacterAnimator::applyProceduralIK(
         lP_weap = glm::normalize(glm::vec3(-0.95f, +0.26f, +0.14f));
       }
 
+      float leftReloadCurl = 1.0f;
+      if (relKin.overrideLeftHand && relKin.leftHandOverrideBlend > 0.001f) {
+        const float rb = relKin.leftHandOverrideBlend;
+        lAnchorWeap = glm::mix(lAnchorWeap, relKin.leftHandLocalAnchor, rb);
+        lF_weap = glm::normalize(glm::mix(lF_weap, relKin.leftHandLocalF, rb));
+        lP_weap = glm::normalize(glm::mix(lP_weap, relKin.leftHandLocalP, rb));
+        leftReloadCurl = glm::mix(1.0f, relKin.leftFingerCurlScale, rb);
+      }
+
       glm::vec3 lAnchor_c = gripPosC + weapRotC * lAnchorWeap;
       glm::vec3 lF_c = glm::normalize(weapRotC * lF_weap);
       glm::vec3 lP_c = glm::normalize(weapRotC * lP_weap);
-
-      if (rel > 0.001f) {
-        const glm::vec3 mag_c = gripPosC + weapRotC * overlay->weaponMagLocal;
-        const glm::vec3 pouch_c(+0.16f * unitScale, spine2C.y - 0.34f * unitScale, spine2C.z + 0.06f * unitScale);
-        const glm::vec3 bolt_c = gripPosC + weapRotC * (overlay->twoHandedWeapon
-          ? glm::vec3(+0.032f, +0.045f, +0.12f)
-          : glm::vec3(+0.018f, +0.052f, +0.02f));
-        auto sstep = [](float a, float b, float x) {
-          const float u = std::clamp((x - a) / std::max(1e-4f, b - a), 0.0f, 1.0f);
-          return u * u * (3.0f - 2.0f * u);
-        };
-        if (rel < 0.24f) {
-          lAnchor_c = glm::mix(lAnchor_c, mag_c, sstep(0.0f, 0.24f, rel));
-        } else if (rel < 0.50f) {
-          lAnchor_c = glm::mix(mag_c, pouch_c, sstep(0.24f, 0.50f, rel));
-        } else if (rel < 0.76f) {
-          lAnchor_c = glm::mix(pouch_c, mag_c, sstep(0.50f, 0.76f, rel));
-        } else if (rel < 0.90f) {
-          lAnchor_c = glm::mix(mag_c, bolt_c, sstep(0.76f, 0.90f, rel));
-        } else {
-          lAnchor_c = glm::mix(bolt_c, lAnchor_c, sstep(0.90f, 1.0f, rel));
-        }
-      }
 
       const glm::vec3 lWrist_c = lAnchor_c - lF_c * (0.060f * unitScale) - lP_c * (0.022f * unitScale);
       const glm::vec3 lWristRoot = qFromCanon * lWrist_c;
@@ -1696,11 +1702,11 @@ void CharacterAnimator::applyProceduralIK(
             curlRad = 1.12f * fi.curlScale * sideW;
           }
         } else {
-          // Left hand: C-cradle on rifle handguard vs firm wrap on vertical foregrip / pistol cup
-          if (overlay->twoHandedWeapon && !overlay->hasVerticalForegrip) {
+          // Left hand: C-cradle on rifle handguard vs firm wrap on vertical foregrip / pistol cup / magazine reload
+          if (overlay->twoHandedWeapon && !overlay->hasVerticalForegrip && rel <= 0.001f) {
             curlRad = ((fi.fingerKind == 0) ? 0.54f : 0.84f) * fi.curlScale * sideW;
           } else {
-            curlRad = ((fi.fingerKind == 0) ? 0.46f : 1.06f) * fi.curlScale * sideW;
+            curlRad = ((fi.fingerKind == 0) ? 0.46f : 1.06f) * leftReloadCurl * fi.curlScale * sideW;
           }
         }
         // Reset phalanx to rest local rotation before applying clean grip curl so source fist/open poses don't fight

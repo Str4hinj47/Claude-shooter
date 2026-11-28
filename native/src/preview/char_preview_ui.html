@@ -1758,8 +1758,10 @@ function renderFrame(now) {
 
     for (let wi = 0; wi < frame.weapons.length; ++wi) {
       const inst = frame.weapons[wi];
-      const instB = (frameB && frameB.weapons && frameB.weapons[wi] && frameB.weapons[wi].partId === inst.partId)
-        ? frameB.weapons[wi] : inst;
+      const candB = (frameB && frameB.weapons && frameB.weapons.length === frame.weapons.length) ? frameB.weapons[wi] : null;
+      const instB = (candB && candB.partId === inst.partId &&
+        Math.hypot(inst.pos[0]-candB.pos[0], inst.pos[1]-candB.pos[1], inst.pos[2]-candB.pos[2]) < 0.25)
+        ? candB : inst;
       if (inst.partId >= weaponGpu.parts.length) continue;
       const wp = weaponGpu.parts[inst.partId];
       const ms = weaponGpu.matSets[wp.matId] || weaponGpu.matSets[0];
@@ -1774,6 +1776,11 @@ function renderFrame(now) {
         inst.pos[1]*ia + instB.pos[1]*fAlpha,
         inst.pos[2]*ia + instB.pos[2]*fAlpha
       ];
+      const bScale = [
+        inst.scale[0]*ia + instB.scale[0]*fAlpha,
+        inst.scale[1]*ia + instB.scale[1]*fAlpha,
+        inst.scale[2]*ia + instB.scale[2]*fAlpha
+      ];
       let sgn = (inst.quat[0]*instB.quat[0] + inst.quat[1]*instB.quat[1] + inst.quat[2]*instB.quat[2] + inst.quat[3]*instB.quat[3]) < 0 ? -1 : 1;
       let qx = inst.quat[0]*ia + instB.quat[0]*sgn*fAlpha;
       let qy = inst.quat[1]*ia + instB.quat[1]*sgn*fAlpha;
@@ -1783,7 +1790,7 @@ function renderFrame(now) {
 
       gl.uniform3fv(gl.getUniformLocation(progWeapon, 'uInstPos'), bPos);
       gl.uniform4f(gl.getUniformLocation(progWeapon, 'uInstQuat'), qx/ql, qy/ql, qz/ql, qw/ql);
-      gl.uniform3fv(gl.getUniformLocation(progWeapon, 'uInstScale'), inst.scale);
+      gl.uniform3fv(gl.getUniformLocation(progWeapon, 'uInstScale'), bScale);
       gl.uniform3fv(gl.getUniformLocation(progWeapon, 'uInstCol'), inst.color);
       gl.uniform3f(gl.getUniformLocation(progWeapon, 'uPbrEmissive'), inst.metallic, inst.roughness, inst.emissive);
 

@@ -889,6 +889,322 @@ float WeaponSystem3D::opticSightLineY(const WeaponSlotState& w) {
   return ms.opticPos.y + opticAxisOffsetLocalY(w.optic) * ms.opticScale;
 }
 
+WeaponReloadKinematics WeaponSystem3D::evaluateReloadKinematics(
+  const std::string& weaponId,
+  WeaponMagKind magKind,
+  float reloadProgress01
+) {
+  WeaponReloadKinematics out{};
+  const WeaponMountSpec ms = mountSpecForWeapon(weaponId);
+  const bool isPistol = (weaponId == "pistol" || weaponId == "pistol_sd");
+  const bool isShotgun = (weaponId == "shotgun");
+  const bool isSmg = (weaponId == "smg");
+  const bool isDrum = (magKind == WeaponMagKind::Drum);
+  const bool isExtended = (magKind == WeaponMagKind::Extended);
+  const bool hasBoxOrDrum = ms.hasBoxMag || isDrum;
+
+  glm::vec3 baseMagPos = ms.hasBoxMag ? ms.magPos : glm::vec3(0.0f, -0.018f, 0.125f);
+  if (!(isDrum && !isPistol)) {
+    if (isExtended) {
+      baseMagPos.y -= 0.022f;
+    } else if (isDrum && isPistol) {
+      baseMagPos.y -= 0.034f;
+    }
+  }
+
+  out.showPrimaryMag = hasBoxOrDrum;
+  out.primaryMagLocalPos = baseMagPos;
+  out.primaryMagLocalRot = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+
+  const float r = std::clamp(reloadProgress01, 0.0f, 1.0f);
+  if (r <= 0.001f || r >= 0.999f) {
+    return out;
+  }
+
+  auto sstep = [](float a, float b, float x) -> float {
+    const float u = std::clamp((x - a) / std::max(1e-4f, b - a), 0.0f, 1.0f);
+    return u * u * (3.0f - 2.0f * u);
+  };
+  auto bezier2 = [](const glm::vec3& p0, const glm::vec3& p1, const glm::vec3& p2, float t) -> glm::vec3 {
+    const float omt = 1.0f - t;
+    return omt * omt * p0 + 2.0f * omt * t * p1 + t * t * p2;
+  };
+
+  out.cantEnvelope = sstep(0.0f, 0.14f, r) * (1.0f - sstep(0.88f, 1.0f, r));
+  out.overrideLeftHand = true;
+
+  // ---------------------------------------------------------------------------
+  // CASE 1: Tube-Fed Combat Shotgun (shell-by-shell port loading + forend check)
+  // ---------------------------------------------------------------------------
+  if (isShotgun && !isDrum) {
+    out.showPrimaryMag = false;
+    const glm::vec3 beltCaddy(+0.105f, -0.320f, -0.095f);
+    const glm::vec3 portApproach(0.0f, -0.028f, +0.125f);
+    const glm::vec3 portInserted(0.0f, +0.012f, +0.125f);
+    const glm::vec3 shellPalmOff(+0.010f, -0.014f, -0.006f);
+    const glm::vec3 shellF = glm::normalize(glm::vec3(-0.34f, +0.16f, +0.92f));
+    const glm::vec3 shellP = glm::normalize(glm::vec3(-0.22f, +0.96f, -0.18f));
+
+    if (r < 0.78f) {
+      out.leftHandOverrideBlend = sstep(0.0f, 0.10f, r);
+      const float cycStart = (r < 0.45f) ? 0.10f : 0.45f;
+      const float cycEnd   = (r < 0.45f) ? 0.45f : 0.78f;
+      const float u = std::clamp((r - cycStart) / (cycEnd - cycStart), 0.0f, 1.0f);
+      if (r < 0.10f) {
+        out.leftHandLocalAnchor = beltCaddy + shellPalmOff;
+        out.leftHandLocalF = shellF;
+        out.leftHandLocalP = shellP;
+        out.leftFingerCurlScale = 0.65f;
+      } else if (u < 0.28f) {
+        const float t = sstep(0.0f, 0.28f, u);
+        out.leftHandLocalAnchor = glm::mix(portApproach + shellPalmOff, beltCaddy + shellPalmOff, (r < 0.45f) ? 1.0f : t);
+        out.leftHandLocalF = shellF;
+        out.leftHandLocalP = shellP;
+        out.leftFingerCurlScale = 0.72f;
+      } else if (u < 0.74f) {
+        const float t = sstep(0.28f, 0.74f, u);
+        out.showShotgunShell = true;
+        out.shellLocalPos = bezier2(beltCaddy, glm::vec3(+0.055f, -0.16f, +0.02f), portApproach, t);
+        out.shellLocalRot = glm::angleAxis(glm::mix(0.38f, -0.18f, t), glm::vec3(1.0f, 0.0f, 0.0f));
+        out.leftHandLocalAnchor = out.shellLocalPos + out.shellLocalRot * shellPalmOff;
+        out.leftHandLocalF = glm::normalize(out.shellLocalRot * shellF);
+        out.leftHandLocalP = glm::normalize(out.shellLocalRot * shellP);
+        out.leftFingerCurlScale = 1.02f;
+      } else {
+        const float t = sstep(0.74f, 1.0f, u);
+        out.showShotgunShell = (u < 0.94f);
+        out.shellLocalPos = glm::mix(portApproach, portInserted, t);
+        out.shellLocalRot = glm::angleAxis(glm::mix(-0.18f, 0.0f, t), glm::vec3(1.0f, 0.0f, 0.0f));
+        out.leftHandLocalAnchor = out.shellLocalPos + shellPalmOff;
+        out.leftHandLocalF = shellF;
+        out.leftHandLocalP = shellP;
+        out.leftFingerCurlScale = 0.78f;
+        const float click = std::sin(t * kPi);
+        out.gunImpulseCanon.y += 0.011f * click;
+      }
+    } else {
+      // Bolt-release / forend rack check & return
+      const glm::vec3 boltKnob(-0.022f, +0.048f, +0.145f);
+      const float tRack = sstep(0.78f, 0.86f, r);
+      out.leftHandLocalAnchor = glm::mix(portInserted + glm::vec3(+0.02f, -0.02f, 0.0f), boltKnob, tRack);
+      out.leftHandLocalF = glm::normalize(glm::vec3(-0.78f, +0.18f, +0.60f));
+      out.leftHandLocalP = glm::normalize(glm::vec3(-0.18f, +0.96f, -0.20f));
+      out.leftFingerCurlScale = 0.85f;
+      out.leftHandOverrideBlend = 1.0f - sstep(0.89f, 1.0f, r);
+      if (r >= 0.83f && r <= 0.90f) {
+        const float snap = std::sin(std::clamp((r - 0.83f) / 0.07f, 0.0f, 1.0f) * kPi);
+        out.gunImpulseCanon.z -= 0.012f * snap;
+      }
+    }
+    return out;
+  }
+
+  // ---------------------------------------------------------------------------
+  // CASE 2: Semi-Auto Pistol Speed Reload (drop spent mag free, draw fresh mag from coat, heel seat & rack slide)
+  // ---------------------------------------------------------------------------
+  if (isPistol) {
+    const glm::vec3 magGripOff(+0.010f, -0.076f, +0.008f); // Left palm heels baseplate below right hand
+    const glm::vec3 magF = glm::normalize(glm::vec3(-0.60f, +0.12f, +0.79f));
+    const glm::vec3 magP = glm::normalize(glm::vec3(-0.30f, +0.91f, -0.28f));
+    const glm::vec3 clearPos = baseMagPos + glm::vec3(0.0f, -0.118f, -0.028f);
+    const glm::vec3 pouchPos(+0.125f, -0.340f, -0.115f);
+    const glm::quat pouchRot =
+      glm::angleAxis(0.46f, glm::vec3(1.0f, 0.0f, 0.0f)) *
+      glm::angleAxis(-0.24f, glm::vec3(0.0f, 0.0f, 1.0f));
+
+    // Slide locks back on empty at start, pulls extra 5mm at r=0.82, and snaps into battery at r=0.87!
+    if (r < 0.80f) {
+      out.slideOffsetZ = -0.028f * sstep(0.0f, 0.07f, r);
+    } else if (r < 0.84f) {
+      out.slideOffsetZ = glm::mix(-0.028f, -0.034f, sstep(0.80f, 0.84f, r));
+    } else if (r < 0.88f) {
+      out.slideOffsetZ = glm::mix(-0.034f, 0.0f, sstep(0.84f, 0.88f, r));
+    }
+
+    // Spent pistol magazine drops straight out on button press at r=0.10 under real gravity
+    if (r >= 0.10f && r <= 0.52f) {
+      const float dtDrop = (r - 0.10f) * 1.85f;
+      out.showDroppedMag = true;
+      out.droppedMagLocalPos = baseMagPos + glm::vec3(+0.015f * dtDrop, -0.62f * dtDrop - 4.1f * dtDrop * dtDrop, -0.15f * dtDrop);
+      out.droppedMagLocalRot =
+        glm::angleAxis(-2.8f * dtDrop, glm::vec3(1.0f, 0.0f, 0.0f)) *
+        glm::angleAxis(+1.7f * dtDrop, glm::vec3(0.0f, 0.0f, 1.0f));
+      out.droppedMagScale = 1.0f - sstep(0.38f, 0.52f, r);
+    }
+
+    out.leftHandOverrideBlend = sstep(0.0f, 0.12f, r) * (1.0f - sstep(0.90f, 1.0f, r));
+
+    if (r < 0.10f) {
+      out.showPrimaryMag = true;
+      out.primaryMagLocalPos = baseMagPos;
+      out.leftHandLocalAnchor = glm::mix(glm::vec3(+0.022f, -0.020f, +0.012f), pouchPos + pouchRot * magGripOff, sstep(0.0f, 0.28f, r));
+      out.leftHandLocalF = glm::normalize(pouchRot * magF);
+      out.leftHandLocalP = glm::normalize(pouchRot * magP);
+      out.leftFingerCurlScale = 0.60f;
+    } else if (r < 0.28f) {
+      // Empty grip while left hand reaches into jacket/belt mag carrier
+      out.showPrimaryMag = false;
+      const float tReach = sstep(0.0f, 0.28f, r);
+      out.leftHandLocalAnchor = glm::mix(glm::vec3(+0.022f, -0.020f, +0.012f), pouchPos + pouchRot * magGripOff, tReach);
+      out.leftHandLocalF = glm::normalize(pouchRot * magF);
+      out.leftHandLocalP = glm::normalize(pouchRot * magP);
+      out.leftFingerCurlScale = 0.75f;
+    } else if (r < 0.56f) {
+      // Draw fresh pistol mag 1:1 in left hand & index beneath flared magwell
+      out.showPrimaryMag = true;
+      const float tDraw = sstep(0.28f, 0.56f, r);
+      out.primaryMagLocalPos = bezier2(pouchPos, glm::vec3(+0.068f, -0.225f, -0.045f), clearPos, tDraw);
+      out.primaryMagLocalRot = glm::normalize(glm::slerp(pouchRot, glm::quat(1.0f, 0.0f, 0.0f, 0.0f), tDraw));
+      out.leftHandLocalAnchor = out.primaryMagLocalPos + out.primaryMagLocalRot * magGripOff;
+      out.leftHandLocalF = glm::normalize(out.primaryMagLocalRot * magF);
+      out.leftHandLocalP = glm::normalize(out.primaryMagLocalRot * magP);
+      out.leftFingerCurlScale = 1.05f;
+    } else if (r < 0.70f) {
+      // Heel-slam fresh mag straight up into pistol grip!
+      out.showPrimaryMag = true;
+      const float tSeat = sstep(0.56f, 0.67f, r);
+      out.primaryMagLocalPos = glm::mix(clearPos, baseMagPos, tSeat);
+      out.primaryMagLocalRot = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+      out.leftHandLocalAnchor = out.primaryMagLocalPos + magGripOff;
+      out.leftHandLocalF = magF;
+      out.leftHandLocalP = magP;
+      out.leftFingerCurlScale = 0.85f;
+      if (r >= 0.65f) {
+        const float tap = std::sin(std::clamp((r - 0.65f) / 0.06f, 0.0f, 1.0f) * kPi);
+        out.gunImpulseCanon.y += 0.015f * tap;
+      }
+    } else {
+      // Overhand rear slide rack & release into battery
+      out.showPrimaryMag = true;
+      out.primaryMagLocalPos = baseMagPos;
+      const glm::vec3 slideSerrations(+0.014f, +0.052f + out.slideOffsetZ * 0.0f, -0.012f + out.slideOffsetZ);
+      const float tUp = sstep(0.70f, 0.79f, r);
+      out.leftHandLocalAnchor = glm::mix(baseMagPos + magGripOff, slideSerrations, tUp);
+      out.leftHandLocalF = glm::normalize(glm::vec3(-0.78f, -0.22f, +0.58f));
+      out.leftHandLocalP = glm::normalize(glm::vec3(-0.22f, -0.92f, -0.32f));
+      out.leftFingerCurlScale = 0.95f;
+      if (r >= 0.84f && r <= 0.90f) {
+        const float snap = std::sin(std::clamp((r - 0.84f) / 0.06f, 0.0f, 1.0f) * kPi);
+        out.gunImpulseCanon.z += 0.012f * snap;
+      }
+    }
+    return out;
+  }
+
+  // ---------------------------------------------------------------------------
+  // CASE 3: Rifle / Carbine / SMG / DMR / Drum Shotgun Tactical Box-Mag Reload
+  // ---------------------------------------------------------------------------
+  const glm::vec3 magGripOff = isDrum
+    ? glm::vec3(+0.054f, -0.050f, +0.004f)
+    : glm::vec3(+0.015f, -0.048f, +0.006f);
+  const glm::vec3 magF = isDrum
+    ? glm::normalize(glm::vec3(-0.55f, -0.18f, +0.81f))
+    : glm::normalize(glm::vec3(-0.42f, -0.10f, +0.90f));
+  const glm::vec3 magP = isDrum
+    ? glm::normalize(glm::vec3(-0.80f, +0.42f, -0.42f))
+    : glm::normalize(glm::vec3(-0.89f, +0.12f, -0.44f));
+
+  const glm::vec3 clearPos = baseMagPos + glm::vec3(0.0f, -0.135f, +0.018f);
+  const glm::vec3 pouchPos(+0.115f, -0.365f, -0.145f);
+  const glm::quat pouchRot =
+    glm::angleAxis(0.48f, glm::vec3(1.0f, 0.0f, 0.0f)) *
+    glm::angleAxis(-0.24f, glm::vec3(0.0f, 0.0f, 1.0f));
+  const glm::quat clearTilt = glm::angleAxis(-0.10f, glm::vec3(1.0f, 0.0f, 0.0f));
+
+  // Spent magazine drops free at r=0.27 after Julian strips it clear of the magwell!
+  if (r >= 0.27f && r <= 0.64f) {
+    const float dtDrop = (r - 0.27f) * 1.85f;
+    out.showDroppedMag = true;
+    out.droppedMagLocalPos = clearPos + glm::vec3(+0.03f * dtDrop, -0.72f * dtDrop - 4.2f * dtDrop * dtDrop, +0.04f * dtDrop);
+    out.droppedMagLocalRot =
+      glm::angleAxis(-0.10f - 2.9f * dtDrop, glm::vec3(1.0f, 0.0f, 0.0f)) *
+      glm::angleAxis(+2.1f * dtDrop, glm::vec3(0.0f, 0.0f, 1.0f));
+    out.droppedMagScale = 1.0f - sstep(0.50f, 0.64f, r);
+  }
+
+  out.leftHandOverrideBlend = sstep(0.0f, 0.13f, r) * (1.0f - sstep(0.90f, 1.0f, r));
+
+  if (r < 0.14f) {
+    // Stage 1: Left hand moves from foregrip to wrap directly around seated magazine
+    out.showPrimaryMag = true;
+    out.primaryMagLocalPos = baseMagPos;
+    out.leftHandLocalAnchor = baseMagPos + magGripOff;
+    out.leftHandLocalF = magF;
+    out.leftHandLocalP = magP;
+    out.leftFingerCurlScale = 1.02f;
+  } else if (r < 0.27f) {
+    // Stage 2: Left hand strips spent magazine straight down out of magwell (1:1 locked!)
+    out.showPrimaryMag = true;
+    const float tStrip = sstep(0.14f, 0.27f, r);
+    out.primaryMagLocalPos = glm::mix(baseMagPos, clearPos, tStrip);
+    out.primaryMagLocalRot = glm::normalize(glm::slerp(glm::quat(1.0f, 0.0f, 0.0f, 0.0f), clearTilt, tStrip));
+    out.leftHandLocalAnchor = out.primaryMagLocalPos + out.primaryMagLocalRot * magGripOff;
+    out.leftHandLocalF = glm::normalize(out.primaryMagLocalRot * magF);
+    out.leftHandLocalP = glm::normalize(out.primaryMagLocalRot * magP);
+    out.leftFingerCurlScale = 1.06f;
+    out.gunImpulseCanon.y -= 0.009f * std::sin(tStrip * kPi);
+  } else if (r < 0.40f) {
+    // Stage 3: Spent mag falls away; empty left hand reaches into inside-jacket / belt mag carrier
+    out.showPrimaryMag = false;
+    const float tReach = sstep(0.27f, 0.40f, r);
+    out.leftHandLocalAnchor = glm::mix(clearPos + clearTilt * magGripOff, pouchPos + pouchRot * magGripOff, tReach);
+    const glm::quat handRot = glm::normalize(glm::slerp(clearTilt, pouchRot, tReach));
+    out.leftHandLocalF = glm::normalize(handRot * magF);
+    out.leftHandLocalP = glm::normalize(handRot * magP);
+    out.leftFingerCurlScale = glm::mix(0.48f, 0.98f, tReach);
+  } else if (r < 0.62f) {
+    // Stage 4: Left hand draws fresh magazine from suit jacket pouch & sweeps it under empty magwell (1:1 locked!)
+    out.showPrimaryMag = true;
+    const float tDraw = sstep(0.40f, 0.62f, r);
+    out.primaryMagLocalPos = bezier2(pouchPos, glm::vec3(+0.075f, -0.245f, +0.015f), clearPos, tDraw);
+    out.primaryMagLocalRot = glm::normalize(glm::slerp(pouchRot, clearTilt, tDraw));
+    out.leftHandLocalAnchor = out.primaryMagLocalPos + out.primaryMagLocalRot * magGripOff;
+    out.leftHandLocalF = glm::normalize(out.primaryMagLocalRot * magF);
+    out.leftHandLocalP = glm::normalize(out.primaryMagLocalRot * magP);
+    out.leftFingerCurlScale = 1.08f;
+  } else if (r < 0.74f) {
+    // Stage 5: Left hand drives fresh magazine straight up into magwell & seats with tactile upward click!
+    out.showPrimaryMag = true;
+    const float tSeat = sstep(0.62f, 0.72f, r);
+    out.primaryMagLocalPos = glm::mix(clearPos, baseMagPos, tSeat);
+    out.primaryMagLocalRot = glm::normalize(glm::slerp(clearTilt, glm::quat(1.0f, 0.0f, 0.0f, 0.0f), tSeat));
+    out.leftHandLocalAnchor = out.primaryMagLocalPos + out.primaryMagLocalRot * magGripOff;
+    out.leftHandLocalF = glm::normalize(out.primaryMagLocalRot * magF);
+    out.leftHandLocalP = glm::normalize(out.primaryMagLocalRot * magP);
+    out.leftFingerCurlScale = 1.04f;
+    if (r >= 0.70f) {
+      const float tap = std::sin(std::clamp((r - 0.70f) / 0.06f, 0.0f, 1.0f) * kPi);
+      out.gunImpulseCanon.y += 0.016f * tap;
+      out.gunImpulseCanon.z -= 0.006f * tap;
+    }
+  } else {
+    // Stage 6: Fresh magazine locked in magwell; left palm slaps bolt-catch paddle (or MP5 cocking handle)
+    out.showPrimaryMag = true;
+    out.primaryMagLocalPos = baseMagPos;
+    const glm::vec3 boltAnchor = isSmg
+      ? glm::vec3(+0.026f, +0.064f, +0.215f)
+      : glm::vec3(+0.028f, +0.026f, +0.082f);
+    const glm::vec3 boltWindup = boltAnchor + glm::vec3(+0.032f, +0.012f, isSmg ? +0.020f : 0.0f);
+    glm::vec3 targetAnc = boltAnchor;
+    if (r < 0.81f) {
+      targetAnc = glm::mix(baseMagPos + magGripOff, boltWindup, sstep(0.74f, 0.81f, r));
+    } else if (r < 0.85f) {
+      targetAnc = glm::mix(boltWindup, boltAnchor, sstep(0.81f, 0.85f, r));
+    }
+    out.leftHandLocalAnchor = targetAnc;
+    out.leftHandLocalF = glm::normalize(glm::vec3(-0.18f, +0.22f, +0.96f));
+    out.leftHandLocalP = glm::normalize(glm::vec3(-0.96f, +0.16f, -0.22f));
+    out.leftFingerCurlScale = 0.42f;
+    if (r >= 0.83f && r <= 0.89f) {
+      const float slap = std::sin(std::clamp((r - 0.83f) / 0.06f, 0.0f, 1.0f) * kPi);
+      out.gunImpulseCanon.x -= 0.008f * slap;
+      out.gunImpulseCanon.z -= 0.011f * slap;
+    }
+  }
+
+  return out;
+}
+
 void WeaponSystem3D::appendAssembledWeapon(
   const glm::vec3& gripWorldPos,
   const glm::quat& gunWorldRot,
@@ -955,36 +1271,71 @@ void WeaponSystem3D::appendAssembledWeapon(
     hwId = WeaponMeshPartId::Dmr_Hardware;
   }
 
-  // Pistol slide reciprocates backward on shot kick & locks back mid-reload!
+  const WeaponMountSpec ms = mountSpecForWeapon(w.id);
+  const WeaponReloadKinematics relKin = evaluateReloadKinematics(w.id, w.mag, reloadProgress01);
+
+  // Pistol slide reciprocates backward on shot kick & locks back until racked forward into battery!
   const float slideKickZ = isPistol
-    ? (-recoil01 * 0.032f - std::sin(std::clamp(reloadProgress01, 0.0f, 1.0f) * kPi) * 0.026f)
+    ? (-recoil01 * 0.032f + relKin.slideOffsetZ)
     : 0.0f;
 
   pushPart(bodyId, {0.0f, 0.0f, slideKickZ}, {1.0f, 1.0f, 1.0f}, bodyCol, bodyRough, bodyMetal);
   pushPart(accId, {0.0f, 0.0f, 0.0f}, {1.0f, 1.0f, 1.0f}, accCol, accRough, accMetal);
   pushPart(hwId, {0.0f, 0.0f, 0.0f}, {1.0f, 1.0f, 1.0f}, hwCol, hwRough, hwMetal);
 
-  const WeaponMountSpec ms = mountSpecForWeapon(w.id);
-
-  // Modular Magazine (animates smoothly out/in of magwell during reload; also supports 12ga drum on Shotgun!)
+  // Modular Magazine(s): renders both the tumbling gravity-dropped spent mag AND the fresh mag locked in Julian's left hand!
   if (ms.hasBoxMag || w.mag == WeaponMagKind::Drum) {
-    const float rWave = std::sin(std::clamp(reloadProgress01, 0.0f, 1.0f) * kPi);
-    const glm::vec3 magDrop(0.0f, -rWave * 0.14f, -rWave * 0.025f);
-    const glm::vec3 baseMagPos = ms.hasBoxMag ? ms.magPos : glm::vec3(0.0f, -0.018f, 0.125f);
-    if (w.mag == WeaponMagKind::Drum && !isPistol) {
-      pushPart(WeaponMeshPartId::Mag_Drum, baseMagPos + magDrop, glm::vec3(1.0f), hwCol, hwRough, hwMetal);
-    } else {
-      glm::vec3 mScale = ms.magScale;
-      glm::vec3 mPos = baseMagPos + magDrop;
-      if (w.mag == WeaponMagKind::Extended) {
-        mScale.y *= 1.34f;
-        mPos.y -= 0.022f;
-      } else if (w.mag == WeaponMagKind::Drum && isPistol) {
-        mScale.y *= 1.55f;
-        mPos.y -= 0.034f;
-      }
-      pushPart(WeaponMeshPartId::Mag_Curved, mPos, mScale, accCol, accRough, accMetal);
+    const bool useDrumMesh = (w.mag == WeaponMagKind::Drum && !isPistol);
+    const WeaponMeshPartId magPartId = useDrumMesh ? WeaponMeshPartId::Mag_Drum : WeaponMeshPartId::Mag_Curved;
+    glm::vec3 mScale = useDrumMesh ? glm::vec3(1.0f) : ms.magScale;
+    if (!useDrumMesh) {
+      if (w.mag == WeaponMagKind::Extended) mScale.y *= 1.34f;
+      else if (w.mag == WeaponMagKind::Drum && isPistol) mScale.y *= 1.55f;
     }
+    const glm::vec3& magCol = useDrumMesh ? hwCol : accCol;
+    const float magRough = useDrumMesh ? hwRough : accRough;
+    const float magMetal = useDrumMesh ? hwMetal : accMetal;
+
+    if (relKin.showPrimaryMag) {
+      pushPart(magPartId, relKin.primaryMagLocalPos, mScale, magCol, magRough, magMetal, 0.0f, relKin.primaryMagLocalRot);
+    }
+    if (relKin.showDroppedMag && relKin.droppedMagScale > 0.02f) {
+      // Slightly darker empty/spent magazine falling away under gravity
+      pushPart(
+        magPartId,
+        relKin.droppedMagLocalPos,
+        mScale * relKin.droppedMagScale,
+        magCol * 0.88f,
+        std::min(0.95f, magRough + 0.08f),
+        magMetal,
+        0.0f,
+        relKin.droppedMagLocalRot
+      );
+    }
+  }
+
+  // 12-Gauge crimson hull + brass head shotshell held in left hand during tube-fed shotgun reload
+  if (relKin.showShotgunShell) {
+    pushPart(
+      WeaponMeshPartId::Muzzle_Suppressor,
+      relKin.shellLocalPos,
+      glm::vec3(0.54f, 0.54f, 0.28f),
+      glm::vec3(0.76f, 0.11f, 0.11f),
+      0.42f,
+      0.10f,
+      0.0f,
+      relKin.shellLocalRot
+    );
+    pushPart(
+      WeaponMeshPartId::Muzzle_Suppressor,
+      relKin.shellLocalPos + relKin.shellLocalRot * glm::vec3(0.0f, 0.0f, -0.024f),
+      glm::vec3(0.56f, 0.56f, 0.09f),
+      glm::vec3(0.86f, 0.69f, 0.24f),
+      0.22f,
+      0.92f,
+      0.0f,
+      relKin.shellLocalRot
+    );
   }
 
   // Modular Muzzle Attachment
@@ -1167,19 +1518,20 @@ void WeaponSystem3D::appendFirstPersonViewmodel(
     isPistol ? 0.26f : 0.20f
   );
 
-  const float reloadWave = std::sin(std::clamp(reloadProgress01, 0.0f, 1.0f) * kPi);
-  glm::vec3 localViewOff = glm::mix(hipOffset, adsOffset, ads);
-  localViewOff.z -= recoil01 * (isPistol ? 0.032f : 0.044f) * (1.0f - ads * 0.35f);
-  localViewOff.y += recoil01 * 0.008f - reloadWave * 0.055f;
-  localViewOff.x -= reloadWave * 0.035f;
+  const WeaponReloadKinematics relKin = evaluateReloadKinematics(activeWep.id, activeWep.mag, reloadProgress01);
+  const float reloadEnv = relKin.cantEnvelope;
+  glm::vec3 localViewOff = glm::mix(hipOffset, adsOffset, ads * (1.0f - reloadEnv));
+  localViewOff.z -= recoil01 * (isPistol ? 0.032f : 0.044f) * (1.0f - ads * 0.35f) - relKin.gunImpulseCanon.z;
+  localViewOff.y += recoil01 * 0.008f - reloadEnv * 0.038f + relKin.gunImpulseCanon.y;
+  localViewOff.x -= reloadEnv * 0.028f + relKin.gunImpulseCanon.x;
 
   // Sprint tactical port-arms cant when running full speed without ADS
   const float sprintCant = (sprinting && ads < 0.15f && reloadProgress01 <= 0.001f) ? (spd01 * 0.38f) : 0.0f;
 
   const glm::quat qKickAndCant =
-    glm::angleAxis(-recoil01 * (isPistol ? 0.14f : 0.085f) * (1.0f - ads * 0.45f) + reloadWave * 0.26f + sprintCant * 0.22f, glm::vec3(1.0f, 0.0f, 0.0f)) *
-    glm::angleAxis(sprintCant * 0.55f + yawTurnBank * 0.04f * (1.0f - ads), glm::vec3(0.0f, 1.0f, 0.0f)) *
-    glm::angleAxis(reloadWave * 0.48f + sprintCant * 0.35f, glm::vec3(0.0f, 0.0f, 1.0f));
+    glm::angleAxis(-recoil01 * (isPistol ? 0.14f : 0.085f) * (1.0f - ads * 0.45f) + reloadEnv * 0.22f + sprintCant * 0.22f, glm::vec3(1.0f, 0.0f, 0.0f)) *
+    glm::angleAxis(sprintCant * 0.55f + reloadEnv * 0.18f + yawTurnBank * 0.04f * (1.0f - ads), glm::vec3(0.0f, 1.0f, 0.0f)) *
+    glm::angleAxis(reloadEnv * 0.44f + sprintCant * 0.35f, glm::vec3(0.0f, 0.0f, 1.0f));
 
   const glm::vec3 gripWorld =
     camPos +
@@ -1195,13 +1547,13 @@ void WeaponSystem3D::appendFirstPersonViewmodel(
   const glm::quat qRightArm = qGun * glm::angleAxis(-0.18f, glm::vec3(1.0f, 0.0f, 0.0f));
   emitArmAndGlove(rWrist, qRightArm, 1.0f);
 
-  // Left support glove & forearm reaching forward to handguard / underbarrel grip (or magazine during reload!)
+  // Left support glove & forearm reaching forward to handguard / underbarrel grip (or 1:1 locked to magazine/shell/bolt during reload!)
   const WeaponMountSpec ms = mountSpecForWeapon(activeWep.id);
   glm::vec3 lSupportLocal = isPistol
     ? glm::vec3(0.012f, -0.038f, 0.012f)
     : (ms.underPos + glm::vec3(0.018f, (activeWep.underbarrel == WeaponUnderbarrelKind::VerticalGrip) ? -0.048f : -0.014f, -0.015f));
-  if (reloadProgress01 > 0.01f && ms.hasBoxMag) {
-    lSupportLocal = glm::mix(lSupportLocal, ms.magPos + glm::vec3(0.015f, -0.065f - reloadWave * 0.11f, -0.015f), reloadWave);
+  if (relKin.overrideLeftHand && relKin.leftHandOverrideBlend > 0.001f) {
+    lSupportLocal = glm::mix(lSupportLocal, relKin.leftHandLocalAnchor + glm::vec3(+0.012f, -0.012f, -0.018f), relKin.leftHandOverrideBlend);
   }
   const glm::vec3 lWrist = gripWorld + qGun * lSupportLocal;
   const glm::quat qLeftArm = qGun *

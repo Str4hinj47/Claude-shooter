@@ -36,6 +36,8 @@ struct CharacterPoseOverlay {
   float crouchWeight = 0.0f;
   float airWeight = 0.0f;
   bool hasVerticalForegrip = false;
+  std::string weaponId;
+  int weaponMagKind = 0; // 0 = Standard, 1 = Extended, 2 = Drum
   glm::vec3 weaponForegripLocal{0.00f, 0.018f, 0.315f};
   glm::vec3 weaponMagLocal{0.00f, -0.055f, 0.130f};
   glm::vec3* outWeaponGripLocalPos = nullptr;

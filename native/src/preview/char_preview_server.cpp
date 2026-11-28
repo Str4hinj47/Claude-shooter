@@ -404,7 +404,7 @@ struct PreviewStudioAssets {
     float durationSec = std::max(0.25f, srcClip.duration);
     if (baseClipId == "Idle" && durationSec > 4.0f) durationSec = 4.0f;
     if (isFireLoop) durationSec = 1.20f;
-    if (isReloadLoop) durationSec = 1.65f;
+    if (isReloadLoop) durationSec = 1.85f;
 
     WeaponSlotState wState{};
     wState.isMelee = false;
@@ -483,6 +483,8 @@ struct PreviewStudioAssets {
       ov.airWeight = airWeight;
       ov.koProgress = (baseClipId == "knockdown") ? std::clamp(tSec / 0.55f, 0.0f, 1.0f) : 0.0f;
       ov.hasVerticalForegrip = (wState.underbarrel == WeaponUnderbarrelKind::VerticalGrip);
+      ov.weaponId = wState.id;
+      ov.weaponMagKind = static_cast<int>(wState.mag);
       ov.weaponForegripLocal = weapMount.underPos;
       ov.weaponMagLocal = weapMount.magPos;
       ov.outWeaponGripLocalPos = &localWeapPos;

@@ -117,10 +117,50 @@ struct WeaponMountSpec {
   bool hasBoxMag = true;
 };
 
+struct WeaponReloadKinematics {
+  // Primary magazine (seated in magwell OR carried 1:1 in left hand from suit/belt pouch into magwell)
+  bool showPrimaryMag = true;
+  glm::vec3 primaryMagLocalPos{0.0f};
+  glm::quat primaryMagLocalRot{1.0f, 0.0f, 0.0f, 0.0f};
+
+  // Spent magazine dropped free and falling under ballistic gravity
+  bool showDroppedMag = false;
+  glm::vec3 droppedMagLocalPos{0.0f};
+  glm::quat droppedMagLocalRot{1.0f, 0.0f, 0.0f, 0.0f};
+  float droppedMagScale = 1.0f;
+
+  // 12-gauge shotshell held in left hand during tube-fed shotgun reload
+  bool showShotgunShell = false;
+  glm::vec3 shellLocalPos{0.0f};
+  glm::quat shellLocalRot{1.0f, 0.0f, 0.0f, 0.0f};
+
+  // Reciprocating pistol slide offset along weapon Z (meters)
+  float slideOffsetZ = 0.0f;
+
+  // Workspace cant envelope [0..1] + tactile impulses in canonical space (mag strip, seat tap, bolt/slide snap)
+  float cantEnvelope = 0.0f;
+  glm::vec3 gunImpulseCanon{0.0f};
+
+  // Exact weapon-local left-hand palm anchor & orientation locked 1:1 to magazine / shell / bolt catch
+  bool overrideLeftHand = false;
+  float leftHandOverrideBlend = 0.0f;
+  glm::vec3 leftHandLocalAnchor{0.0f};
+  glm::vec3 leftHandLocalF{0.0f, 0.0f, 1.0f};
+  glm::vec3 leftHandLocalP{0.0f, 1.0f, 0.0f};
+  float leftFingerCurlScale = 1.0f;
+};
+
 class WeaponSystem3D {
  public:
   /** Weapon-local attachment & handguard/magwell anchor coordinates ((0,0,0) = pistol grip, +Z = muzzle). */
   static WeaponMountSpec mountSpecForWeapon(const std::string& id);
+
+  /** Shared 6-stage physical reload kinematics used identically by 3rd-person IK, 1st-person viewmodel & weapon meshes. */
+  static WeaponReloadKinematics evaluateReloadKinematics(
+    const std::string& weaponId,
+    WeaponMagKind magKind,
+    float reloadProgress01
+  );
 
   /** Generate 4 procedural 256x256 tileable PBR material texture sets (Albedo + Normal + ORM). */
   static void generateProceduralTextures(

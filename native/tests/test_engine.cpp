@@ -1763,7 +1763,43 @@ int main() {
     WG_CHECK(glm::length(rHandPos - solvedWeapPos) < 0.13f);
     WG_CHECK(glm::length(lHandPos - foregripWorld) < 0.13f);
 
-    std::printf("[PASS] Julian Voss (business.glb) 10 Savile Row Suits + Two-Bone Weapon/Crouch IK OK\n");
+    // Verify 6-Stage Physical Tactical Reload Kinematics (zero floating magazine!)
+    ikOv.weaponId = "carbine";
+    ikOv.weaponMagKind = 0;
+
+    // Stage 2 (r=0.22): stripping spent mag — left hand physically locked to magazine
+    ikOv.reloadProgress = 0.22f;
+    vossAnim.evaluateClip(retClip, 0.25f, pal, &ikOv);
+    const auto rkStrip = westgate::WeaponSystem3D::evaluateReloadKinematics("carbine", westgate::WeaponMagKind::Standard, 0.22f);
+    WG_CHECK(rkStrip.showPrimaryMag && !rkStrip.showDroppedMag);
+    const glm::vec3 stripMagWorld = solvedWeapPos + solvedWeapRot * rkStrip.primaryMagLocalPos;
+    WG_CHECK(glm::length(vossAnim.animatedBonePos("LeftHand", pal, glm::vec3(0.0f)) - stripMagWorld) < 0.14f);
+
+    // Stage 3 (r=0.34): spent mag falling under gravity while magwell is visibly empty & hand reaches into coat
+    const auto rkEmpty = westgate::WeaponSystem3D::evaluateReloadKinematics("carbine", westgate::WeaponMagKind::Standard, 0.34f);
+    WG_CHECK(!rkEmpty.showPrimaryMag && rkEmpty.showDroppedMag);
+    WG_CHECK(rkEmpty.droppedMagLocalPos.y < -0.25f);
+
+    // Stage 4 (r=0.50): drawing fresh mag from suit pouch — fresh mag locked 1:1 inside Julian's left hand!
+    ikOv.reloadProgress = 0.50f;
+    vossAnim.evaluateClip(retClip, 0.25f, pal, &ikOv);
+    const auto rkDraw = westgate::WeaponSystem3D::evaluateReloadKinematics("carbine", westgate::WeaponMagKind::Standard, 0.50f);
+    WG_CHECK(rkDraw.showPrimaryMag);
+    const glm::vec3 drawMagWorld = solvedWeapPos + solvedWeapRot * rkDraw.primaryMagLocalPos;
+    WG_CHECK(glm::length(vossAnim.animatedBonePos("LeftHand", pal, glm::vec3(0.0f)) - drawMagWorld) < 0.14f);
+
+    // Stage 6 (r=0.84): fresh mag seated home in magwell while left hand slaps bolt-catch paddle
+    const auto rkBolt = westgate::WeaponSystem3D::evaluateReloadKinematics("carbine", westgate::WeaponMagKind::Standard, 0.84f);
+    WG_CHECK(rkBolt.showPrimaryMag && glm::length(rkBolt.primaryMagLocalPos - mount.magPos) < 1e-4f);
+
+    // Shotgun shell load & Pistol slide lock-back / release into battery
+    const auto rkShot = westgate::WeaponSystem3D::evaluateReloadKinematics("shotgun", westgate::WeaponMagKind::Standard, 0.30f);
+    WG_CHECK(!rkShot.showPrimaryMag && rkShot.showShotgunShell);
+    const auto rkPistMid = westgate::WeaponSystem3D::evaluateReloadKinematics("pistol", westgate::WeaponMagKind::Standard, 0.50f);
+    const auto rkPistDone = westgate::WeaponSystem3D::evaluateReloadKinematics("pistol", westgate::WeaponMagKind::Standard, 0.92f);
+    WG_CHECK(rkPistMid.slideOffsetZ < -0.02f && std::abs(rkPistDone.slideOffsetZ) < 1e-4f);
+
+    std::printf("[PASS] Julian Voss (business.glb) 10 Savile Row Suits + Two-Bone IK & 6-Stage Physical Reload OK\n");
   }
 
   std::printf("ALL WESTGATE NATIVE C++20 ENGINE TESTS PASSED.\n");

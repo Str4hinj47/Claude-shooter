@@ -1028,6 +1028,8 @@ int main(int argc, char** argv) {
 
       const auto weapMount = westgate::WeaponSystem3D::mountSpecForWeapon(session.activeWeapon().id);
       playerOverlay.hasVerticalForegrip = (session.activeWeapon().underbarrel == westgate::WeaponUnderbarrelKind::VerticalGrip);
+      playerOverlay.weaponId = session.activeWeapon().id;
+      playerOverlay.weaponMagKind = static_cast<int>(session.activeWeapon().mag);
       playerOverlay.weaponForegripLocal = weapMount.underPos;
       playerOverlay.weaponMagLocal = weapMount.magPos;
       glm::vec3 localWeapPos{0.20f, 1.15f, -0.26f};
