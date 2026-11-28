@@ -9,21 +9,27 @@
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
 #include <Jolt/Physics/Collision/Shape/CylinderShape.h>
 #include <Jolt/Physics/Collision/Shape/HeightFieldShape.h>
+#include <Jolt/Physics/Collision/Shape/MeshShape.h>
+#include <Jolt/Physics/Collision/Shape/ScaledShape.h>
+#include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
 #include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/CastResult.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Character/CharacterVirtual.h>
 
+#include "westgate/GltfAssetLoader.hpp"
 #include "westgate/PhysicsWorld.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <thread>
 #include <tuple>
+#include <unordered_map>
 #include <vector>
 
 namespace westgate {
@@ -187,11 +193,146 @@ bool PhysicsWorld::initFromWorld(const WorldData& world, std::string* err) {
     ++staticBodyCount_;
   }
 
-  // 2. Static building colliders across all 225 Westgate Bay chunks
+  // 2a. Exact 1:1 Triangle-Mesh Colliders for GLB Architectural Placements (houses with exterior stairs/porches, villas, storefronts, ships & aircraft!)
+  struct HouseGlbFootprint {
+    float x = 0.0f;
+    float z = 0.0f;
+    float clearRadiusSq = 0.0f;
+  };
+  std::vector<HouseGlbFootprint> houseGlbFootprints;
+  if (!world.glbPlacements.empty() && !world.assetsRoot.empty()) {
+    struct CachedGlbCollider {
+      JPH::ShapeRefC meshShape;
+      glm::vec3 rawSpan{1.0f};
+      bool valid = false;
+    };
+    std::unordered_map<std::string, CachedGlbCollider> glbColliderCache;
+
+    for (const auto& gp : world.glbPlacements) {
+      if (gp.file.empty()) continue;
+      if (gp.file.find("tree_") != std::string::npos ||
+          gp.file.find("bush") != std::string::npos ||
+          gp.file.find("rooftop_ac") != std::string::npos) {
+        continue;
+      }
+
+      const std::string cacheKey = gp.file + "#" + std::to_string(static_cast<int32_t>(std::round(gp.yawOffset * 1000.0f)));
+      auto it = glbColliderCache.find(cacheKey);
+      if (it == glbColliderCache.end()) {
+        CachedGlbCollider entry{};
+        const std::filesystem::path glbPath = std::filesystem::path(world.assetsRoot) / "models" / gp.file;
+        GltfModel model;
+        if (std::filesystem::exists(glbPath) && GltfAssetLoader::loadGlb(glbPath.string(), model, false, nullptr) && !model.primitives.empty()) {
+          const float cosY = std::cos(gp.yawOffset);
+          const float sinY = std::sin(gp.yawOffset);
+          glm::vec3 rotMin(1e30f), rotMax(-1e30f);
+          for (const auto& prim : model.primitives) {
+            for (const auto& v : prim.vertices) {
+              const float rx = v.position.x * cosY + v.position.z * sinY;
+              const float rz = -v.position.x * sinY + v.position.z * cosY;
+              rotMin = glm::min(rotMin, glm::vec3(rx, v.position.y, rz));
+              rotMax = glm::max(rotMax, glm::vec3(rx, v.position.y, rz));
+            }
+          }
+          const float cx = 0.5f * (rotMin.x + rotMax.x);
+          const float cz = 0.5f * (rotMin.z + rotMax.z);
+          const float minY = rotMin.y;
+          entry.rawSpan = glm::max(rotMax - rotMin, glm::vec3(0.01f));
+
+          JPH::TriangleList tris;
+          tris.reserve(model.totalIndices() / 3);
+          for (const auto& prim : model.primitives) {
+            for (size_t ii = 0; ii + 2 < prim.indices.size(); ii += 3) {
+              const uint32_t i0 = prim.indices[ii];
+              const uint32_t i1 = prim.indices[ii + 1];
+              const uint32_t i2 = prim.indices[ii + 2];
+              if (i0 >= prim.vertices.size() || i1 >= prim.vertices.size() || i2 >= prim.vertices.size()) continue;
+              auto xform = [&](const glm::vec3& p) -> JPH::Float3 {
+                const float rx = p.x * cosY + p.z * sinY;
+                const float rz = -p.x * sinY + p.z * cosY;
+                return JPH::Float3(rx - cx, p.y - minY, rz - cz);
+              };
+              const JPH::Float3 p0 = xform(prim.vertices[i0].position);
+              const JPH::Float3 p1 = xform(prim.vertices[i1].position);
+              const JPH::Float3 p2 = xform(prim.vertices[i2].position);
+              const JPH::Vec3 e1(p1.x - p0.x, p1.y - p0.y, p1.z - p0.z);
+              const JPH::Vec3 e2(p2.x - p0.x, p2.y - p0.y, p2.z - p0.z);
+              if (e1.Cross(e2).LengthSq() > 1e-7f) {
+                tris.emplace_back(p0, p1, p2);
+              }
+            }
+          }
+          if (!tris.empty()) {
+            JPH::MeshShapeSettings ms(std::move(tris));
+            JPH::ShapeSettings::ShapeResult msRes = ms.Create();
+            if (msRes.IsValid()) {
+              entry.meshShape = msRes.Get();
+              entry.valid = true;
+            }
+          }
+        }
+        it = glbColliderCache.emplace(cacheKey, std::move(entry)).first;
+      }
+
+      if (!it->second.valid || !it->second.meshShape) continue;
+      const glm::vec3& rawSpan = it->second.rawSpan;
+      float k = 1.0f;
+      if (gp.hasFitFootprint) {
+        const float sx = gp.fitMaxWdh.x / rawSpan.x;
+        const float sz = gp.fitMaxWdh.y / rawSpan.z;
+        const float sy = gp.fitMaxWdh.z / rawSpan.y;
+        k = std::min({sx, sz, sy});
+      } else {
+        float denom = rawSpan.y;
+        if (gp.axis == 'x') denom = rawSpan.x;
+        else if (gp.axis == 'z') denom = rawSpan.z;
+        else if (gp.axis == 'm') denom = std::max({rawSpan.x, rawSpan.y, rawSpan.z});
+        k = gp.targetMeters / std::max(0.01f, denom);
+      }
+      if (k <= 0.01f) continue;
+
+      JPH::ScaledShapeSettings scaledSettings(it->second.meshShape, JPH::Vec3(k, k, k));
+      JPH::ShapeSettings::ShapeResult scaledRes = scaledSettings.Create();
+      if (!scaledRes.IsValid()) continue;
+
+      const glm::vec3 basePos(gp.pos.x, gp.pos.y + gp.baseY, gp.pos.z);
+      JPH::BodyCreationSettings bcs(
+        scaledRes.Get(),
+        JPH::RVec3(basePos.x, basePos.y, basePos.z),
+        JPH::Quat::sRotation(JPH::Vec3::sAxisY(), gp.yaw),
+        JPH::EMotionType::Static,
+        Layers::NON_MOVING
+      );
+      bodyInterface.CreateAndAddBody(bcs, JPH::EActivation::DontActivate);
+      ++staticBodyCount_;
+
+      if (gp.file.rfind("houses/", 0) == 0) {
+        houseGlbFootprints.push_back({gp.pos.x, gp.pos.z, 9.0f});
+      }
+    }
+  }
+
+  // 2b. Static building & thin-slab colliders across all 225 Westgate Bay chunks
   for (const auto& chunk : world.chunks) {
     for (const auto& b : chunk.buildings) {
-      if (b.size.x < 0.25f || b.size.y < 0.25f || b.size.z < 0.25f) continue;
-      JPH::BoxShapeSettings boxSettings(JPH::Vec3(b.size.x * 0.5f, b.size.y * 0.5f, b.size.z * 0.5f));
+      if (b.size.x < 0.12f || b.size.y < 0.06f || b.size.z < 0.12f) continue;
+      if (b.size.y > 2.2f && b.size.x < 24.0f && b.size.z < 24.0f) {
+        bool replacedByGlb = false;
+        for (const auto& hf : houseGlbFootprints) {
+          const float dx = b.center.x - hf.x;
+          const float dz = b.center.z - hf.z;
+          if (dx * dx + dz * dz < hf.clearRadiusSq) {
+            replacedByGlb = true;
+            break;
+          }
+        }
+        if (replacedByGlb) continue;
+      }
+      const float hx = b.size.x * 0.5f;
+      const float hy = b.size.y * 0.5f;
+      const float hz = b.size.z * 0.5f;
+      const float convexR = std::min({0.02f, hx * 0.35f, hy * 0.35f, hz * 0.35f});
+      JPH::BoxShapeSettings boxSettings(JPH::Vec3(hx, hy, hz), convexR);
       JPH::ShapeSettings::ShapeResult boxRes = boxSettings.Create();
       if (!boxRes.IsValid()) continue;
       JPH::BodyCreationSettings bcs(
@@ -204,13 +345,100 @@ bool PhysicsWorld::initFromWorld(const WorldData& world, std::string* err) {
       bodyInterface.CreateAndAddBody(bcs, JPH::EActivation::DontActivate);
       ++staticBodyCount_;
     }
+
+    // 2c. Per-chunk StaticCompoundShape for rotated architectural boxes (`nearBoxes`: Safehouse stairs/walls, MissionCompound_M1..M6 stairs/decks, park terraces!)
+    if (!chunk.nearBoxes.empty()) {
+      JPH::StaticCompoundShapeSettings compound;
+      uint32_t addedSubShapes = 0;
+      for (const auto& nb : chunk.nearBoxes) {
+        if (nb.family == 8) continue;
+        if (nb.hx < 0.08f || nb.hy < 0.018f || nb.hz < 0.08f) continue;
+        if (std::min({nb.hx, nb.hy, nb.hz}) < 0.20f) {
+          const float groundY = world.heightfield.sampleHeight(nb.cx, nb.cz);
+          if (nb.cy > groundY + 18.0f) continue;
+        }
+        const float convexR = std::min({0.015f, nb.hx * 0.35f, nb.hy * 0.35f, nb.hz * 0.35f});
+        JPH::ShapeSettings::ShapeResult subRes = JPH::BoxShapeSettings(JPH::Vec3(nb.hx, nb.hy, nb.hz), convexR).Create();
+        if (!subRes.IsValid()) continue;
+
+        JPH::Quat q(
+          static_cast<float>(nb.qx) / 32767.0f,
+          static_cast<float>(nb.qy) / 32767.0f,
+          static_cast<float>(nb.qz) / 32767.0f,
+          static_cast<float>(nb.qw) / 32767.0f
+        );
+        if (q.LengthSq() > 1e-6f) {
+          q = q.Normalized();
+        } else {
+          q = JPH::Quat::sIdentity();
+        }
+        compound.AddShape(JPH::Vec3(nb.cx, nb.cy, nb.cz), q, subRes.Get());
+        ++addedSubShapes;
+      }
+      if (addedSubShapes > 0) {
+        JPH::ShapeSettings::ShapeResult compRes = compound.Create();
+        if (compRes.IsValid()) {
+          bodyInterface.CreateAndAddBody(
+            JPH::BodyCreationSettings(compRes.Get(), JPH::RVec3::sZero(), JPH::Quat::sIdentity(), JPH::EMotionType::Static, Layers::NON_MOVING),
+            JPH::EActivation::DontActivate
+          );
+          ++staticBodyCount_;
+        }
+      }
+    }
   }
 
-  // 3. Static prop colliders (trees, dumpsters) + breakable/knockable dynamic street furniture!
+  // 2d. Walkable Custom Mesh Colliders (`westgate_meshes.bin`: raised cul-de-sacs, roundabouts, plazas, ramps & bridge decks!)
+  if (world.hasCustomMeshes && world.customMeshIndices.size() >= 3 && !world.customMeshVertices.empty()) {
+    JPH::TriangleList customTris;
+    customTris.reserve(world.customMeshIndices.size() / 12);
+    const size_t vCount = world.customMeshVertices.size();
+    for (size_t ii = 0; ii + 2 < world.customMeshIndices.size(); ii += 3) {
+      const uint32_t i0 = world.customMeshIndices[ii];
+      const uint32_t i1 = world.customMeshIndices[ii + 1];
+      const uint32_t i2 = world.customMeshIndices[ii + 2];
+      if (i0 >= vCount || i1 >= vCount || i2 >= vCount) continue;
+      const auto& v0 = world.customMeshVertices[i0];
+      if (v0.nw == 8 || (v0.flags & 2u) != 0u) continue;
+      const auto& v1 = world.customMeshVertices[i1];
+      const auto& v2 = world.customMeshVertices[i2];
+
+      const JPH::Vec3 p0(v0.px, v0.py, v0.pz);
+      const JPH::Vec3 p1(v1.px, v1.py, v1.pz);
+      const JPH::Vec3 p2(v2.px, v2.py, v2.pz);
+      const JPH::Vec3 nrm = (p1 - p0).Cross(p2 - p0);
+      const float lenSq = nrm.LengthSq();
+      if (lenSq < 1e-6f) continue;
+      const float absNy = std::abs(nrm.GetY()) / std::sqrt(lenSq);
+      if (absNy < 0.42f) continue;
+
+      const float dh0 = std::abs(v0.py - world.heightfield.sampleHeight(v0.px, v0.pz));
+      const float dh1 = std::abs(v1.py - world.heightfield.sampleHeight(v1.px, v1.pz));
+      const float dh2 = std::abs(v2.py - world.heightfield.sampleHeight(v2.px, v2.pz));
+      if (std::max({dh0, dh1, dh2}) < 0.045f) continue;
+
+      customTris.emplace_back(JPH::Float3(v0.px, v0.py, v0.pz), JPH::Float3(v1.px, v1.py, v1.pz), JPH::Float3(v2.px, v2.py, v2.pz));
+    }
+    if (!customTris.empty()) {
+      JPH::MeshShapeSettings customMeshSettings(std::move(customTris));
+      JPH::ShapeSettings::ShapeResult cmRes = customMeshSettings.Create();
+      if (cmRes.IsValid()) {
+        bodyInterface.CreateAndAddBody(
+          JPH::BodyCreationSettings(cmRes.Get(), JPH::RVec3::sZero(), JPH::Quat::sIdentity(), JPH::EMotionType::Static, Layers::NON_MOVING),
+          JPH::EActivation::DontActivate
+        );
+        ++staticBodyCount_;
+      }
+    }
+  }
+
+  // 3. Static prop colliders (trees, dumpsters, benches & trashcans — ZERO duplicate untextured boxes overlapping PBR GLBs!)
   std::vector<std::tuple<DynamicPropKind, glm::vec3, glm::vec3, glm::vec3, float>> streetDynamics;
   {
     JPH::ShapeRefC trunkShape = JPH::CylinderShapeSettings(2.1f, 0.35f).Create().Get();
-    JPH::ShapeRefC dumpsterShape = JPH::BoxShapeSettings(JPH::Vec3(1.0f, 0.72f, 0.65f)).Create().Get();
+    JPH::ShapeRefC dumpsterShape = JPH::BoxShapeSettings(JPH::Vec3(0.84f, 0.68f, 0.58f)).Create().Get();
+    JPH::ShapeRefC benchShape = JPH::BoxShapeSettings(JPH::Vec3(0.82f, 0.44f, 0.30f)).Create().Get();
+    JPH::ShapeRefC trashcanShape = JPH::CylinderShapeSettings(0.48f, 0.28f).Create().Get();
 
     for (const auto& p : world.props) {
       JPH::ShapeRefC shape;
@@ -220,13 +448,13 @@ bool PhysicsWorld::initFromWorld(const WorldData& world, std::string* err) {
         yOff = 2.1f;
       } else if (p.proto == "dumpster") {
         shape = dumpsterShape;
-        yOff = 0.72f;
-      } else if (p.proto == "trashcan" && streetDynamics.size() < 48) {
-        streetDynamics.emplace_back(DynamicPropKind::TrashBin, p.pos, glm::vec3(0.28f, 0.45f, 0.28f), glm::vec3(0.22f, 0.48f, 0.34f), 14.0f);
-        continue;
-      } else if (p.proto == "park_bench" && streetDynamics.size() < 84) {
-        streetDynamics.emplace_back(DynamicPropKind::Bench, p.pos, glm::vec3(0.90f, 0.42f, 0.35f), glm::vec3(0.46f, 0.32f, 0.20f), 28.0f);
-        continue;
+        yOff = 0.68f;
+      } else if (p.proto == "park_bench") {
+        shape = benchShape;
+        yOff = 0.44f;
+      } else if (p.proto == "trashcan") {
+        shape = trashcanShape;
+        yOff = 0.48f;
       }
       if (!shape) continue;
       const JPH::Quat rot = JPH::Quat::sRotation(JPH::Vec3::sAxisY(), p.ry);
@@ -559,6 +787,32 @@ RaycastHit PhysicsWorld::raycast(const glm::vec3& origin, const glm::vec3& direc
     }
   }
   return out;
+}
+
+float PhysicsWorld::groundHeightAt(float x, float z, float fallbackY, float probeAbove) const {
+  if (!impl_->initialized) return fallbackY;
+  const float startY = fallbackY + std::max(2.0f, probeAbove);
+  const float maxLen = std::max(4.0f, probeAbove + 16.0f);
+  const JPH::SpecifiedObjectLayerFilter staticFilter(Layers::NON_MOVING);
+  const JPH::SpecifiedBroadPhaseLayerFilter bpStaticFilter(BroadPhaseLayers::NON_MOVING);
+  JPH::RRayCast ray(JPH::RVec3(x, startY, z), JPH::Vec3(0.0f, -maxLen, 0.0f));
+  JPH::RayCastResult res;
+  if (impl_->physicsSystem->GetNarrowPhaseQuery().CastRay(ray, res, bpStaticFilter, staticFilter)) {
+    const float hitY = startY - res.mFraction * maxLen;
+    // Reject high ceilings/roofs (> 2.4m above expected local terrain) so sidewalk/park probes land on walkable plazas & decks
+    if (hitY <= fallbackY + 2.4f) {
+      return hitY;
+    }
+    // Second probe from just below that overhang/roof down to ground/plaza
+    const float subStartY = fallbackY + 2.2f;
+    const float subLen = 14.0f;
+    JPH::RRayCast subRay(JPH::RVec3(x, subStartY, z), JPH::Vec3(0.0f, -subLen, 0.0f));
+    JPH::RayCastResult subRes;
+    if (impl_->physicsSystem->GetNarrowPhaseQuery().CastRay(subRay, subRes, bpStaticFilter, staticFilter)) {
+      return subStartY - subRes.mFraction * subLen;
+    }
+  }
+  return fallbackY;
 }
 
 void PhysicsWorld::applyImpulseNear(const glm::vec3& pos, const glm::vec3& impulse, float radius) {

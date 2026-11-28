@@ -92,44 +92,78 @@ function buildSuburbanHouse(chunk: CityChunk, spec: HouseSpec, groundY: number):
 }
 
 /** Mirror Central Park: Reflection Pond, Pedestrian Bridge, Gazebo & Tennis Courts (`x=-115, z=395`) */
-function buildMirrorCentralPark(chunk: CityChunk, groundY: number): void {
+function buildMirrorCentralPark(chunk: CityChunk, terrainAt: (wx: number, wz: number) => number): void {
   const x = -115;
   const z = 395;
-  const turfMat = materialFor(0x3d7038, { roughness: 0.95, family: "grass", seed: 521, repeat: 18 });
   const pathMat = materialFor(0xc2b8a3, { roughness: 0.88, family: "stone", seed: 522, repeat: 12 });
   const pondMat = new THREE.MeshStandardMaterial({
-    color: 0x1e6b8a,
-    roughness: 0.09,
-    metalness: 0.72,
-    emissive: 0x0b2c3d,
-    emissiveIntensity: 0.28,
+    color: 0x165e78,
+    roughness: 0.06,
+    metalness: 0.22,
+    emissive: 0x082636,
+    emissiveIntensity: 0.18,
   });
   const woodMat = materialFor(0x7c5338, { roughness: 0.82, family: "wood", seed: 523, repeat: 3 });
   const stoneMat = materialFor(0xd6d3cd, { roughness: 0.8, family: "stone", seed: 524, repeat: 4 });
-  const courtMat = materialFor(0x25634b, { roughness: 0.86, family: "concrete", seed: 525, repeat: 6 });
+  const courtMat = materialFor(0x25634b, { roughness: 0.84, family: "concrete", seed: 525, repeat: 6 });
+  const courtInnerMat = materialFor(0x1e4e79, { roughness: 0.82, family: "concrete", seed: 527, repeat: 6 });
   const lineMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.65 });
+  const netMeshMat = materialFor(0x1f242b, { roughness: 0.78, metalness: 0.25, family: "metal", seed: 528 });
   const darkMetal = materialFor(0x262c34, { roughness: 0.45, metalness: 0.75, family: "metal", seed: 526 });
 
-  // Park green base (top = groundY + 0.04, strictly below paths +0.10 & courts +0.12 & pond +0.14)
-  addSolidBox(chunk, x, groundY - 0.2, z, 118, 0.24, 112, turfMat, 0, "dirt", false, true);
+  const sampleMaxMin = (cx: number, cz: number, hw: number, hd: number): { minY: number; maxY: number } => {
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const dx of [-hw, 0, hw]) {
+      for (const dz of [-hd, 0, hd]) {
+        const h = terrainAt(cx + dx, cz + dz);
+        if (h < minY) minY = h;
+        if (h > maxY) maxY = h;
+      }
+    }
+    return { minY, maxY };
+  };
 
-  // Reflection Pond + Stone Rim + Wooden Footbridge
-  addSolidBox(chunk, x - 14, groundY - 0.04, z, 46, 0.18, 28, stoneMat, 0, "concrete", false, true);
-  addVisualBox(chunk.nearGroup, x - 14, groundY + 0.14, z, 42, 0.05, 24, pondMat, 0, false, true);
-  // Central fountain stone pedestal + 2-tier basin & brass finial
-  addSolidBox(chunk, x - 14, groundY + 0.14, z, 3.2, 1.4, 3.2, stoneMat, 0, "concrete");
+  // 1. Limestone Reflecting Pond + Raised Coping Rim + Footbridge (`px = -129, pz = 395`)
+  const px = x - 14;
+  const pz = z;
+  const pondBounds = sampleMaxMin(px, pz, 23, 14);
+  const pondFloorY = pondBounds.maxY + 0.06;
+  const pondBaseH = Math.max(0.8, pondFloorY - pondBounds.minY + 0.65);
+  // Solid walkable limestone basin bed (top = pondFloorY)
+  addSolidBox(chunk, px, pondFloorY - pondBaseH, pz, 46, pondBaseH, 28, stoneMat, 0, "concrete", false, true);
+  // Carved limestone coping rim walls (0.30m tall around perimeter -> shallow 0.22m reflecting water inside)
+  addSolidBox(chunk, px, pondFloorY, pz - 13.55, 46, 0.30, 0.9, stoneMat, 0, "concrete");
+  addSolidBox(chunk, px, pondFloorY, pz + 13.55, 46, 0.30, 0.9, stoneMat, 0, "concrete");
+  addSolidBox(chunk, px - 22.55, pondFloorY, pz, 0.9, 0.30, 26.2, stoneMat, 0, "concrete");
+  addSolidBox(chunk, px + 22.55, pondFloorY, pz, 0.9, 0.30, 26.2, stoneMat, 0, "concrete");
+  // Reflecting water sheet (top = pondFloorY + 0.22)
+  addVisualBox(chunk.nearGroup, px, pondFloorY + 0.20, pz, 44.2, 0.04, 26.2, pondMat, 0, false, true);
+
+  // Central fountain stone pedestal + 2-tier basin & finial
+  addSolidBox(chunk, px, pondFloorY, pz, 3.2, 1.45, 3.2, stoneMat, 0, "concrete");
   const fTier = new THREE.Mesh(new THREE.CylinderGeometry(2.4, 2.0, 0.35, 14), stoneMat);
-  fTier.position.set(x - 14, groundY + 1.65, z);
+  fTier.position.set(px, pondFloorY + 1.62, pz);
   chunk.nearGroup.add(fTier);
-  addVisualBox(chunk.nearGroup, x - 14, groundY + 2.3, z, 0.65, 1.1, 0.65, stoneMat, 0);
-  // Wooden footbridge spanning pond center-east with side handrails
-  addSolidBox(chunk, x + 1, groundY + 0.25, z, 4.5, 0.45, 26, woodMat, 0, "wood");
-  addVisualBox(chunk.nearGroup, x - 1.1, groundY + 1.15, z, 0.14, 0.14, 26, woodMat, 0);
-  addVisualBox(chunk.nearGroup, x + 3.1, groundY + 1.15, z, 0.14, 0.14, 26, woodMat, 0);
+  addVisualBox(chunk.nearGroup, px, pondFloorY + 2.25, pz, 0.65, 1.1, 0.65, stoneMat, 0);
 
-  // Park Promenade Paths + Lakeside Benches & Bollard Lanterns (top = groundY + 0.10)
-  addVisualBox(chunk.nearGroup, x, groundY + 0.04, z - 28, 96, 0.06, 4.5, pathMat, 0, false, true);
-  addVisualBox(chunk.nearGroup, x, groundY + 0.04, z + 28, 96, 0.06, 4.5, pathMat, 0, false, true);
+  // Wooden footbridge spanning pond east-center (`bx = x + 1`) with solid approach steps & side handrails
+  const bridgeDeckY = pondFloorY + 0.56;
+  addSolidBox(chunk, x + 1, pondFloorY + 0.22, pz, 4.5, 0.34, 28.4, woodMat, 0, "wood");
+  for (const sgn of [-1, 1]) {
+    const endZ = pz + sgn * 15.1;
+    const bankY = terrainAt(x + 1, endZ);
+    const stepMidY = 0.5 * (bankY + bridgeDeckY);
+    addSolidBox(chunk, x + 1, Math.min(bankY, stepMidY) - 0.35, pz + sgn * 14.9, 4.5, Math.max(0.38, stepMidY - Math.min(bankY, stepMidY) + 0.35), 1.6, stoneMat, 0, "concrete");
+  }
+  for (const railX of [x - 1.05, x + 3.05]) {
+    addSolidBox(chunk, railX, bridgeDeckY + 0.88, pz, 0.14, 0.12, 28.2, woodMat, 0, "wood");
+    for (let rz = pz - 13; rz <= pz + 13; rz += 6.5) {
+      addVisualBox(chunk.nearGroup, railX, bridgeDeckY + 0.44, rz, 0.14, 0.88, 0.14, woodMat, 0);
+    }
+  }
+
+  // 2. Terrain-conforming Park Promenade Paths, Bollard Lanterns & Benches
   const parkLampGlow = registerNightGlowMaterial(
     new THREE.MeshStandardMaterial({
       color: 0xffedd5,
@@ -140,52 +174,124 @@ function buildMirrorCentralPark(chunk: CityChunk, groundY: number): void {
     0.25,
     3.2,
   );
-  for (const lx of [x - 36, x - 18, x, x + 18, x + 36]) {
-    for (const lz of [z - 25.4, z + 25.4]) {
-      addVisualBox(chunk.nearGroup, lx, groundY + 0.55, lz, 0.28, 0.85, 0.28, darkMetal, 0);
-      addVisualBox(chunk.nearGroup, lx, groundY + 1.04, lz, 0.26, 0.22, 0.26, parkLampGlow, 0);
+  for (let segX = x - 42; segX <= x + 42; segX += 12) {
+    for (const pathZ of [z - 28, z + 28]) {
+      const py = terrainAt(segX, pathZ);
+      addSolidBox(chunk, segX, py - 0.22, pathZ, 12.2, 0.30, 4.4, pathMat, 0, "concrete", false, true);
     }
   }
-  for (const bx of [x - 28, x - 14, x, x + 16]) {
-    addVisualBox(chunk.nearGroup, bx, groundY + 0.45, z - 17, 2.0, 0.1, 0.55, woodMat, 0);
-    addVisualBox(chunk.nearGroup, bx, groundY + 0.72, z - 17.24, 2.0, 0.4, 0.08, woodMat, 0);
-    addVisualBox(chunk.nearGroup, bx - 0.8, groundY + 0.12, z - 17, 0.1, 0.34, 0.48, darkMetal, 0);
-    addVisualBox(chunk.nearGroup, bx + 0.8, groundY + 0.12, z - 17, 0.1, 0.34, 0.48, darkMetal, 0);
+  for (const lx of [x - 36, x - 18, x, x + 18, x + 36]) {
+    for (const lz of [z - 25.2, z + 25.2]) {
+      const ly = terrainAt(lx, lz);
+      addVisualBox(chunk.nearGroup, lx, ly + 0.45, lz, 0.26, 0.90, 0.26, darkMetal, 0);
+      addVisualBox(chunk.nearGroup, lx, ly + 0.98, lz, 0.24, 0.22, 0.24, parkLampGlow, 0);
+    }
+  }
+  for (const bx of [x - 28, x - 14, x + 15]) {
+    const bz = z - 17.5;
+    const by = terrainAt(bx, bz);
+    addSolidBox(chunk, bx, by + 0.38, bz, 2.0, 0.12, 0.56, woodMat, 0, "wood");
+    addVisualBox(chunk.nearGroup, bx, by + 0.66, bz - 0.24, 2.0, 0.40, 0.08, woodMat, 0);
+    addVisualBox(chunk.nearGroup, bx - 0.8, by + 0.18, bz, 0.10, 0.36, 0.48, darkMetal, 0);
+    addVisualBox(chunk.nearGroup, bx + 0.8, by + 0.18, bz, 0.10, 0.36, 0.48, darkMetal, 0);
   }
 
-  // Classical Park Gazebo Pavilion (`x - 42, z - 28`)
+  // 3. Classical Park Gazebo Pavilion (`gx = -155, gz = 367`) with terrain-anchored stone plinth
   const gx = x - 40;
   const gz = z - 28;
-  addSolidBox(chunk, gx, groundY, gz, 9, 0.5, 9, stoneMat, 0, "concrete");
-  for (const px of [-3.6, 3.6]) {
-    for (const pz of [-3.6, 3.6]) {
-      addSolidBox(chunk, gx + px, groundY + 0.5, gz + pz, 0.5, 3.6, 0.5, stoneMat, 0, "concrete");
+  const gazBounds = sampleMaxMin(gx, gz, 4.8, 4.8);
+  const gazTopY = gazBounds.maxY + 0.42;
+  const gazFoundH = Math.max(0.65, gazTopY - gazBounds.minY + 0.55);
+  addSolidBox(chunk, gx, gazTopY - gazFoundH, gz, 9.2, gazFoundH, 9.2, stoneMat, 0, "concrete");
+  for (const pxOff of [-3.6, 3.6]) {
+    for (const pzOff of [-3.6, 3.6]) {
+      addSolidBox(chunk, gx + pxOff, gazTopY, gz + pzOff, 0.5, 3.6, 0.5, stoneMat, 0, "concrete");
     }
   }
-  addGableRoof(chunk.nearGroup, gx, groundY + 4.1, gz, 9.5, 9.5, 2.8, woodMat, 0);
-  addVisualBox(chunk.nearGroup, gx, groundY + 7.2, gz, 0.55, 0.85, 0.55, darkMetal, 0);
+  addGableRoof(chunk.nearGroup, gx, gazTopY + 3.6, gz, 9.5, 9.5, 2.8, woodMat, 0);
+  addVisualBox(chunk.nearGroup, gx, gazTopY + 6.7, gz, 0.55, 0.85, 0.55, darkMetal, 0);
 
-  // Twin Tennis Courts (`x + 32, z + 8`) + Umpire Chair & Perimeter Fence Posts (court top = +0.12, lines = +0.17)
+  // 4. Terraced Championship Tennis Court (`tx = -83, tz = 403`) — 100% proud of sloped hillside grass!
   const tx = x + 32;
   const tz = z + 8;
-  addSolidBox(chunk, tx, groundY - 0.08, tz, 28, 0.2, 34, courtMat, 0, "concrete", false, true);
-  addVisualBox(chunk.nearGroup, tx, groundY + 0.13, tz, 22, 0.04, 0.22, lineMat, 0, false, false);
-  addVisualBox(chunk.nearGroup, tx, groundY + 0.13, tz - 12, 22, 0.04, 0.22, lineMat, 0, false, false);
-  addVisualBox(chunk.nearGroup, tx, groundY + 0.13, tz + 12, 22, 0.04, 0.22, lineMat, 0, false, false);
-  // Center net + elevated umpire chair + perimeter fence posts
-  addSolidBox(chunk, tx, groundY + 0.16, tz, 22, 0.9, 0.14, trimMatHelper(), 0, "metal");
-  addVisualBox(chunk.nearGroup, tx - 12.2, groundY + 1.1, tz, 0.9, 2.0, 0.9, darkMetal, 0);
-  for (const fx of [tx - 13.6, tx + 13.6]) {
-    for (let fz = tz - 16; fz <= tz + 16; fz += 8) {
-      addVisualBox(chunk.nearGroup, fx, groundY + 1.5, fz, 0.16, 3.0, 0.16, darkMetal, 0);
+  const courtBounds = sampleMaxMin(tx, tz, 14.5, 17.5);
+  const courtTopY = courtBounds.maxY + 0.28;
+  const terraceH = Math.max(0.85, courtTopY - 0.16 - courtBounds.minY + 0.75);
+  // Retaining stone foundation terrace + emerald outer hardcourt + US-Open blue inner playing surface
+  addSolidBox(chunk, tx, courtTopY - 0.16 - terraceH, tz, 29.2, terraceH, 35.2, stoneMat, 0, "concrete");
+  addSolidBox(chunk, tx, courtTopY - 0.16, tz, 28.4, 0.16, 34.4, courtMat, 0, "concrete", false, true);
+  addVisualBox(chunk.nearGroup, tx, courtTopY + 0.008, tz, 11.2, 0.016, 23.8, courtInnerMat, 0, false, true);
+  // West-side stone entry steps from park lawn onto the court terrace
+  const westGroundY = terrainAt(tx - 15.2, tz - 6.0);
+  const stepRise = Math.max(0.18, (courtTopY - westGroundY) * 0.5);
+  addSolidBox(chunk, tx - 14.9, courtTopY - stepRise, tz - 6.0, 1.4, stepRise + 0.35, 3.4, stoneMat, 0, "concrete");
+  addSolidBox(chunk, tx - 15.9, courtTopY - stepRise * 2.0, tz - 6.0, 1.2, stepRise + 0.35, 3.4, stoneMat, 0, "concrete");
+
+  // Regulation white court markings (baselines, doubles/singles sidelines, service lines & center service line)
+  const lineY = courtTopY + 0.022;
+  for (const bz of [tz - 11.9, tz + 11.9]) {
+    addVisualBox(chunk.nearGroup, tx, lineY, bz, 11.0, 0.015, 0.12, lineMat, 0, false, false);
+  }
+  for (const sz of [tz - 6.4, tz + 6.4]) {
+    addVisualBox(chunk.nearGroup, tx, lineY, sz, 8.24, 0.015, 0.10, lineMat, 0, false, false);
+  }
+  for (const sx of [tx - 5.48, tx + 5.48, tx - 4.11, tx + 4.11]) {
+    addVisualBox(chunk.nearGroup, sx, lineY, tz, 0.10, 0.015, 23.8, lineMat, 0, false, false);
+  }
+  addVisualBox(chunk.nearGroup, tx, lineY, tz, 0.10, 0.015, 12.8, lineMat, 0, false, false);
+
+  // Authentic Woven Tennis Net (dark steel net posts + white top headland tape + open-weave horizontal cords)
+  addSolidBox(chunk, tx - 6.4, courtTopY, tz, 0.14, 1.07, 0.14, darkMetal, 0, "metal");
+  addSolidBox(chunk, tx + 6.4, courtTopY, tz, 0.14, 1.07, 0.14, darkMetal, 0, "metal");
+  addSolidBox(chunk, tx, courtTopY + 0.92, tz, 12.8, 0.08, 0.05, lineMat, 0, "metal"); // Crisp white net tape
+  addVisualBox(chunk.nearGroup, tx, courtTopY + 0.48, tz, 0.07, 0.92, 0.06, lineMat, 0); // White center strap
+  for (let ny = 0.16; ny <= 0.84; ny += 0.17) {
+    addVisualBox(chunk.nearGroup, tx, courtTopY + ny, tz, 12.6, 0.035, 0.03, netMeshMat, 0);
+  }
+  for (let nx = tx - 5.6; nx <= tx + 5.6; nx += 0.8) {
+    addVisualBox(chunk.nearGroup, nx, courtTopY + 0.48, tz, 0.025, 0.86, 0.025, netMeshMat, 0);
+  }
+
+  // Stepped Steel Umpire Chair (4 slender legs, ladder rungs, elevated seat & backrest — no solid black cube!)
+  const ux = tx - 7.3;
+  for (const lxOff of [-0.34, 0.34]) {
+    for (const lzOff of [-0.36, 0.36]) {
+      addVisualBox(chunk.nearGroup, ux + lxOff, courtTopY + 0.92, tz + lzOff, 0.07, 1.84, 0.07, darkMetal, 0);
+    }
+  }
+  for (let ry = 0.42; ry <= 1.50; ry += 0.36) {
+    addVisualBox(chunk.nearGroup, ux - 0.34, courtTopY + ry, tz, 0.06, 0.05, 0.68, darkMetal, 0);
+  }
+  addSolidBox(chunk, ux, courtTopY + 1.78, tz, 0.78, 0.09, 0.76, woodMat, 0, "wood");
+  addVisualBox(chunk.nearGroup, ux - 0.34, courtTopY + 2.12, tz, 0.08, 0.56, 0.74, woodMat, 0);
+
+  // Full Perimeter Court Enclosure Fencing (posts + continuous top, middle, and bottom rails + west entry gate gap)
+  for (const fx of [tx - 13.8, tx + 13.8]) {
+    for (let fz = tz - 16.8; fz <= tz + 16.8; fz += 5.6) {
+      addSolidBox(chunk, fx, courtTopY, fz, 0.12, 3.0, 0.12, darkMetal, 0, "metal");
+    }
+    if (fx > tx) {
+      for (const railY of [0.15, 1.45, 2.92]) {
+        addVisualBox(chunk.nearGroup, fx, courtTopY + railY, tz, 0.07, 0.07, 33.6, darkMetal, 0);
+      }
+    } else {
+      // West fence leaves a clean 3.4m gate opening at `tz - 6.0` aligned with the entry steps
+      for (const railY of [0.15, 1.45, 2.92]) {
+        addVisualBox(chunk.nearGroup, fx, courtTopY + railY, tz - 12.3, 0.07, 0.07, 9.0, darkMetal, 0);
+        addVisualBox(chunk.nearGroup, fx, courtTopY + railY, tz + 4.3, 0.07, 0.07, 25.0, darkMetal, 0);
+      }
+    }
+  }
+  for (const fz of [tz - 16.8, tz + 16.8]) {
+    for (let fx = tx - 8.2; fx <= tx + 8.2; fx += 5.5) {
+      addSolidBox(chunk, fx, courtTopY, fz, 0.12, 3.0, 0.12, darkMetal, 0, "metal");
+    }
+    for (const railY of [0.15, 1.45, 2.92]) {
+      addVisualBox(chunk.nearGroup, tx, courtTopY + railY, fz, 27.6, 0.07, 0.07, darkMetal, 0);
     }
   }
 
-  addLodBox(chunk, gx, groundY, gz, 9, 6.5, 9, 0x8b7355);
-}
-
-function trimMatHelper(): THREE.MeshStandardMaterial {
-  return new THREE.MeshStandardMaterial({ color: 0xe5e7eb, roughness: 0.6 });
+  addLodBox(chunk, gx, gazTopY - 0.4, gz, 9, 6.5, 9, 0x8b7355);
 }
 
 /** Old Quarter Historic Brick Townhouses & Corner Bistro (`x=-360, z=180`) */
@@ -382,7 +488,7 @@ export function registerOldQuarterDistrict(
 
   // 2. Mirror Central Park, Pond, Gazebo & Tennis Courts
   dispatcher.registerAtPoint(-115, 395, worldMin, chunkSize, (chunk, terrainAt) => {
-    buildMirrorCentralPark(chunk, terrainAt(-115, 395));
+    buildMirrorCentralPark(chunk, terrainAt);
   });
 
   // 3. Old Quarter Brick Townhouses & Shops (placed clear of M1 Old Quarter compound at x=-210, z=175)

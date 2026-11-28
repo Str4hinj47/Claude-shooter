@@ -1149,6 +1149,11 @@ public:
     return (playerHitAnimTimer_ > 0.0f) ? std::clamp(1.0f - playerHitAnimTimer_ / 0.45f, 0.0f, 1.0f) : 0.0f;
   }
   bool isAiming() const { return aiming_; }
+  bool inMeleeCombatStance() const { return meleeCombatStanceTimer_ > 0.0f; }
+  void setWeaponLaserSocketWorld(const glm::vec3& emitterWorld, bool valid) {
+    weaponLaserSocketWorld_ = emitterWorld;
+    hasWeaponLaserSocket_ = valid;
+  }
   bool isRangedWeapon() const { return !weapons_[static_cast<size_t>(activeWeapon_)].isMelee; }
   bool isTwoHandedWeapon() const {
     const auto& w = weapons_[static_cast<size_t>(activeWeapon_)];
@@ -1287,8 +1292,14 @@ private:
   int shotsHit_ = 0;
   bool lastHitHeadshot_ = false;
   bool hasAimLaserDot_ = false;
+  bool hasWeaponLaserSocket_ = false;
+  glm::vec3 weaponLaserSocketWorld_{0.0f};
   glm::vec3 aimLaserStart_{0.0f};
   glm::vec3 aimLaserEnd_{0.0f};
+  float meleeCombatStanceTimer_ = 0.0f;
+  float ambientStreamTimer_ = 0.0f;
+
+  void streamActiveNeighborhoodPopulation(float dt, const PlayerController& player, const PhysicsWorld& physics, const WorldData& world);
   std::string commsSpeaker_;
   std::string commsSubtitle_;
   float commsTimer_ = 0.0f;

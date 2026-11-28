@@ -451,7 +451,11 @@ bool GameSession::startStoryChapter(int chapter, PlayerController& player, const
   if (weapons_.size() > 2) {
     weapons_[1].unlocked = true;
     weapons_[2].unlocked = true;
-    if (activeWeapon_ == 0) activeWeapon_ = 2;
+    if (chapter == 0) {
+      activeWeapon_ = 1; // CH 00 Briefing explicitly instructs: "Test your suppressed P226 on the range targets"
+    } else if (activeWeapon_ == 0) {
+      activeWeapon_ = 2;
+    }
   }
 
   // Trigger Chapter Briefing MP3 + atmospheric music cue
@@ -1469,8 +1473,27 @@ void GameSession::appendCampaignMarkers(float elapsedSec, std::vector<WorldMarke
 
     for (const auto& d : activeMission_.destroyables) {
       if (d.destroyed) continue;
-      out.push_back({d.pos + glm::vec3(0.0f, 0.95f, 0.0f), {1.15f, 1.90f, 1.15f}, 0.0f, {0.24f, 0.26f, 0.30f}, 0.0f, 0.0f, 0.38f, 0.78f});
-      out.push_back({d.pos + glm::vec3(0.0f, 2.05f, 0.0f), {0.32f, 0.45f, 0.32f}, elapsedSec * 3.0f, {1.0f, 0.32f, 0.16f}, 0.0f, 2.8f, 0.2f, 0.5f});
+      if (activeMission_.chapter == 0) {
+        // AR500 Tactical Steel Range Silhouette Target Stand (steel H-base, spring stanchion, silhouette plate & bullseye gong)
+        const float faceYaw = std::atan2(activeMission_.siteOrigin.x - d.pos.x, activeMission_.siteOrigin.z - d.pos.z);
+        const glm::vec3 fwd(std::sin(faceYaw), 0.0f, std::cos(faceYaw));
+        const glm::vec3 rgt(fwd.z, 0.0f, -fwd.x);
+        // Heavy dark-steel H-base skids + crossbar + upright stanchion post
+        out.push_back({d.pos + rgt * -0.34f + glm::vec3(0.0f, 0.04f, 0.0f), {0.08f, 0.07f, 0.78f}, faceYaw, {0.14f, 0.16f, 0.19f}, 0.0f, 0.0f, 0.42f, 0.82f});
+        out.push_back({d.pos + rgt *  0.34f + glm::vec3(0.0f, 0.04f, 0.0f), {0.08f, 0.07f, 0.78f}, faceYaw, {0.14f, 0.16f, 0.19f}, 0.0f, 0.0f, 0.42f, 0.82f});
+        out.push_back({d.pos + glm::vec3(0.0f, 0.05f, 0.0f), {0.74f, 0.06f, 0.09f}, faceYaw, {0.16f, 0.18f, 0.22f}, 0.0f, 0.0f, 0.42f, 0.82f});
+        out.push_back({d.pos + glm::vec3(0.0f, 0.56f, 0.0f), {0.08f, 1.02f, 0.08f}, faceYaw, {0.18f, 0.20f, 0.24f}, 0.0f, 0.0f, 0.38f, 0.85f});
+        // Brushed gunmetal AR500 steel torso & head plates
+        out.push_back({d.pos + glm::vec3(0.0f, 1.24f, 0.0f), {0.50f, 0.64f, 0.04f}, faceYaw, {0.26f, 0.29f, 0.34f}, 0.0f, 0.0f, 0.30f, 0.88f});
+        out.push_back({d.pos + glm::vec3(0.0f, 1.66f, 0.0f), {0.22f, 0.22f, 0.04f}, faceYaw, {0.26f, 0.29f, 0.34f}, 0.0f, 0.0f, 0.30f, 0.88f});
+        // High-contrast white outer zone + crimson center reactive gong + subtle top status LED
+        out.push_back({d.pos + fwd * 0.026f + glm::vec3(0.0f, 1.28f, 0.0f), {0.22f, 0.22f, 0.02f}, faceYaw, {0.92f, 0.94f, 0.96f}, 0.0f, 0.15f, 0.45f, 0.25f});
+        out.push_back({d.pos + fwd * 0.034f + glm::vec3(0.0f, 1.28f, 0.0f), {0.10f, 0.10f, 0.02f}, faceYaw, {0.95f, 0.18f, 0.14f}, 0.0f, 1.35f, 0.35f, 0.30f});
+        out.push_back({d.pos + glm::vec3(0.0f, 1.82f, 0.0f), {0.07f, 0.07f, 0.07f}, faceYaw, {1.0f, 0.62f, 0.14f}, 0.0f, 2.2f + pulse * 0.8f, 0.2f, 0.5f});
+      } else {
+        out.push_back({d.pos + glm::vec3(0.0f, 0.95f, 0.0f), {1.15f, 1.90f, 1.15f}, 0.0f, {0.24f, 0.26f, 0.30f}, 0.0f, 0.0f, 0.38f, 0.78f});
+        out.push_back({d.pos + glm::vec3(0.0f, 2.05f, 0.0f), {0.32f, 0.45f, 0.32f}, elapsedSec * 3.0f, {1.0f, 0.32f, 0.16f}, 0.0f, 2.8f, 0.2f, 0.5f});
+      }
     }
 
     // Elevated sniper guard platforms so rooftop snipers stand on visible steel watchtowers

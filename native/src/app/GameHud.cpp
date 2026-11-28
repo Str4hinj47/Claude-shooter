@@ -1356,14 +1356,25 @@ void drawWestgateHud(
   const float trackerTopY = (ui.devMode && ui.showTelemetry) ? 186.0f : (settings.showFpsCounter ? 38.0f : 20.0f);
   if (session.activeMission().active) {
     const auto& am = session.activeMission();
-    const float panelH = 92.0f + static_cast<float>(am.objectives.size()) * 21.0f + (session.activeAllyNpc() ? 34.0f : 0.0f);
+    char headerBuf[128];
+    std::snprintf(headerBuf, sizeof(headerBuf), "CH %02d // %s", am.chapter, am.codename.c_str());
+    char statusBuf[128];
+    std::snprintf(statusBuf, sizeof(statusBuf), "%s  |  %.0fs", am.playerAlertedAnyGuard ? "[ALERTED]" : "[GHOST BONUS INTACT]", am.elapsedSec);
+    float maxLineW = std::max(ImGui::CalcTextSize(headerBuf).x, ImGui::CalcTextSize(statusBuf).x);
+    for (const auto& obj : am.objectives) {
+      char lineBuf[256];
+      std::snprintf(lineBuf, sizeof(lineBuf), "[x] %s (%d/%d)", obj.label.c_str(), obj.current, obj.required);
+      maxLineW = std::max(maxLineW, ImGui::CalcTextSize(lineBuf).x);
+    }
+    const float panelW = std::clamp(maxLineW + 36.0f, 336.0f, std::max(360.0f, disp.x * 0.44f));
+    const float panelH = 94.0f + static_cast<float>(am.objectives.size()) * 21.5f + (session.activeAllyNpc() ? 34.0f : 0.0f);
     ImGui::SetNextWindowPos({22.0f, trackerTopY}, ImGuiCond_Always);
-    ImGui::SetNextWindowSize({322.0f, panelH}, ImGuiCond_Always);
+    ImGui::SetNextWindowSize({panelW, panelH}, ImGuiCond_Always);
     ImGui::SetNextWindowBgAlpha(0.82f);
     ImGui::Begin("##MissionChecklist", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar);
-    ImGui::TextColored({0.38f, 0.88f, 1.0f, 1.0f}, "CH %02d // %s", am.chapter, am.codename.c_str());
+    ImGui::TextColored({0.38f, 0.88f, 1.0f, 1.0f}, "%s", headerBuf);
     ImGui::TextColored(am.playerAlertedAnyGuard ? ImVec4(1.0f, 0.48f, 0.30f, 1.0f) : ImVec4(0.32f, 0.96f, 0.62f, 1.0f),
-                       "%s  |  %.0fs", am.playerAlertedAnyGuard ? "[ALERTED]" : "[GHOST BONUS INTACT]", am.elapsedSec);
+                       "%s", statusBuf);
     ImGui::Separator();
     for (const auto& obj : am.objectives) {
       const bool done = obj.completed();
@@ -1380,7 +1391,7 @@ void drawWestgateHud(
   } else if (session.activeSurveillance().active) {
     const auto& sv = session.activeSurveillance();
     ImGui::SetNextWindowPos({22.0f, trackerTopY}, ImGuiCond_Always);
-    ImGui::SetNextWindowSize({322.0f, 132.0f}, ImGuiCond_Always);
+    ImGui::SetNextWindowSize({364.0f, 134.0f}, ImGuiCond_Always);
     ImGui::SetNextWindowBgAlpha(0.84f);
     ImGui::Begin("##SurveillanceHud", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar);
     ImGui::TextColored({0.98f, 0.72f, 0.16f, 1.0f}, "SURVEILLANCE [%s] // %s", sv.code.c_str(), sv.targetName.c_str());

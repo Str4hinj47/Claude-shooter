@@ -776,8 +776,9 @@ export function addDetailedHouse(chunk: CityChunk, opts: DetailedHouseOpts): voi
   const shutterMat = seed % 2 === 0 ? km.shutterDark : km.shutterTeal;
   const drop = Math.max(0, foundationDrop);
 
-  // 1. Yard pad (top = yBase + 0.04, strictly below walk +0.09 & drive +0.08) & solid building collider
-  addSolidBox(chunk, x, yBase - 0.16 - drop, z, w + 4.8, 0.2 + drop, d + 4.8, lawnMat, yaw, "dirt", false, true);
+  // 1. Stone foundation plinth strictly within house footprint (no protruding green turf box on slopes!) & solid building collider
+  void lawnMat;
+  addSolidBox(chunk, x, yBase - 0.34 - drop, z, Math.max(2.0, w - 0.35), 0.36 + drop, Math.max(2.0, d - 0.35), km.stoneBase, yaw, "concrete", false, true);
   const wallBox = addSolidBox(chunk, x, yBase + 0.45, z, w, h - 0.45, d, wallMat, yaw, "concrete");
   bakeBoxMetricUv(wallBox.geometry, w, h - 0.45, d, 2.0, 2.0);
 

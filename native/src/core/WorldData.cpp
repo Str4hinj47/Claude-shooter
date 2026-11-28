@@ -165,12 +165,14 @@ float Heightfield::sampleHeight(float x, float z) const {
 }
 
 glm::vec3 Heightfield::sampleNormal(float x, float z) const {
-  const float eps = 1.5f;
-  const float hl = sampleHeight(x - eps, z);
-  const float hr = sampleHeight(x + eps, z);
-  const float hd = sampleHeight(x, z - eps);
-  const float hu = sampleHeight(x, z + eps);
-  return glm::normalize(glm::vec3(hl - hr, 2.0f * eps, hd - hu));
+  const float cell = (gridSize_ > 1) ? ((worldMax_ - worldMin_) / static_cast<float>(gridSize_ - 1)) : 2.35f;
+  const float e1 = std::max(2.35f, cell);
+  const float e2 = e1 * 2.0f;
+  const float gx1 = (sampleHeight(x - e1, z) - sampleHeight(x + e1, z)) / (2.0f * e1);
+  const float gz1 = (sampleHeight(x, z - e1) - sampleHeight(x, z + e1)) / (2.0f * e1);
+  const float gx2 = (sampleHeight(x - e2, z) - sampleHeight(x + e2, z)) / (2.0f * e2);
+  const float gz2 = (sampleHeight(x, z - e2) - sampleHeight(x, z + e2)) / (2.0f * e2);
+  return glm::normalize(glm::vec3(0.65f * gx1 + 0.35f * gx2, 1.0f, 0.65f * gz1 + 0.35f * gz2));
 }
 
 bool WorldData::loadMeshPack(const std::string& binPath) {
@@ -557,6 +559,20 @@ void WorldData::expandProceduralArchitecture() {
 }
 
 bool WorldData::loadFromDirectory(const std::string& worldDir, std::string* err) {
+  const std::filesystem::path parentDir = std::filesystem::path(worldDir).parent_path();
+  assetsRoot = parentDir.string();
+  if (!std::filesystem::exists(parentDir / "models")) {
+    for (const auto& cand : {
+      std::filesystem::current_path() / "public",
+      parentDir.parent_path().parent_path() / "public",
+      parentDir.parent_path().parent_path().parent_path() / "public",
+    }) {
+      if (std::filesystem::exists(cand / "models")) {
+        assetsRoot = cand.string();
+        break;
+      }
+    }
+  }
   const std::string jsonPath = worldDir + "/westgate_world.json";
   const std::string hfPath = worldDir + "/westgate_heightfield.bin";
   const std::string meshBinPath = worldDir + "/westgate_meshes.bin";

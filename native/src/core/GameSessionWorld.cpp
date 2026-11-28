@@ -191,9 +191,9 @@ void GameSession::initLivingWorld(const WorldData& world) {
     float cx, cz, radius, phase, speed;
   };
   constexpr WildlifeSpawnSpec kWildlifeSpecs[9] = {
-    {WildlifeKind::DogHusky, -115.0f,  392.0f, 12.0f, 0.4f, 0.24f}, // Mirror Central Park
-    {WildlifeKind::DogHusky,  -92.0f,  376.0f, 11.0f, 2.1f, 0.22f}, // Mirror Central Park East
-    {WildlifeKind::DogHusky, -644.0f,  162.0f, 11.0f, 1.2f, 0.20f}, // Venice Canals
+    {WildlifeKind::DogHusky, -113.0f,  366.0f,  8.5f, 0.4f, 0.24f}, // Mirror Central Park North Meadow (clear of pond!)
+    {WildlifeKind::DogHusky,  -95.0f,  371.0f,  7.5f, 2.1f, 0.22f}, // Mirror Central Park East Lawn (clear of pond & courts!)
+    {WildlifeKind::DogHusky, -644.0f,  162.0f, 10.0f, 1.2f, 0.20f}, // Venice Canals Promenade
     {WildlifeKind::DogHusky, -162.0f, -358.0f, 10.5f, 3.4f, 0.22f}, // University Quad
     {WildlifeKind::DogHusky, -662.0f,   38.0f, 12.0f, 4.5f, 0.23f}, // Del Sol Boardwalk Lawn
     {WildlifeKind::Deer,     -215.0f, -792.0f, 18.0f, 0.6f, 0.14f}, // Observatory Foothills
@@ -801,7 +801,22 @@ void GameSession::updateLivingWorld(
     }
     w.pos.x = std::clamp(w.pos.x, world.worldMin + 24.0f, world.worldMax - 24.0f);
     w.pos.z = std::clamp(w.pos.z, world.worldMin + 24.0f, world.worldMax - 24.0f);
-    w.pos.y = std::max(0.15f, world.heightfield.sampleHeight(w.pos.x, w.pos.z));
+    // Keep wildlife strictly out of Mirror Park Pond (`[-154..-104, 379..411]`), Tennis Courts (`[-100..-66, 384..422]`), and ocean shallows!
+    if (w.pos.x > -154.5f && w.pos.x < -103.5f && w.pos.z > 379.0f && w.pos.z < 411.0f) {
+      w.pos.z = (w.pos.z < 395.0f) ? 378.5f : 411.5f;
+      w.fleeYaw = (w.pos.z < 395.0f) ? 3.14159f : 0.0f;
+    }
+    if (w.pos.x > -100.0f && w.pos.x < -66.0f && w.pos.z > 384.0f && w.pos.z < 422.0f) {
+      w.pos.z = 383.5f;
+      w.fleeYaw = 3.14159f;
+    }
+    const float terrY = world.heightfield.sampleHeight(w.pos.x, w.pos.z);
+    if (terrY < 1.35f) {
+      w.fleeYaw += 3.14159f;
+      w.pos.x += std::sin(w.fleeYaw) * 1.5f;
+      w.pos.z += std::cos(w.fleeYaw) * 1.5f;
+    }
+    w.pos.y = std::max(1.25f, world.heightfield.sampleHeight(w.pos.x, w.pos.z));
   }
 
   for (auto& bm : birdFlocks_) {

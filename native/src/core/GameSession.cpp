@@ -863,10 +863,13 @@ void GameSession::init(const WorldData& world, PlayerController* player, Physics
     }
   }
 
-  // Collect driveable road splines
+  // Collect driveable & walkable road splines (including 2+ sample neighborhood avenues & crescents!)
   std::vector<size_t> longRoads;
   for (size_t ri = 0; ri < world.roads.size(); ++ri) {
-    if (world.roads[ri].samples.size() >= 6) longRoads.push_back(ri);
+    const auto& r = world.roads[ri];
+    if (r.samples.size() >= 2 && glm::distance(r.samples.front().pos, r.samples.back().pos) >= 20.0f) {
+      longRoads.push_back(ri);
+    }
   }
 
   // 72 ambient traffic vehicles across all 17 road vehicle models (Golf, Mercedes, Offroad, Kraz, upgraded Ambulance, etc.)
@@ -3477,9 +3480,13 @@ void GameSession::updateNpcsAndPolice(float dt, PlayerController& player, Physic
           const glm::vec3 delta = s1.pos - s0.pos;
           const float dLen = glm::length(delta);
           const glm::vec3 dir = (dLen > 1e-4f) ? ((n.forward ? 1.0f : -1.0f) * (delta / dLen)) : glm::vec3(0.0f, 0.0f, 1.0f);
-          const float sw = (n.sidewalkOffset > 1.0f) ? n.sidewalkOffset : 6.5f;
+          const float sw = (n.sidewalkOffset > 1.0f) ? n.sidewalkOffset : std::max(5.8f, segPtr->width * 0.5f + 1.45f);
           const glm::vec3 wp = p + glm::vec3(s0.rx, 0.0f, s0.rz) * (n.forward ? sw : -sw);
-          n.pos = glm::vec3(wp.x, world.heightfield.sampleHeight(wp.x, wp.z), wp.z);
+          const float baseTerrY = world.heightfield.sampleHeight(wp.x, wp.z);
+          const float surfY = (glm::distance(glm::vec2(wp.x, wp.z), glm::vec2(pPos.x, pPos.z)) < 90.0f)
+            ? physics.groundHeightAt(wp.x, wp.z, baseTerrY, 6.0f)
+            : baseTerrY;
+          n.pos = glm::vec3(wp.x, surfY, wp.z);
           n.yawRad = std::atan2(dir.x, dir.z);
           n.animClip = (n.activity == CivilianActivity::Jogging) ? "Run" : "Walk";
         }
@@ -3535,7 +3542,27 @@ void GameSession::updateIronPit(float dt, const GameInputFrame& input, PlayerCon
     playerAttackClip_ = clip;
     playerAttackTimer_ = 0.0f;
     playerAttackHitDone_ = false;
+    meleeCombatStanceTimer_ = 5.0f;
   };
+
+  // Maintain active bare-knuckle boxing guard ONLY during active combat, blocking, or inside the Iron Pit ring
+  bool nearbyHostile = false;
+  if (unarmed && !inVehicle()) {
+    for (const auto& n : npcs_) {
+      if (!n.alive) continue;
+      if ((n.isPolice && wantedStars_ > 0) || (n.isContractGuard && n.alerted)) {
+        if (glm::distance(glm::vec2(pPos.x, pPos.z), glm::vec2(n.pos.x, n.pos.z)) < 8.5f) {
+          nearbyHostile = true;
+          break;
+        }
+      }
+    }
+  }
+  if (unarmed && ((nearPit && !ironPit_.defeated) || aiming_ || !playerAttackClip_.empty() || playerHitAnimTimer_ > 0.0f || nearbyHostile)) {
+    meleeCombatStanceTimer_ = 4.5f;
+  } else {
+    meleeCombatStanceTimer_ = std::max(0.0f, meleeCombatStanceTimer_ - dt);
+  }
 
   if (!inVehicle() && unarmed) {
     if (inClinch_) {
@@ -4107,15 +4134,28 @@ void GameSession::update(float dt, const GameInputFrame& input, PlayerController
       fireActiveWeapon(player, physics, world, audio);
     }
 
-    // Update live 3D Tactical Laser Sight ray when aiming with LaserSight underbarrel
+    // Update live 3D Tactical Laser Sight ray from exact weapon underbarrel emitter socket
     hasAimLaserDot_ = false;
     if (aiming_ && !activeW.isMelee && !isCarryingBody() && activeW.underbarrel == WeaponUnderbarrelKind::LaserSight) {
       const glm::vec3 cPos = cameraPosition(player);
       const glm::vec3 aDir = glm::normalize(cameraTarget(player) - cPos);
-      const RaycastHit lHit = physics.raycast(cPos, aDir, 95.0f);
-      aimLaserStart_ = player.position() + glm::vec3(0.16f * std::cos(player.yaw()), player.crouching() ? 0.96f : 1.38f, -0.16f * std::sin(player.yaw())) + aDir * 0.55f;
-      aimLaserEnd_ = lHit.hit ? lHit.position : (cPos + aDir * 70.0f);
-      hasAimLaserDot_ = true;
+      const glm::vec3 fallbackStart = player.position() +
+        glm::vec3(0.16f * std::cos(player.yaw()), player.crouching() ? 0.98f : 1.38f, -0.16f * std::sin(player.yaw())) +
+        aDir * 0.42f;
+      aimLaserStart_ = hasWeaponLaserSocket_ ? weaponLaserSocketWorld_ : fallbackStart;
+      // Start camera convergence ray strictly PAST the weapon muzzle plane so behind-the-shoulder walls NEVER pull the beam backwards!
+      const float camPastMuzzle = std::max(0.35f, glm::dot(aimLaserStart_ - cPos, aDir) + 0.14f);
+      const glm::vec3 camRayOrig = cPos + aDir * camPastMuzzle;
+      const RaycastHit camHit = physics.raycast(camRayOrig, aDir, 95.0f);
+      const glm::vec3 aimTarget = camHit.hit ? camHit.position : (camRayOrig + aDir * 72.0f);
+      const glm::vec3 beamVec = aimTarget - aimLaserStart_;
+      const float beamMaxLen = glm::length(beamVec);
+      if (beamMaxLen > 0.16f) {
+        const glm::vec3 beamDir = beamVec / beamMaxLen;
+        const RaycastHit muzzleHit = physics.raycast(aimLaserStart_ + beamDir * 0.06f, beamDir, beamMaxLen);
+        aimLaserEnd_ = muzzleHit.hit ? muzzleHit.position : aimTarget;
+        hasAimLaserDot_ = (glm::dot(aimLaserEnd_ - aimLaserStart_, aDir) > 0.12f);
+      }
     }
   } else {
     hasAimLaserDot_ = false;
@@ -4126,6 +4166,7 @@ void GameSession::update(float dt, const GameInputFrame& input, PlayerController
     player.update(0.0f, lookOnly);
   }
 
+  streamActiveNeighborhoodPopulation(dt, player, physics, world);
   updateTrafficAndVehicles(dt, input, player, physics, world, audio);
   updateNpcsAndPolice(dt, player, physics, world, audio);
   if (input.carryBodyPressed || (input.kickPressed && (isCarryingBody() || !activeW.isMelee))) {
@@ -4287,7 +4328,154 @@ std::string GameSession::playerAnimClip(const PlayerController& player, bool blo
   if (playerHitAnimTimer_ > 0.0f && playerAttackClip_.empty()) return "hit";
   if (blocking && weapons_[static_cast<size_t>(activeWeapon_)].isMelee) return "block";
   if (player.speed() > 0.35f) return player.sprinting() ? "Run" : "Walk";
-  return weapons_[static_cast<size_t>(activeWeapon_)].isMelee ? "fight_idle" : "Idle";
+  return (weapons_[static_cast<size_t>(activeWeapon_)].isMelee && meleeCombatStanceTimer_ > 0.0f) ? "fight_idle" : "Idle";
+}
+
+void GameSession::streamActiveNeighborhoodPopulation(
+  float dt,
+  const PlayerController& player,
+  const PhysicsWorld& physics,
+  const WorldData& world
+) {
+  if (activeApartmentIdx_ >= 0 || world.roads.empty()) return;
+  ambientStreamTimer_ -= dt;
+  if (ambientStreamTimer_ > 0.0f) return;
+  ambientStreamTimer_ = 0.85f;
+
+  const glm::vec3 pPos = player.position();
+  const glm::vec2 pXZ(pPos.x, pPos.z);
+  const glm::vec2 lookFwdXZ(std::sin(player.yaw()), std::cos(player.yaw()));
+
+  int nearPeds = 0;
+  for (const auto& n : npcs_) {
+    if (!n.alive || n.isPolice || n.isContractGuard || n.isContractTarget || n.role != EnemyRole::Civilian) continue;
+    if (glm::distance(glm::vec2(n.pos.x, n.pos.z), pXZ) < 145.0f) {
+      ++nearPeds;
+    }
+  }
+
+  int nearCars = 0;
+  for (size_t vi = 0; vi < vehicles_.size(); ++vi) {
+    if (static_cast<int>(vi) == activeVehicleIdx_) continue;
+    const auto& v = vehicles_[vi];
+    if (!v.isAmbientTraffic || v.destroyed) continue;
+    if (glm::distance(glm::vec2(v.pos.x, v.pos.z), pXZ) < 185.0f) {
+      ++nearCars;
+    }
+  }
+
+  if (nearPeds >= 20 && nearCars >= 8) return;
+
+  // Gather candidate road samples around the player's active neighborhood
+  struct RoadCand {
+    size_t roadIdx = 0;
+    size_t sampleIdx = 0;
+    float dist = 0.0f;
+    bool offCamera = false;
+  };
+  std::vector<RoadCand> pedCands;
+  std::vector<RoadCand> carCands;
+  pedCands.reserve(64);
+  carCands.reserve(64);
+
+  for (size_t ri = 0; ri < world.roads.size(); ++ri) {
+    const auto& seg = world.roads[ri];
+    if (seg.samples.size() < 2) continue;
+    const size_t step = std::max<size_t>(1, seg.samples.size() / 8);
+    for (size_t si = 0; si < seg.samples.size(); si += step) {
+      const glm::vec2 sXZ(seg.samples[si].pos.x, seg.samples[si].pos.z);
+      const glm::vec2 rel = sXZ - pXZ;
+      const float d = glm::length(rel);
+      if (d < 34.0f || d > 175.0f) continue;
+      const float cosView = glm::dot(rel / d, lookFwdXZ);
+      const bool offCam = (cosView < 0.45f) || (d > 88.0f);
+      if (!seg.isBridge && d >= 36.0f && d <= 132.0f) {
+        pedCands.push_back({ri, si, d, offCam});
+      }
+      if (d >= 58.0f && d <= 175.0f && offCam) {
+        carCands.push_back({ri, si, d, offCam});
+      }
+    }
+  }
+
+  // Stream up to 5 distant ambient pedestrians per tick onto sidewalks in the active district
+  if (nearPeds < 20 && !pedCands.empty()) {
+    int moved = 0;
+    uint32_t pickSalt = static_cast<uint32_t>(animClock_ * 13.0f) + 17u;
+    for (auto& n : npcs_) {
+      if (moved >= 5 || nearPeds + moved >= 20) break;
+      if (!n.alive || n.isPolice || n.isContractGuard || n.isContractTarget || n.role != EnemyRole::Civilian) continue;
+      if (n.activity == CivilianActivity::Conversing || n.roadIdx >= world.roads.size() || n.fleeing) continue;
+      if (glm::distance(glm::vec2(n.pos.x, n.pos.z), pXZ) < 210.0f) continue;
+
+      const RoadCand& rc = pedCands[(pickSalt + static_cast<uint32_t>(n.id * 7)) % pedCands.size()];
+      const auto& seg = world.roads[rc.roadIdx];
+      const auto& sp = seg.samples[rc.sampleIdx];
+      n.roadIdx = rc.roadIdx;
+      n.samplePos = static_cast<float>(rc.sampleIdx);
+      n.forward = ((n.id + moved) % 2) == 0;
+      n.sidewalkOffset = std::max(5.8f, seg.width * 0.5f + 1.35f + static_cast<float>((n.id * 5) % 9) * 0.12f);
+      const float sideSgn = n.forward ? 1.0f : -1.0f;
+      const float px = sp.pos.x + sp.rx * n.sidewalkOffset * sideSgn;
+      const float pz = sp.pos.z + sp.rz * n.sidewalkOffset * sideSgn;
+      const float terrY = world.heightfield.sampleHeight(px, pz);
+      if (terrY < 1.5f) continue; // skip water edges
+      const float surfY = physics.groundHeightAt(px, pz, terrY, 6.0f);
+      n.pos = glm::vec3(px, surfY, pz);
+      n.homePos = n.pos;
+      n.animClip = (n.activity == CivilianActivity::Jogging) ? "Run" : "Walk";
+      ++moved;
+      ++pickSalt;
+    }
+  }
+
+  // Stream up to 2 distant ambient traffic cars per tick onto nearby off-camera lanes
+  if (nearCars < 8 && !carCands.empty()) {
+    int movedCars = 0;
+    uint32_t pickSalt = static_cast<uint32_t>(animClock_ * 19.0f) + 31u;
+    for (size_t vi = 0; vi < vehicles_.size(); ++vi) {
+      if (movedCars >= 2 || nearCars + movedCars >= 8) break;
+      if (static_cast<int>(vi) == activeVehicleIdx_) continue;
+      auto& v = vehicles_[vi];
+      if (!v.isAmbientTraffic || v.destroyed || v.isPolicePursuit) continue;
+      if (glm::distance(glm::vec2(v.pos.x, v.pos.z), pXZ) < 250.0f) continue;
+
+      const RoadCand& rc = carCands[(pickSalt + static_cast<uint32_t>(v.id * 11)) % carCands.size()];
+      const auto& seg = world.roads[rc.roadIdx];
+      const size_t i0 = std::min<size_t>(rc.sampleIdx, seg.samples.size() - 2);
+      const auto& s0 = seg.samples[i0];
+      const auto& s1 = seg.samples[i0 + 1];
+      const bool fwd = ((v.id + movedCars) % 2) == 0;
+      const float laneOff = std::clamp(seg.width * 0.26f, 2.2f, 3.8f);
+      const glm::vec3 wp = s0.pos + glm::vec3(s0.rx, 0.0f, s0.rz) * (fwd ? laneOff : -laneOff);
+
+      // Ensure clear spacing from all other vehicles
+      bool clear = true;
+      for (size_t oj = 0; oj < vehicles_.size(); ++oj) {
+        if (oj == vi) continue;
+        if (glm::distance(glm::vec2(wp.x, wp.z), glm::vec2(vehicles_[oj].pos.x, vehicles_[oj].pos.z)) < 16.5f) {
+          clear = false;
+          break;
+        }
+      }
+      if (!clear) continue;
+
+      v.roadIdx = rc.roadIdx;
+      v.samplePos = static_cast<float>(i0);
+      v.forward = fwd;
+      v.laneOffset = laneOff;
+      const glm::vec3 delta = s1.pos - s0.pos;
+      const float dLen = glm::length(delta);
+      const glm::vec3 dir = (dLen > 1e-4f) ? ((fwd ? 1.0f : -1.0f) * (delta / dLen)) : glm::vec3(0.0f, 0.0f, 1.0f);
+      const float roadY = seg.isBridge ? wp.y : physics.groundHeightAt(wp.x, wp.z, world.heightfield.sampleHeight(wp.x, wp.z), 6.0f);
+      v.pos = glm::vec3(wp.x, roadY + 0.03f, wp.z);
+      v.yawRad = std::atan2(dir.x, dir.z);
+      v.speed = 11.5f;
+      v.vxLocal = 11.5f;
+      ++movedCars;
+      ++pickSalt;
+    }
+  }
 }
 
 std::vector<WorldMarkerBox> GameSession::gatherWorldMarkers(float elapsedSec) const {
@@ -4344,16 +4532,16 @@ std::vector<WorldMarkerBox> GameSession::gatherWorldMarkers(float elapsedSec) co
     out.push_back({sp.pos, {sp.size, sp.size, sp.size * 2.2f}, 0.0f, sp.color, 0.0f});
   }
 
-  // Player Tactical Green Laser Sight Beam + Dot when aiming with LaserSight attachment
+  // Player Tactical Green Laser Sight Beam + Pinpoint Dot from 3D underbarrel emitter
   if (hasAimLaserDot_) {
     const glm::vec3 dL = aimLaserEnd_ - aimLaserStart_;
     const float lenL = glm::length(dL);
-    if (lenL > 0.2f) {
+    if (lenL > 0.16f) {
       const glm::vec3 mid = 0.5f * (aimLaserStart_ + aimLaserEnd_);
       const float yaw = std::atan2(dL.x, dL.z);
       const float pitch = -std::atan2(dL.y, std::max(1e-4f, std::hypot(dL.x, dL.z)));
-      out.push_back({mid, {0.012f, 0.012f, lenL}, yaw, {0.15f, 1.0f, 0.42f}, pitch, 2.8f});
-      out.push_back({aimLaserEnd_, {0.065f, 0.065f, 0.065f}, 0.0f, {0.25f, 1.0f, 0.48f}, 0.0f, 3.6f});
+      out.push_back({mid, {0.007f, 0.007f, lenL}, yaw, {0.15f, 1.0f, 0.42f}, pitch, 2.8f});
+      out.push_back({aimLaserEnd_, {0.028f, 0.028f, 0.028f}, 0.0f, {0.25f, 1.0f, 0.48f}, 0.0f, 3.8f});
     }
   }
 

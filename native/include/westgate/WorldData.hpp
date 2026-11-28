@@ -194,6 +194,7 @@ class Heightfield {
 };
 
 struct WorldData {
+  std::string assetsRoot;
   float worldMin = -1200.0f;
   float worldMax = 1200.0f;
   float chunkSize = 160.0f;

@@ -312,12 +312,16 @@ fn vsTerrain(in : TerrainVSIn) -> VSOut {
     let w2 = sin(pos.x * 0.31 - tSec * 2.05 + pos.z * 0.27);
     pos.y += (w1 * 0.11 + w2 * 0.05) * depthAtten;
   }
+  let worldN = normalize(in.normal);
+  let sunL = normalize(uFrame.sunDir.xyz);
+  let cosNL = clamp(dot(worldN, sunL), 0.0, 1.0);
+  let sinNL = sqrt(max(0.0, 1.0 - cosNL * cosNL));
   var out : VSOut;
   out.clipPos = uFrame.viewProj * vec4<f32>(pos, 1.0);
   out.worldPos = pos;
-  out.shadowPosNear = computeShadowCoord(uFrame.lightViewProjNear, pos);
-  out.shadowPosFar = computeShadowCoord(uFrame.lightViewProjFar, pos);
-  out.normal = normalize(in.normal);
+  out.shadowPosNear = computeShadowCoord(uFrame.lightViewProjNear, pos + worldN * (0.09 + 0.18 * sinNL));
+  out.shadowPosFar = computeShadowCoord(uFrame.lightViewProjFar, pos + worldN * (0.34 + 0.68 * sinNL));
+  out.normal = worldN;
   out.color = in.color;
   out.uv = in.uvKind.xy;
   out.surfaceKind = in.uvKind.z;
@@ -336,11 +340,14 @@ fn vsCustomMesh(in : CustomMeshVSIn) -> VSOut {
   let flagsBits = u32(round(in.matFlags.w * 255.0));
   let isRoadRibbon = (flagsBits & 4u) != 0u;
 
+  let sunL = normalize(uFrame.sunDir.xyz);
+  let cosNL = clamp(dot(worldN, sunL), 0.0, 1.0);
+  let sinNL = sqrt(max(0.0, 1.0 - cosNL * cosNL));
   var out : VSOut;
   out.clipPos = uFrame.viewProj * vec4<f32>(in.pos, 1.0);
   out.worldPos = in.pos;
-  out.shadowPosNear = computeShadowCoord(uFrame.lightViewProjNear, in.pos);
-  out.shadowPosFar = computeShadowCoord(uFrame.lightViewProjFar, in.pos);
+  out.shadowPosNear = computeShadowCoord(uFrame.lightViewProjNear, in.pos + worldN * (0.03 + 0.06 * sinNL));
+  out.shadowPosFar = computeShadowCoord(uFrame.lightViewProjFar, in.pos + worldN * (0.12 + 0.24 * sinNL));
   out.normal = worldN;
   out.color = in.color.rgb;
   out.uv = vec2<f32>(f32(in.uv16.x), f32(in.uv16.y)) / 256.0;
@@ -500,8 +507,8 @@ fn sampleShadowCSM(nearPos : vec3<f32>, farPos : vec3<f32>, ndotl : f32) -> f32 
               farPos.y > 0.005 && farPos.y < 0.995 &&
               farPos.z > 0.0 && farPos.z < 1.0;
 
-  let nearBias = max(0.00045, 0.0018 * (1.0 - ndotl));
-  let farBias = max(0.0011, 0.0036 * (1.0 - ndotl));
+  let nearBias = max(0.00075, 0.0034 * (1.0 - ndotl));
+  let farBias = max(0.0019, 0.0072 * (1.0 - ndotl));
 
   let nearSh = sampleCascadePCF(nearPos, 0, nearBias);
   let farSh = sampleCascadePCF(farPos, 1, farBias);
@@ -693,15 +700,19 @@ fn fsMain(in : VSOut) -> @location(0) vec4<f32> {
       metallic = 0.0;
       roughness = mix(0.88, 0.44, wetness);
     } else {
-      // 8 & 9: Architectural Curtainwall / Storefront Glass & Swimming Pool Water
+      // 8 & 9: Architectural Curtainwall / Storefront Glass, Park Reflecting Ponds & Swimming Pool Water
       if (N.y > 0.85) {
-        // Horizontal glass skylight or Safehouse swimming pool water
-        let rip = sin(in.worldPos.x * 2.4 + tSec * 2.2) * cos(in.worldPos.z * 2.3 - tSec * 1.8);
-        N = normalize(vec3<f32>(rip * 0.05, 1.0, -rip * 0.05));
-        albedo = vtxLin;
-        metallic = 0.18;
-        roughness = 0.05;
-        emissive = vtxLin * (in.emissiveBoost * (0.25 + 0.85 * nightFactor));
+        // Animated Park Pond, Fountain Basin & Infinity Pool Water: layered breeze ripples, Fresnel sky reflection & sun glints
+        let r1 = sin(in.worldPos.x * 1.65 + tSec * 1.95) * cos(in.worldPos.z * 1.45 - tSec * 1.55);
+        let r2 = sin(in.worldPos.x * 3.80 - tSec * 2.55 + in.worldPos.z * 3.10);
+        let r3 = noise2D(in.worldPos.xz * 2.10 + vec2<f32>(tSec * 0.52, -tSec * 0.41)) * 2.0 - 1.0;
+        N = normalize(vec3<f32>((r1 + r2 * 0.55 + r3 * 0.40) * 0.055, 1.0, (r2 - r1 * 0.55 + r3 * 0.35) * 0.055));
+        let pondDeep = mix(vec3<f32>(0.008, 0.048, 0.068), vtxLin * 0.52, 0.45);
+        let pondFresnel = pow(1.0 - max(dot(N, V), 0.0), 4.0);
+        albedo = mix(pondDeep, fogLin * 0.88 + vec3<f32>(0.02, 0.06, 0.14), clamp(0.18 + pondFresnel * 0.78, 0.0, 0.94));
+        metallic = 0.16;
+        roughness = 0.038;
+        emissive = vtxLin * (in.emissiveBoost * (0.12 + 0.65 * nightFactor));
       } else {
         // Curtainwall / Storefront Glass: sleek daytime sky reflections + warm interior glow at dusk/night
         let roomVar = 0.80 + 0.35 * noise2D(vec2<f32>((in.worldPos.x + in.worldPos.z) * 0.9, in.worldPos.y * 0.7));
@@ -835,15 +846,16 @@ fn fsMain(in : VSOut) -> @location(0) vec4<f32> {
     roughness = mix(0.065, 0.42, foamMask);
     texAo = 1.0;
   } else {
-    // Multi-biome Westgate Bay terrain splatting & slope strata
-    let macroVar = noise2D(in.worldPos.xz * 0.065) * 0.22 - 0.11;
-    let midVar = noise2D(in.worldPos.xz * 0.42) * 0.16 - 0.08;
-    let fineVar = noise2D(in.worldPos.xz * 2.8) * 0.10 - 0.05;
-    let cliffMask = 1.0 - smoothstep(0.68, 0.90, N.y);
-    let strata = sin(in.worldPos.y * 1.7 + noise2D(in.worldPos.xz * 0.12) * 4.0) * 0.14 * cliffMask;
+    // Multi-biome Westgate Bay terrain splatting & steep cliff strata (rolling grassy hills stay 100% band-free!)
+    let macroVar = noise2D(in.worldPos.xz * 0.055) * 0.18 - 0.09;
+    let midVar = noise2D(in.worldPos.xz * 0.38) * 0.14 - 0.07;
+    let fineVar = noise2D(in.worldPos.xz * 3.4) * 0.10 - 0.05;
+    let bladeMicro = (noise2D(in.worldPos.xz * 14.5) - 0.5) * 0.08 * smoothstep(0.66, 0.88, N.y);
+    let cliffMask = 1.0 - smoothstep(0.46, 0.66, N.y);
+    let strata = sin(in.worldPos.y * 1.4 + noise2D(in.worldPos.xz * 0.14) * 5.0) * 0.12 * cliffMask;
     let rockCol = vec3<f32>(0.115, 0.108, 0.098);
-    albedo = mix(albedo, rockCol, cliffMask * 0.65);
-    albedo = clamp(albedo * (1.0 + macroVar + midVar + fineVar + strata), vec3<f32>(0.004), vec3<f32>(1.0));
+    albedo = mix(albedo, rockCol, cliffMask * 0.72);
+    albedo = clamp(albedo * (1.0 + macroVar + midVar + fineVar + bladeMicro + strata), vec3<f32>(0.004), vec3<f32>(1.0));
     albedo *= mix(1.0, 0.62, wetness * 0.6);
     metallic = 0.0;
     roughness = mix(mix(0.90, 0.76, cliffMask), 0.38, wetness);

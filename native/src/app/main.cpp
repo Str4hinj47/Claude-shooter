@@ -1095,9 +1095,9 @@ int main(int argc, char** argv) {
       const float targetWeaponHold = (!session.wardrobeOpen() && session.isRangedWeapon() && !hasAtk) ? 1.0f : 0.0f;
       const float targetAim = (!session.wardrobeOpen() && session.isRangedWeapon() && session.isAiming() && !hasAtk) ? 1.0f : 0.0f;
       const float targetFist = session.wardrobeOpen() ? 0.12f
-                               : (session.activeWeapon().isMelee && (!moving || hasAtk || blocking || locoClip == "fight_idle"))
+                               : (session.activeWeapon().isMelee && (hasAtk || blocking || session.inMeleeCombatStance()))
                                  ? 1.0f
-                                 : (session.activeWeapon().isMelee ? 0.32f : 0.28f);
+                                 : (session.activeWeapon().isMelee ? 0.18f : 0.28f);
       const float targetCrouch = player.crouching() ? 1.0f : 0.0f;
       const float targetAir = player.grounded() ? 0.0f : 1.0f;
       const float smoothAlpha = std::min(1.0f, dt * 14.0f);
@@ -1292,6 +1292,7 @@ int main(int argc, char** argv) {
         true,
         weaponPartInstances
       );
+      session.setWeaponLaserSocketWorld(glm::vec3(0.0f), false);
     } else if (hasPlayerHandWorld && !session.inVehicle()) {
       westgate::WeaponSystem3D::appendAssembledWeapon(
         pHandWorld,
@@ -1303,6 +1304,11 @@ int main(int argc, char** argv) {
         true,
         weaponPartInstances
       );
+      const auto activeMount = westgate::WeaponSystem3D::mountSpecForWeapon(session.activeWeapon().id);
+      const glm::vec3 laserSocketWorld = pHandWorld + pWeapWorldRot * (activeMount.underPos + glm::vec3(0.0f, -0.010f, 0.055f));
+      session.setWeaponLaserSocketWorld(laserSocketWorld, true);
+    } else {
+      session.setWeaponLaserSocketWorld(glm::vec3(0.0f), false);
     }
 
     // Closest NPCs / Police / Contract Targets / Snipers / Heavies / Carried Corpses up to kMaxSkinSlots

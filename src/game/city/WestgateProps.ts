@@ -586,6 +586,13 @@ export function populateWestgateProps(
     { cx: -700, cz: -20, rx: 32, rz: 240, count: 45, palmChance: 0.96, avoidCenterR: 0 },
     { cx: -125, cz: 880, rx: 65, rz: 32, count: 32, palmChance: 0.92, avoidCenterR: 0 },
   ];
+  const isInsideMirrorParkStructure = (wx: number, wz: number): boolean => {
+    // Exclude Mirror Pond + coping, Twin Tennis Courts + terrace, and Gazebo Pavilion
+    if (wx >= -154 && wx <= -104 && wz >= 379 && wz <= 411) return true;
+    if (wx >= -100 && wx <= -66 && wz >= 384 && wz <= 422) return true;
+    if (wx >= -161 && wx <= -149 && wz >= 361 && wz <= 373) return true;
+    return false;
+  };
   for (const pz of parkZones) {
     for (let i = 0; i < pz.count; i++) {
       const ox = (rng() - 0.5) * 2 * pz.rx;
@@ -593,6 +600,7 @@ export function populateWestgateProps(
       if (pz.avoidCenterR > 0 && Math.hypot(ox, oz) < pz.avoidCenterR) continue;
       const tx = pz.cx + ox;
       const tz = pz.cz + oz;
+      if (isInsideMirrorParkStructure(tx, tz)) continue;
       const gy = terrainAt(tx, tz);
       if (gy < 2.2 || isNearTeleport(tx, tz, 10)) continue;
       const inf = roads.getRoadInfluence(tx, tz, 18, true);
@@ -625,6 +633,7 @@ export function populateWestgateProps(
       if (pz.avoidCenterR > 0 && Math.hypot(ox, oz) < pz.avoidCenterR) continue;
       const bx = pz.cx + ox;
       const bz = pz.cz + oz;
+      if (isInsideMirrorParkStructure(bx, bz)) continue;
       const gy = terrainAt(bx, bz);
       if (gy < 2.2 || isNearTeleport(bx, bz, 9)) continue;
       const inf = roads.getRoadInfluence(bx, bz, 14, true);

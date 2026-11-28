@@ -64,6 +64,9 @@ class PhysicsWorld {
 
   RaycastHit raycast(const glm::vec3& origin, const glm::vec3& direction, float maxDist) const;
 
+  /** Sample exact walkable NON_MOVING world surface height (including plazas, terraces, stairs & bridges) at `(x, z)`. */
+  float groundHeightAt(float x, float z, float fallbackY, float probeAbove = 22.0f) const;
+
   /** Apply an impulse to any dynamic Jolt rigid bodies within `radius` of `pos` (gunshots, explosions, vehicle impacts). */
   void applyImpulseNear(const glm::vec3& pos, const glm::vec3& impulse, float radius);
 

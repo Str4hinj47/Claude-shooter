@@ -1931,6 +1931,64 @@ int main() {
                 cntProps, cntSocial);
   }
 
+  // 26. Windows Playtest Polish Verification:
+  //   - Solid walkable Jolt colliders on Mirror Park Pond floor, Tennis Court terrace, Cul-de-Sacs & GLB House Stairs
+  //   - Zero duplicate dynamic Bench / TrashBin boxes overlapping PBR GLB street props
+  //   - Calm upright unarmed posture in free-roam (`Idle` until combat), CH 00 auto-equipping Slot 2 (`Apex P226-SD`)
+  //   - Forward-only 3D underbarrel laser sight & active-neighborhood civilian streaming bubble
+  {
+    // Mirror Park Pond solid stone floor (`-129, 395`) & Twin Tennis Courts (`-83, 403`) sit proud of raw heightfield
+    const float pondTerrY = world.heightfield.sampleHeight(-129.0f, 395.0f);
+    const float pondHitY = physics.groundHeightAt(-129.0f, 395.0f, pondTerrY, 8.0f);
+    WG_CHECK(pondHitY >= pondTerrY + 0.04f);
+
+    const float courtTerrY = world.heightfield.sampleHeight(-83.0f, 403.0f);
+    const float courtHitY = physics.groundHeightAt(-83.0f, 403.0f, courtTerrY, 8.0f);
+    WG_CHECK(courtHitY >= courtTerrY + 0.20f);
+
+    // Zero duplicate dynamic Bench / TrashBin boxes
+    std::vector<westgate::DynamicPropPose> dynProps;
+    physics.gatherDynamicProps(dynProps);
+    for (const auto& dp : dynProps) {
+      WG_CHECK(dp.kind != westgate::DynamicPropKind::Bench && dp.kind != westgate::DynamicPropKind::TrashBin);
+    }
+
+    // Fresh session free-roam unarmed stance is calm upright "Idle" (not crab squat "fight_idle"), and CH 00 auto-equips Slot 2
+    westgate::PlayerController polPlayer;
+    polPlayer.init(&physics, world.spawnPos, world.spawnYawDeg);
+    westgate::GameSession polSession;
+    polSession.init(world, &polPlayer, &physics);
+    WG_CHECK(!polSession.inMeleeCombatStance());
+    WG_CHECK(polSession.playerAnimClip(polPlayer, false) == "Idle");
+
+    WG_CHECK(polSession.startStoryChapter(0, polPlayer, world, nullptr, true));
+    WG_CHECK(!polSession.activeWeapon().isMelee && polSession.activeWeaponIdx() == 1);
+
+    // Neighborhood population streamer populates >= 10 nearby civilians within 145m after a few ticks
+    westgate::GameInputFrame idleIn{};
+    for (int step = 0; step < 30; ++step) {
+      polSession.update(0.10f, idleIn, polPlayer, physics, world, nullptr);
+    }
+    int nearCivs = 0;
+    const glm::vec3 pNow = polPlayer.position();
+    for (const auto& n : polSession.npcs()) {
+      if (n.alive && n.role == westgate::EnemyRole::Civilian &&
+          glm::distance(glm::vec2(n.pos.x, n.pos.z), glm::vec2(pNow.x, pNow.z)) < 145.0f) {
+        ++nearCivs;
+      }
+    }
+    WG_CHECK(nearCivs >= 10);
+
+    for (const auto& w : polSession.wildlife()) {
+      // No wildlife inside Mirror Park Pond
+      const bool inPond = (w.pos.x > -153.0f && w.pos.x < -105.0f && w.pos.z > 380.0f && w.pos.z < 410.0f);
+      WG_CHECK(!inPond);
+    }
+
+    std::printf("[PASS] Windows Playtest Polish: PondY=%.2fm, CourtY=%.2fm, UnarmedIdle=OK, Ch00Pistol=OK, NearCivs=%d OK\n",
+                pondHitY, courtHitY, nearCivs);
+  }
+
   std::printf("ALL WESTGATE NATIVE C++20 ENGINE TESTS PASSED.\n");
   return 0;
 }

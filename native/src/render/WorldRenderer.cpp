@@ -940,15 +940,43 @@ void WorldRenderer::buildTerrainAndOceanBuffers(WgpuContext& ctx, const WorldDat
   verts.reserve(N * N + WN * WN + 64);
   indices.reserve((N - 1) * (N - 1) * 6 + WN * WN * 3);
 
+  const float span = world.worldMax - world.worldMin;
+  const float step = span / static_cast<float>(N - 1);
+  const float filterR = step * 0.32f;
+
+  // 1. Anti-aliased 5-tap height sampling so 1024->512 resampling has zero Nyquist moiré scanlines on hillsides!
+  std::vector<float> filteredY(N * N, 0.0f);
   for (uint32_t iz = 0; iz < N; ++iz) {
-    const float tz = static_cast<float>(iz) / static_cast<float>(N - 1);
-    const float z = world.worldMin + tz * (world.worldMax - world.worldMin);
+    const float z = world.worldMin + static_cast<float>(iz) * step;
     for (uint32_t ix = 0; ix < N; ++ix) {
-      const float tx = static_cast<float>(ix) / static_cast<float>(N - 1);
-      const float x = world.worldMin + tx * (world.worldMax - world.worldMin);
-      const float rawY = world.heightfield.sampleHeight(x, z);
+      const float x = world.worldMin + static_cast<float>(ix) * step;
+      const float hc = world.heightfield.sampleHeight(x, z);
+      const float h1 = world.heightfield.sampleHeight(x - filterR, z - filterR);
+      const float h2 = world.heightfield.sampleHeight(x + filterR, z - filterR);
+      const float h3 = world.heightfield.sampleHeight(x - filterR, z + filterR);
+      const float h4 = world.heightfield.sampleHeight(x + filterR, z + filterR);
+      filteredY[iz * N + ix] = hc * 0.44f + (h1 + h2 + h3 + h4) * 0.14f;
+    }
+  }
+
+  for (uint32_t iz = 0; iz < N; ++iz) {
+    const float z = world.worldMin + static_cast<float>(iz) * step;
+    const uint32_t izM = (iz > 0) ? (iz - 1) : 0;
+    const uint32_t izP = (iz + 1 < N) ? (iz + 1) : (N - 1);
+    const float dzSpan = static_cast<float>(izP - izM) * step;
+    for (uint32_t ix = 0; ix < N; ++ix) {
+      const float x = world.worldMin + static_cast<float>(ix) * step;
+      const uint32_t ixM = (ix > 0) ? (ix - 1) : 0;
+      const uint32_t ixP = (ix + 1 < N) ? (ix + 1) : (N - 1);
+      const float dxSpan = static_cast<float>(ixP - ixM) * step;
+
+      const float rawY = filteredY[iz * N + ix];
       const float y = world.hasCustomMeshes ? (rawY - 0.035f) : rawY;
-      const glm::vec3 n = world.heightfield.sampleNormal(x, z);
+      const float hl = filteredY[iz * N + ixM];
+      const float hr = filteredY[iz * N + ixP];
+      const float hd = filteredY[izM * N + ix];
+      const float hu = filteredY[izP * N + ix];
+      const glm::vec3 n = glm::normalize(glm::vec3((hl - hr) / std::max(0.01f, dxSpan), 1.0f, (hd - hu) / std::max(0.01f, dzSpan)));
 
       // Multi-biome Westgate Bay terrain splatting (Beach Sand, Riprap, Park Lawn, Foothills Chaparral, Seaport Gravel)
       glm::vec3 col(0.24f, 0.38f, 0.20f); // lush coastal grass default

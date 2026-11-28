@@ -1576,16 +1576,16 @@ void CharacterAnimator::applyProceduralIK(
       // Positive Z roll tilts the bottom of the magwell inward (+X) toward Julian's left hip pouch!
       wRoll  = glm::mix(0.04f, 0.02f, ads) + 0.30f * relTilt;
     } else {
-      const glm::vec3 readyC(-0.044f * unitScale, spine2C.y + 0.095f * unitScale, spine2C.z + 0.355f * unitScale);
-      const glm::vec3 adsC  (-0.022f * unitScale, spine2C.y + 0.175f * unitScale, spine2C.z + 0.442f * unitScale);
+      const glm::vec3 readyC(-0.042f * unitScale, spine2C.y + 0.088f * unitScale, spine2C.z + 0.325f * unitScale);
+      const glm::vec3 adsC  (-0.018f * unitScale, spine2C.y + 0.156f * unitScale, spine2C.z + 0.365f * unitScale);
       const glm::vec3 sprintRetC(-0.125f * unitScale, spine2C.y + 0.135f * unitScale, spine2C.z + 0.235f * unitScale);
       gripPosC = glm::mix(glm::mix(readyC, adsC, ads * (1.0f - 0.55f * relTilt)), sprintRetC, sprintPort);
       gripPosC += (glm::vec3(+0.030f, -0.016f, -0.050f) * relTilt + relKin.gunImpulseCanon) * unitScale;
-      gripPosC += glm::vec3(strideX * 0.5f, breathY + strideY + std::sin(pitch) * 0.16f + 0.018f * recoil, -(1.0f - std::cos(pitch)) * 0.10f - 0.045f * recoil);
+      gripPosC += glm::vec3(strideX * 0.5f, breathY + strideY + std::sin(pitch) * 0.135f + 0.018f * recoil, -(1.0f - std::cos(pitch)) * 0.065f - 0.042f * recoil);
 
       wYaw   = glm::mix(0.03f, 0.005f, ads) + 0.18f * sprintPort + 0.22f * relTilt + yawLook;
       wPitch = glm::mix(0.035f, 0.0f, ads) - pitch - 0.62f * sprintPort - 0.22f * relTilt - 0.22f * recoil;
-      wRoll  = glm::mix(0.04f, 0.0f, ads) + 0.32f * relTilt;
+      wRoll  = glm::mix(0.03f, 0.0f, ads) + 0.32f * relTilt;
     }
 
     const glm::quat weapRotC = glm::normalize(
