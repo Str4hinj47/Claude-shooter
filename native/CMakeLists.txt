@@ -10,7 +10,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # Force consistent /MD (/MDd in Debug) across all targets on Windows MSVC (prevents LNK2038 with Jolt)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
 if(WIN32)
-  add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN)
+  add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
 endif()
 
 option(WESTGATE_BUILD_DESKTOP "Build SDL3 + wgpu-native windowed desktop executable" ON)
@@ -268,6 +268,12 @@ if(WESTGATE_BUILD_DESKTOP)
     src/launcher/launcher_main.cpp
   )
   target_link_libraries(WestgateLauncher PRIVATE westgate_runtime)
+  if(MSVC)
+    set_target_properties(WestgateLauncher PROPERTIES
+      WIN32_EXECUTABLE TRUE
+      LINK_FLAGS "/ENTRY:mainCRTStartup"
+    )
+  endif()
 
   # Stage runtime DLL, WGSL shaders, TrueType fonts, world data, and compatibility binary beside WestgateBay
   if(WIN32)
@@ -330,6 +336,9 @@ if(WESTGATE_BUILD_DESKTOP)
         COMMAND ${CMAKE_COMMAND} -E copy_directory
           "${CMAKE_CURRENT_SOURCE_DIR}/../public/models"
           "$<TARGET_FILE_DIR:WestgateBay>/assets/models"
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+          "${CMAKE_CURRENT_SOURCE_DIR}/../public/textures"
+          "$<TARGET_FILE_DIR:WestgateBay>/assets/textures"
         COMMAND ${CMAKE_COMMAND} -E copy_directory
           "${CMAKE_CURRENT_SOURCE_DIR}/../public/audio"
           "$<TARGET_FILE_DIR:WestgateBay>/assets/audio"

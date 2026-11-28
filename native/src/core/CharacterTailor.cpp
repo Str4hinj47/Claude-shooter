@@ -1383,9 +1383,10 @@ void CharacterTailor::applyCivilianTailoring(
           ny = (static_cast<float>(origNorm[i + 1]) / 127.5f - 1.0f) * 1.45f;
         }
         const float bakedSlope = std::min(1.0f, std::sqrt(nx * nx + ny * ny));
+        auto clamp255f = [](float val) -> float { return std::clamp(std::round(val), 0.0f, 255.0f); };
 
         float outR = r, outG = g, outB = b;
-        int aoB = static_cast<int>(clampByte(255.0f * std::clamp(0.92f + localDiff * 3.2f - bakedSlope * 0.16f, 0.34f, 1.0f)));
+        int aoB = clampByte(255.0f * std::clamp(0.92f + localDiff * 3.2f - bakedSlope * 0.16f, 0.34f, 1.0f));
         int roughB = 185;
         int metalB = 0;
 
@@ -1416,9 +1417,9 @@ void CharacterTailor::applyCivilianTailoring(
           ny += diag * 0.34f;
           const float sh = std::clamp((lum / std::max(0.16f, baseMeanLum)) * 0.92f + localDiff * 2.2f + diag * 0.07f + slub, 0.38f, 1.42f);
           const float cMix = std::clamp(cuffBoost, 0.0f, 0.55f);
-          outR = clampByte((targetRgb.r * (1.0f - cMix) + 210.0f * cMix) * sh);
-          outG = clampByte((targetRgb.g * (1.0f - cMix) + 216.0f * cMix) * sh);
-          outB = clampByte((targetRgb.b * (1.0f - cMix) + 226.0f * cMix) * sh);
+          outR = clamp255f((targetRgb.r * (1.0f - cMix) + 210.0f * cMix) * sh);
+          outG = clamp255f((targetRgb.g * (1.0f - cMix) + 216.0f * cMix) * sh);
+          outB = clamp255f((targetRgb.b * (1.0f - cMix) + 226.0f * cMix) * sh);
           roughB = 204;
         };
 
@@ -1444,9 +1445,9 @@ void CharacterTailor::applyCivilianTailoring(
           if (isShorts) {
             const float stripeW = smoothstepF(0.136f, 0.148f, std::abs(vx));
             const float sh = std::clamp(0.68f + lum * 1.45f + localDiff * 2.0f, 0.44f, 1.28f);
-            outR = clampByte((pantsRgb.r * (1.0f - stripeW) + secRgb.r * stripeW) * sh);
-            outG = clampByte((pantsRgb.g * (1.0f - stripeW) + secRgb.g * stripeW) * sh);
-            outB = clampByte((pantsRgb.b * (1.0f - stripeW) + secRgb.b * stripeW) * sh);
+            outR = clamp255f((pantsRgb.r * (1.0f - stripeW) + secRgb.r * stripeW) * sh);
+            outG = clamp255f((pantsRgb.g * (1.0f - stripeW) + secRgb.g * stripeW) * sh);
+            outB = clamp255f((pantsRgb.b * (1.0f - stripeW) + secRgb.b * stripeW) * sh);
             roughB = 168;
           } else if (vd.clothedTorso && vy >= 0.0f && vy < 0.125f) {
             // Smooth anti-aliased Running Sneaker (white EVA midsole + breathable mesh upper + clean ankle collar)
@@ -1459,9 +1460,9 @@ void CharacterTailor::applyCivilianTailoring(
             const float sr = (shoeRgb.r * (1.0f - soleW) + 238.0f * soleW) * sh;
             const float sg = (shoeRgb.g * (1.0f - soleW) + 240.0f * soleW) * sh;
             const float sb = (shoeRgb.b * (1.0f - soleW) + 244.0f * soleW) * sh;
-            outR = clampByte(skinR * (1.0f - shoeAlpha) + sr * shoeAlpha);
-            outG = clampByte(skinG * (1.0f - shoeAlpha) + sg * shoeAlpha);
-            outB = clampByte(skinB * (1.0f - shoeAlpha) + sb * shoeAlpha);
+            outR = clamp255f(skinR * (1.0f - shoeAlpha) + sr * shoeAlpha);
+            outG = clamp255f(skinG * (1.0f - shoeAlpha) + sg * shoeAlpha);
+            outB = clamp255f(skinB * (1.0f - shoeAlpha) + sb * shoeAlpha);
             roughB = static_cast<int>(184.0f * (1.0f - shoeAlpha) + 188.0f * shoeAlpha);
             aoB = static_cast<int>(aoB * (1.0f - shoeAlpha) + (soleW > 0.5f ? 212.0f : 234.0f) * shoeAlpha);
             // Smooth anti-aliased athletic singlet on Spine..Spine2/Shoulder torso (zero jagged border noise!)
@@ -1483,9 +1484,9 @@ void CharacterTailor::applyCivilianTailoring(
               const float cr = (primRgb.r * (1.0f - trimW) + secRgb.r * trimW) * sh;
               const float cg = (primRgb.g * (1.0f - trimW) + secRgb.g * trimW) * sh;
               const float cb = (primRgb.b * (1.0f - trimW) + secRgb.b * trimW) * sh;
-              outR = clampByte(skinR * (1.0f - singW) + cr * singW);
-              outG = clampByte(skinG * (1.0f - singW) + cg * singW);
-              outB = clampByte(skinB * (1.0f - singW) + cb * singW);
+              outR = clamp255f(skinR * (1.0f - singW) + cr * singW);
+              outG = clamp255f(skinG * (1.0f - singW) + cg * singW);
+              outB = clamp255f(skinB * (1.0f - singW) + cb * singW);
               roughB = 182;
             }
           }
@@ -1497,9 +1498,9 @@ void CharacterTailor::applyCivilianTailoring(
           const bool isShirtIsland = !isShoeIsland && !isDenimIsland && (islandRB > 16.0f || r > b + 20.0f);
           if (isShoeIsland) {
             const float sh = std::clamp(0.58f + lum * 1.15f + localDiff * 2.0f, 0.36f, 1.28f);
-            outR = clampByte(shoeRgb.r * sh);
-            outG = clampByte(shoeRgb.g * sh);
-            outB = clampByte(shoeRgb.b * sh);
+            outR = clamp255f(shoeRgb.r * sh);
+            outG = clamp255f(shoeRgb.g * sh);
+            outB = clamp255f(shoeRgb.b * sh);
             roughB = 148;
           } else if (isDenimIsland) {
             applyDenimTwill(pantsRgb, 0.34f, 0.0f);
@@ -1507,19 +1508,19 @@ void CharacterTailor::applyCivilianTailoring(
             float wv = 0.0f, pAo = 1.0f; int cR = 180;
             sampleFabricWeave(shirtPack, 22.0f, 0.85f, wv, cR, pAo);
             const float sh = std::clamp((lum / 0.42f) * 0.92f + wv + localDiff * 2.2f, 0.42f, 1.26f);
-            outR = clampByte(secRgb.r * sh);
-            outG = clampByte(secRgb.g * sh);
-            outB = clampByte(secRgb.b * sh);
+            outR = clamp255f(secRgb.r * sh);
+            outG = clamp255f(secRgb.g * sh);
+            outB = clamp255f(secRgb.b * sh);
             roughB = cR;
           } else {
             float wv = 0.0f, pAo = 1.0f; int cR = 166;
             sampleFabricWeave(fabricPack, 13.0f, 1.35f, wv, cR, pAo);
             const float sh = std::clamp((lum / 0.28f) * 0.88f + wv + localDiff * 3.4f, 0.40f, 1.32f);
-            outR = clampByte(primRgb.r * sh);
-            outG = clampByte(primRgb.g * sh);
-            outB = clampByte(primRgb.b * sh);
+            outR = clamp255f(primRgb.r * sh);
+            outG = clamp255f(primRgb.g * sh);
+            outB = clamp255f(primRgb.b * sh);
             roughB = (std::string(vd.id) == "civ_obsidian_leather") ? 112 : cR;
-            aoB = static_cast<int>(clampByte(aoB * pAo));
+            aoB = clampByte(aoB * pAo);
           }
         } else if (archetype == CivilianArchetypeKind::StreetFlannel) {
           // delivery.glb UV islands: matte black boots (lum < 0.18 at bottom), cool blue jeans (islandRB < 8),
@@ -1528,16 +1529,16 @@ void CharacterTailor::applyCivilianTailoring(
           const bool isBootIsland    = !isFlannelIsland && (vy >= 0.0f && vy < 0.275f && lum < 0.20f && b < r + 10.0f);
           if (isBootIsland) {
             const float sh = std::clamp(0.55f + lum * 2.4f + localDiff * 2.4f, 0.34f, 1.32f);
-            outR = clampByte(shoeRgb.r * sh);
-            outG = clampByte(shoeRgb.g * sh);
-            outB = clampByte(shoeRgb.b * sh);
+            outR = clamp255f(shoeRgb.r * sh);
+            outG = clamp255f(shoeRgb.g * sh);
+            outB = clamp255f(shoeRgb.b * sh);
             roughB = 128;
           } else if (!isFlannelIsland) {
             const float rolledCuff = (vy >= 0.0f && vy < 0.355f && lum > 0.50f) ? 0.42f : 0.0f;
             applyDenimTwill(pantsRgb, 0.46f, rolledCuff);
           } else if (lum > 0.66f && sat < 0.20f) {
             // Crisp pearl shirt buttons & collar tee
-            outR = 232; outG = 232; outB = 236;
+            outR = 232.0f; outG = 232.0f; outB = 236.0f;
             roughB = 120;
           } else if (std::string(vd.id) == "courier_express") {
             // Westgate Express solid cotton courier uniform shirt with subtle collar/pocket piping
@@ -1545,9 +1546,9 @@ void CharacterTailor::applyCivilianTailoring(
             sampleFabricWeave(shirtPack, 20.0f, 0.95f, wv, cR, pAo);
             const float accent = smoothstepF(0.38f, 0.46f, lum) * 0.28f;
             const float sh = std::clamp(0.68f + (lum - 0.22f) * 0.95f + wv + localDiff * 2.4f, 0.44f, 1.24f);
-            outR = clampByte((primRgb.r * (1.0f - accent) + secRgb.r * accent) * sh);
-            outG = clampByte((primRgb.g * (1.0f - accent) + secRgb.g * accent) * sh);
-            outB = clampByte((primRgb.b * (1.0f - accent) + secRgb.b * accent) * sh);
+            outR = clamp255f((primRgb.r * (1.0f - accent) + secRgb.r * accent) * sh);
+            outG = clamp255f((primRgb.g * (1.0f - accent) + secRgb.g * accent) * sh);
+            outB = clamp255f((primRgb.b * (1.0f - accent) + secRgb.b * accent) * sh);
             roughB = cR;
           } else {
             // Authentic woven lumberjack plaid: dark check grid lines (lum < 0.14), secondary cross-band (0.14..0.24), rich primary squares (> 0.24)
@@ -1560,9 +1561,9 @@ void CharacterTailor::applyCivilianTailoring(
             const float baseG = primRgb.g * (0.22f * (1.0f - darkLine) + mainSq) + (0.52f * primRgb.g + 0.48f * secRgb.g) * crossBand;
             const float baseB = primRgb.b * (0.22f * (1.0f - darkLine) + mainSq) + (0.52f * primRgb.b + 0.48f * secRgb.b) * crossBand;
             const float sh = std::clamp(0.86f + wv + localDiff * 2.4f, 0.52f, 1.28f);
-            outR = clampByte(baseR * sh);
-            outG = clampByte(baseG * sh);
-            outB = clampByte(baseB * sh);
+            outR = clamp255f(baseR * sh);
+            outG = clamp255f(baseG * sh);
+            outB = clamp255f(baseB * sh);
             roughB = cR;
           }
         } else if (archetype == CivilianArchetypeKind::CorporateExec) {
@@ -1572,32 +1573,32 @@ void CharacterTailor::applyCivilianTailoring(
           const bool isShirt = !isShoe && !isTie && (lum >= 0.36f) && ((maxC - minC) <= 34.0f);
           if (isShoe) {
             const float sh = std::clamp(0.58f + (lum - 0.08f) * 3.2f + localDiff * 2.4f, 0.40f, 1.32f);
-            outR = clampByte(shoeRgb.r * sh + 5.0f);
-            outG = clampByte(shoeRgb.g * sh + 5.0f);
-            outB = clampByte(shoeRgb.b * sh + 6.0f);
+            outR = clamp255f(shoeRgb.r * sh + 5.0f);
+            outG = clamp255f(shoeRgb.g * sh + 5.0f);
+            outB = clamp255f(shoeRgb.b * sh + 6.0f);
             roughB = 72;
           } else if (isTie) {
             const float silk = std::sin((u * 380.0f + v * 380.0f) * 3.14159f) * 0.07f;
             const float sh = std::clamp(0.55f + lum * 1.25f + silk, 0.38f, 1.28f);
-            outR = clampByte(pantsRgb.r * sh);
-            outG = clampByte(pantsRgb.g * sh);
-            outB = clampByte(pantsRgb.b * sh);
+            outR = clamp255f(pantsRgb.r * sh);
+            outG = clamp255f(pantsRgb.g * sh);
+            outB = clamp255f(pantsRgb.b * sh);
             roughB = 104;
           } else if (isShirt) {
             const float sh = std::clamp(0.74f + (lum - 0.55f) * 0.90f + localDiff * 1.8f, 0.54f, 1.10f);
-            outR = clampByte(secRgb.r * sh);
-            outG = clampByte(secRgb.g * sh);
-            outB = clampByte(secRgb.b * sh);
+            outR = clamp255f(secRgb.r * sh);
+            outG = clamp255f(secRgb.g * sh);
+            outB = clamp255f(secRgb.b * sh);
             roughB = 184;
           } else {
             float wv = 0.0f, pAo = 1.0f; int cR = 158;
             sampleFabricWeave(fabricPack, 12.0f, 1.40f, wv, cR, pAo);
             const float sh = std::clamp(0.76f + (lum - 0.085f) * 2.8f + wv + localDiff * 3.6f, 0.44f, 1.30f);
-            outR = clampByte(primRgb.r * sh);
-            outG = clampByte(primRgb.g * sh);
-            outB = clampByte(primRgb.b * sh);
+            outR = clamp255f(primRgb.r * sh);
+            outG = clamp255f(primRgb.g * sh);
+            outB = clamp255f(primRgb.b * sh);
             roughB = cR;
-            aoB = static_cast<int>(clampByte(aoB * pAo));
+            aoB = clampByte(aoB * pAo);
           }
         } else if (archetype == CivilianArchetypeKind::HarborTrades) {
           // construction.glb: Work boots + Oiled leather toolbelt + Denim + Plaid workshirt
@@ -1606,9 +1607,9 @@ void CharacterTailor::applyCivilianTailoring(
           const bool isJeans    = !isToolBelt && !isBoot && (vy >= 0.0f && vy < 0.90f && b >= r - 4.0f);
           if (isBoot) {
             const float sh = std::clamp(0.55f + lum * 2.0f, 0.36f, 1.24f);
-            outR = clampByte(shoeRgb.r * sh);
-            outG = clampByte(shoeRgb.g * sh);
-            outB = clampByte(shoeRgb.b * sh);
+            outR = clamp255f(shoeRgb.r * sh);
+            outG = clamp255f(shoeRgb.g * sh);
+            outB = clamp255f(shoeRgb.b * sh);
             roughB = 142;
           } else if (isToolBelt) {
             roughB = 136;
@@ -1619,9 +1620,9 @@ void CharacterTailor::applyCivilianTailoring(
             sampleFabricWeave(fabricPack, 14.0f, 1.20f, wv, cR, pAo);
             const float checkT = std::clamp((lum - 0.25f) / 0.42f, 0.0f, 1.0f);
             const float sh = std::clamp(0.65f + lum * 0.85f + wv + localDiff * 2.2f, 0.40f, 1.25f);
-            outR = clampByte((primRgb.r * (1.0f - checkT * 0.45f) + secRgb.r * (checkT * 0.45f)) * sh);
-            outG = clampByte((primRgb.g * (1.0f - checkT * 0.45f) + secRgb.g * (checkT * 0.45f)) * sh);
-            outB = clampByte((primRgb.b * (1.0f - checkT * 0.45f) + secRgb.b * (checkT * 0.45f)) * sh);
+            outR = clamp255f((primRgb.r * (1.0f - checkT * 0.45f) + secRgb.r * (checkT * 0.45f)) * sh);
+            outG = clamp255f((primRgb.g * (1.0f - checkT * 0.45f) + secRgb.g * (checkT * 0.45f)) * sh);
+            outB = clamp255f((primRgb.b * (1.0f - checkT * 0.45f) + secRgb.b * (checkT * 0.45f)) * sh);
             roughB = cR;
           }
         } else if (archetype == CivilianArchetypeKind::FireRescue) {
@@ -1632,12 +1633,12 @@ void CharacterTailor::applyCivilianTailoring(
           float wv = 0.0f, pAo = 1.0f; int cR = 188;
           sampleFabricWeave(fabricPack, 14.0f, 1.25f * (1.0f - reflW), wv, cR, pAo);
           const float sh = std::clamp(0.75f + lum * 1.45f + wv + localDiff * 2.6f, 0.42f, 1.30f);
-          const float coatR = clampByte(primRgb.r * sh);
-          const float coatG = clampByte(primRgb.g * sh);
-          const float coatB = clampByte(primRgb.b * sh);
-          outR = clampByte(coatR * (1.0f - reflW) + r * reflW);
-          outG = clampByte(coatG * (1.0f - reflW) + g * reflW);
-          outB = clampByte(coatB * (1.0f - reflW) + b * reflW);
+          const float coatR = clamp255f(primRgb.r * sh);
+          const float coatG = clamp255f(primRgb.g * sh);
+          const float coatB = clamp255f(primRgb.b * sh);
+          outR = clamp255f(coatR * (1.0f - reflW) + r * reflW);
+          outG = clamp255f(coatG * (1.0f - reflW) + g * reflW);
+          outB = clamp255f(coatB * (1.0f - reflW) + b * reflW);
           roughB = static_cast<int>(cR * (1.0f - reflW) + 74.0f * reflW);
           metalB = static_cast<int>(64.0f * reflW);
         }

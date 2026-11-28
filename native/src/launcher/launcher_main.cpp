@@ -22,7 +22,7 @@
 #include <vector>
 
 #if defined(_WIN32)
-#include <process.h>
+#include <windows.h>
 #else
 #include <unistd.h>
 #endif
@@ -101,11 +101,35 @@ bool launchGameClient(const std::filesystem::path& binPath, const std::vector<st
   for (const auto& a : extraArgs) fullArgs.push_back(a);
 
 #if defined(_WIN32)
-  std::vector<const char*> cargs;
-  for (const auto& a : fullArgs) cargs.push_back(a.c_str());
-  cargs.push_back(nullptr);
-  const intptr_t rc = _spawnv(_P_NOWAIT, binPath.string().c_str(), cargs.data());
-  return rc != -1;
+  std::string cmdLine = "\"" + binPath.string() + "\"";
+  for (const auto& a : extraArgs) {
+    if (a.find(' ') != std::string::npos) cmdLine += " \"" + a + "\"";
+    else cmdLine += " " + a;
+  }
+  const std::string workDir = binPath.parent_path().string();
+  STARTUPINFOA si{};
+  si.cb = sizeof(si);
+  PROCESS_INFORMATION pi{};
+  std::vector<char> mutableCmd(cmdLine.begin(), cmdLine.end());
+  mutableCmd.push_back('\0');
+  const BOOL ok = CreateProcessA(
+    binPath.string().c_str(),
+    mutableCmd.data(),
+    nullptr,
+    nullptr,
+    FALSE,
+    0,
+    nullptr,
+    workDir.empty() ? nullptr : workDir.c_str(),
+    &si,
+    &pi
+  );
+  if (ok) {
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return true;
+  }
+  return false;
 #else
   const pid_t pid = fork();
   if (pid < 0) return false;

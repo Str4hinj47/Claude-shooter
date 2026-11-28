@@ -274,11 +274,16 @@ int main(int argc, char** argv) {
     std::filesystem::current_path() / "public",
     std::filesystem::current_path().parent_path() / "public",
     assetsRoot.parent_path().parent_path().parent_path() / "public",
+    assetsRoot.parent_path().parent_path().parent_path().parent_path() / "public",
     assetsRoot
   }) {
+    if (std::filesystem::exists(cand / "textures" / "clothes") &&
+        (std::filesystem::exists(cand / "models" / "ph_sofa.glb") || std::filesystem::exists(cand / "models"))) {
+      publicRoot = cand;
+      break;
+    }
     if (std::filesystem::exists(cand / "models" / "ph_sofa.glb") || std::filesystem::exists(cand / "models")) {
       publicRoot = cand;
-      if (std::filesystem::exists(cand / "models" / "ph_sofa.glb")) break;
     }
   }
   auto resolveAsset = [&](const std::filesystem::path& rel) -> std::filesystem::path {
