@@ -1792,6 +1792,25 @@ int main() {
     const auto rkBolt = westgate::WeaponSystem3D::evaluateReloadKinematics("carbine", westgate::WeaponMagKind::Standard, 0.84f);
     WG_CHECK(rkBolt.showPrimaryMag && glm::length(rkBolt.primaryMagLocalPos - mount.magPos) < 1e-4f);
 
+    // Verify Buttstock Body-Clearance Guard across Ready, ADS, Recoil, Sprint & Reload (never pokes through shoulder!)
+    for (const char* wid : {"carbine", "smg", "shotgun", "dmr"}) {
+      ikOv.weaponId = wid;
+      const auto wm = westgate::WeaponSystem3D::mountSpecForWeapon(wid);
+      ikOv.weaponForegripLocal = wm.underPos;
+      ikOv.weaponMagLocal = wm.magPos;
+      const float rearLen = (std::string(wid) == "dmr") ? 0.233f : (std::string(wid) == "smg" ? 0.165f : 0.218f);
+      for (float rp : {0.0f, 0.25f, 0.50f, 0.84f}) {
+        ikOv.reloadProgress = rp;
+        ikOv.aimWeight = (rp == 0.0f) ? 1.0f : 0.0f;
+        ikOv.recoilKick = (rp == 0.0f) ? 1.0f : 0.0f;
+        vossAnim.evaluateClip(retClip, 0.25f, pal, &ikOv);
+        const glm::vec3 sp2 = vossAnim.animatedBonePos("Spine2", pal, glm::vec3(0.0f));
+        const glm::vec3 buttpadRoot = solvedWeapPos + solvedWeapRot * glm::vec3(0.0f, 0.036f, -rearLen);
+        // business.glb faces -Z in raw root space (modelYaw = pi), so forward chest clearance is -Z (< sp2.z - 0.06m)
+        WG_CHECK(buttpadRoot.z < sp2.z - 0.06f);
+      }
+    }
+
     // Shotgun shell load & Pistol slide lock-back / release into battery
     const auto rkShot = westgate::WeaponSystem3D::evaluateReloadKinematics("shotgun", westgate::WeaponMagKind::Standard, 0.30f);
     WG_CHECK(!rkShot.showPrimaryMag && rkShot.showShotgunShell);

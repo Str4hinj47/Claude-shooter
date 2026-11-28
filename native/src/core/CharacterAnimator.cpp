@@ -1487,6 +1487,9 @@ void CharacterAnimator::applyProceduralIK(
   if (holdW > 0.01f) {
     const int32_t spine2Idx = findNode("Spine2");
     const int32_t rClav = findNode("RightShoulder");
+    const int32_t spine1Idx = findNode("Spine1");
+    const int32_t headIdx = findNode("Head");
+    const int32_t neckIdx = findNode("Neck");
     const int32_t rArm = findNode("RightArm");
     const int32_t rFore = findNode("RightForeArm");
     const int32_t rHand = findNode("RightHand");
@@ -1494,10 +1497,6 @@ void CharacterAnimator::applyProceduralIK(
     const int32_t lArm = findNode("LeftArm");
     const int32_t lFore = findNode("LeftForeArm");
     const int32_t lHand = findNode("LeftHand");
-
-    const glm::vec3 spine2C = (spine2Idx >= 0)
-      ? (qToCanon * worldPos[spine2Idx])
-      : glm::vec3(0.0f, 1.30f * unitScale, 0.0f);
 
     const float rawAds = std::clamp(overlay->aimWeight, 0.0f, 1.0f);
     const float ads = rawAds * rawAds * (3.0f - 2.0f * rawAds);
@@ -1518,11 +1517,26 @@ void CharacterAnimator::applyProceduralIK(
     const float strideY = std::sin(t * 8.6f) * 0.008f * sprintPort;
     const float strideX = std::cos(t * 4.3f) * 0.011f * sprintPort;
 
-    // Subtle operator glance down toward the magwell while indexing the fresh magazine (r in 0.32..0.72)
+    // Authentic ~15-deg bladed marksman chest stance for two-handed firearms:
+    // pockets the right shoulder back while advancing the left support shoulder toward the foregrip.
+    float chestBladeRad = 0.0f;
+    if (overlay->twoHandedWeapon) {
+      const float bladeW = holdW * (1.0f - 0.45f * sprintPort) * (1.0f - std::clamp(overlay->koProgress, 0.0f, 1.0f));
+      chestBladeRad = 0.25f * bladeW;
+      const glm::vec3 upWorld = qFromCanon * glm::vec3(0.0f, 1.0f, 0.0f);
+      if (spine1Idx >= 0) rotateBoneWorld(spine1Idx, glm::angleAxis(-0.11f * bladeW, upWorld), 1.0f);
+      if (spine2Idx >= 0) rotateBoneWorld(spine2Idx, glm::angleAxis(-0.14f * bladeW, upWorld), 1.0f);
+      if (neckIdx >= 0)   rotateBoneWorld(neckIdx,   glm::angleAxis(+0.10f * bladeW, upWorld), 1.0f);
+      if (headIdx >= 0)   rotateBoneWorld(headIdx,   glm::angleAxis(+0.15f * bladeW, upWorld), 1.0f);
+    }
+
+    const glm::vec3 spine2C = (spine2Idx >= 0)
+      ? (qToCanon * worldPos[spine2Idx])
+      : glm::vec3(0.0f, 1.30f * unitScale, 0.0f);
+
+    // Subtle operator glance down toward the magwell while indexing the fresh magazine (r in 0.30..0.76)
     if (rel > 0.30f && rel < 0.76f) {
       const float glance = std::sin(std::clamp((rel - 0.30f) / 0.44f, 0.0f, 1.0f) * kPi) * holdW;
-      const int32_t headIdx = findNode("Head");
-      const int32_t neckIdx = findNode("Neck");
       const glm::quat glanceWorld = glm::normalize(
         glm::angleAxis(0.16f * glance, qFromCanon * glm::vec3(1.0f, 0.0f, 0.0f)) *
         glm::angleAxis(0.08f * glance, qFromCanon * glm::vec3(0.0f, 1.0f, 0.0f))
@@ -1535,23 +1549,29 @@ void CharacterAnimator::applyProceduralIK(
     float wYaw = 0.0f, wPitch = 0.0f, wRoll = 0.0f;
 
     if (overlay->twoHandedWeapon) {
-      const glm::vec3 readyC(-0.135f * unitScale, spine2C.y + 0.038f * unitScale, spine2C.z + 0.258f * unitScale);
-      const glm::vec3 adsC  (-0.082f * unitScale, spine2C.y + 0.145f * unitScale, spine2C.z + 0.270f * unitScale);
+      const float stockExtraZ = (effWeaponId == "dmr")
+        ? 0.018f
+        : ((effWeaponId == "smg") ? -0.022f : 0.0f);
+      // Place pistol grip ~34 cm in front of Spine2 so the ~21.5 cm buttstock rests cleanly ON the front
+      // of Julian's right pectoral shoulder pocket (+10..12 cm in front of Spine2), never inside his body!
+      const glm::vec3 readyC(-0.116f * unitScale, spine2C.y + 0.042f * unitScale, spine2C.z + (0.338f + stockExtraZ) * unitScale);
+      const glm::vec3 adsC  (-0.086f * unitScale, spine2C.y + 0.130f * unitScale, spine2C.z + (0.342f + stockExtraZ) * unitScale);
       gripPosC = glm::mix(readyC, adsC, ads * (1.0f - 0.45f * relTilt));
-      gripPosC += glm::vec3(+0.035f, +0.012f, -0.025f) * (sprintPort * unitScale);
-      gripPosC += (glm::vec3(+0.032f, +0.024f, -0.020f) * relTilt + relKin.gunImpulseCanon) * unitScale;
-      gripPosC += glm::vec3(strideX, breathY + strideY + std::sin(pitch) * 0.14f + 0.010f * recoil, -(1.0f - std::cos(pitch)) * 0.09f - 0.036f * recoil);
+      gripPosC += glm::vec3(+0.052f, -0.010f, +0.038f) * (sprintPort * unitScale);
+      // Push rifle forward (+Z) & inward (+X) during workspace reload cant so buttstock clears shoulder & lapel!
+      gripPosC += (glm::vec3(+0.038f, +0.018f, +0.042f) * relTilt + relKin.gunImpulseCanon) * unitScale;
+      gripPosC += glm::vec3(strideX, breathY + strideY + std::sin(pitch) * 0.14f + 0.010f * recoil, -(1.0f - std::cos(pitch)) * 0.07f - 0.026f * recoil);
 
-      wYaw   = glm::mix(0.13f, 0.015f, ads) + 0.46f * sprintPort + 0.24f * relTilt + yawLook;
-      wPitch = glm::mix(0.05f, 0.0f, ads) - pitch - 0.20f * sprintPort - 0.20f * relTilt - 0.11f * recoil;
+      wYaw   = glm::mix(0.10f, 0.015f, ads) + 0.42f * sprintPort + 0.14f * relTilt + yawLook;
+      wPitch = glm::mix(0.04f, 0.0f, ads) - pitch - 0.20f * sprintPort - 0.18f * relTilt - 0.10f * recoil;
       // Positive Z roll tilts the bottom of the magwell inward (+X) toward Julian's left hip pouch!
-      wRoll  = glm::mix(0.05f, 0.02f, ads) + 0.30f * relTilt;
+      wRoll  = glm::mix(0.04f, 0.02f, ads) + 0.30f * relTilt;
     } else {
       const glm::vec3 readyC(-0.044f * unitScale, spine2C.y + 0.095f * unitScale, spine2C.z + 0.355f * unitScale);
       const glm::vec3 adsC  (-0.022f * unitScale, spine2C.y + 0.175f * unitScale, spine2C.z + 0.442f * unitScale);
       const glm::vec3 sprintRetC(-0.125f * unitScale, spine2C.y + 0.135f * unitScale, spine2C.z + 0.235f * unitScale);
       gripPosC = glm::mix(glm::mix(readyC, adsC, ads * (1.0f - 0.55f * relTilt)), sprintRetC, sprintPort);
-      gripPosC += (glm::vec3(+0.030f, -0.016f, -0.065f) * relTilt + relKin.gunImpulseCanon) * unitScale;
+      gripPosC += (glm::vec3(+0.030f, -0.016f, -0.050f) * relTilt + relKin.gunImpulseCanon) * unitScale;
       gripPosC += glm::vec3(strideX * 0.5f, breathY + strideY + std::sin(pitch) * 0.16f + 0.018f * recoil, -(1.0f - std::cos(pitch)) * 0.10f - 0.045f * recoil);
 
       wYaw   = glm::mix(0.03f, 0.005f, ads) + 0.18f * sprintPort + 0.22f * relTilt + yawLook;
@@ -1565,8 +1585,38 @@ void CharacterAnimator::applyProceduralIK(
       glm::angleAxis(wRoll, glm::vec3(0.0f, 0.0f, 1.0f))
     );
 
+    // Hard analytical torso & shoulder clearance guard: guarantee no part of a rifle's buttstock
+    // or receiver ever penetrates behind the front surface of the character's chest / suit / deltoid!
+    if (overlay->twoHandedWeapon) {
+      const float stockRearLen = (effWeaponId == "dmr")
+        ? 0.236f
+        : ((effWeaponId == "smg") ? 0.168f : 0.220f);
+      const glm::vec3 stockSamples[5] = {
+        glm::vec3(0.0f, +0.095f, -stockRearLen) * unitScale,
+        glm::vec3(0.0f, +0.036f, -stockRearLen) * unitScale,
+        glm::vec3(0.0f, -0.025f, -stockRearLen) * unitScale,
+        glm::vec3(0.0f, +0.048f, -0.55f * stockRearLen) * unitScale,
+        glm::vec3(0.0f, +0.055f, -0.045f) * unitScale,
+      };
+      const float bladeSlope = std::sin(chestBladeRad) * 0.62f;
+      float maxPushForwardZ = 0.0f;
+      for (const glm::vec3& localPt : stockSamples) {
+        const glm::vec3 ptC = gripPosC + weapRotC * localPt;
+        const float dy = ptC.y - spine2C.y;
+        if (dy < -0.26f * unitScale || dy > +0.24f * unitScale) continue;
+        const float nx = ptC.x / (0.245f * unitScale);
+        if (std::abs(nx) >= 1.0f) continue;
+        const float chestEllip = std::sqrt(std::max(0.0f, 1.0f - nx * nx));
+        const float minFrontSurfaceZ = spine2C.z + (0.118f * chestEllip + 0.020f) * unitScale + bladeSlope * ptC.x;
+        if (ptC.z < minFrontSurfaceZ) {
+          maxPushForwardZ = std::max(maxPushForwardZ, minFrontSurfaceZ - ptC.z);
+        }
+      }
+      gripPosC.z += maxPushForwardZ;
+    }
+
     const glm::vec3 gripRootPos = qFromCanon * gripPosC;
-    const glm::quat weapRootRot = glm::normalize(qToCanon * weapRotC);
+    const glm::quat weapRootRot = glm::normalize(qFromCanon * weapRotC);
     if (overlay->outWeaponGripLocalPos) *overlay->outWeaponGripLocalPos = gripRootPos;
     if (overlay->outWeaponLocalRot) *overlay->outWeaponLocalRot = weapRootRot;
 
@@ -1618,7 +1668,7 @@ void CharacterAnimator::applyProceduralIK(
         : (holdW * (1.0f - sprintPort));
 
       // Clavicle protraction so shoulders reach cross-body naturally
-      auto applyClavicle = [&](int32_t clavIdx, int32_t handIdx, const glm::vec3& wristTargetRoot, float w) {
+      auto applyClavicle = [&](int32_t clavIdx, int32_t handIdx, const glm::vec3& wristTargetRoot, float w, float maxFrac) {
         if (clavIdx < 0 || handIdx < 0 || w <= 0.01f) return;
         const glm::vec3 cPos = worldPos[clavIdx];
         const glm::vec3 restVec = targetRestWorldPos_[handIdx] - targetRestWorldPos_[clavIdx];
@@ -1628,11 +1678,11 @@ void CharacterAnimator::applyProceduralIK(
         const float halfCos = std::clamp(std::abs(fullSwing.w), 0.0f, 1.0f);
         const float ang = 2.0f * std::acos(halfCos);
         if (ang < 1e-4f) return;
-        const float frac = std::min(0.24f, 0.28f / ang) * w;
+        const float frac = std::min(maxFrac, (maxFrac + 0.05f) / ang) * w;
         rotateBoneWorld(clavIdx, fullSwing, frac);
       };
-      applyClavicle(rClav, rHand, rWristRoot, holdW);
-      applyClavicle(lClav, lHand, lWristRoot, leftHoldW);
+      applyClavicle(rClav, rHand, rWristRoot, holdW, 0.24f);
+      applyClavicle(lClav, lHand, lWristRoot, leftHoldW, 0.36f);
 
       const glm::vec3 poleRRoot = worldPos[rArm] + qFromCanon * glm::vec3(-0.32f, -0.46f, -0.14f) * unitScale;
       solveTwoBoneIK(rArm, rFore, rHand, rWristRoot, poleRRoot, holdW);

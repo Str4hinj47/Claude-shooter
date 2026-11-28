@@ -337,7 +337,7 @@ WeaponMountSpec mountSpecForWeapon(const std::string& id) {
     s.opticScale = 0.86f;
     s.muzzlePos = {0.0f, 0.052f, 0.355f};
     s.muzzleScale = 0.88f;
-    s.underPos = {0.0f, 0.022f, 0.245f};
+    s.underPos = {0.0f, 0.022f, 0.235f};
     s.underScale = 0.85f;
     s.magPos = {0.0f, -0.055f, 0.125f};
     s.magScale = {0.76f, 0.92f, 0.68f};
@@ -347,7 +347,7 @@ WeaponMountSpec mountSpecForWeapon(const std::string& id) {
     s.opticScale = 0.92f;
     s.muzzlePos = {0.0f, 0.056f, 0.640f};
     s.muzzleScale = 0.96f;
-    s.underPos = {0.0f, 0.012f, 0.355f};
+    s.underPos = {0.0f, 0.012f, 0.305f};
     s.underScale = 0.92f;
     s.hasBoxMag = false;
   } else if (id == "dmr") {
@@ -355,7 +355,7 @@ WeaponMountSpec mountSpecForWeapon(const std::string& id) {
     s.opticScale = 1.05f;
     s.muzzlePos = {0.0f, 0.056f, 0.715f};
     s.muzzleScale = 1.12f;
-    s.underPos = {0.0f, 0.022f, 0.395f};
+    s.underPos = {0.0f, 0.022f, 0.320f};
     s.underScale = 1.0f;
     s.magPos = {0.0f, -0.048f, 0.145f};
     s.magScale = {1.04f, 0.86f, 1.18f};
@@ -366,7 +366,7 @@ WeaponMountSpec mountSpecForWeapon(const std::string& id) {
     s.opticScale = 1.0f;
     s.muzzlePos = {0.0f, 0.055f, 0.555f};
     s.muzzleScale = 1.0f;
-    s.underPos = {0.0f, 0.022f, 0.345f};
+    s.underPos = {0.0f, 0.022f, 0.295f};
     s.underScale = 1.0f;
     s.magPos = {0.0f, -0.052f, 0.135f};
     s.magScale = {1.0f, 1.0f, 1.0f};
@@ -594,7 +594,7 @@ void WeaponSystem3D::generateAllPartMeshes(
     b.addChamferBox({0.0f, -0.004f, 0.135f}, {0.044f, 0.048f, 0.072f}, 0.0045f); // flared magwell
     b.addChamferBox({-0.023f, 0.060f, 0.045f}, {0.012f, 0.024f, 0.026f}, 0.003f); // brass deflector (right)
     b.addChamferBox({-0.022f, 0.058f, 0.095f}, {0.005f, 0.022f, 0.068f}, 0.0015f, 0.0f, 16.0f, 0.80f); // ejection port cover
-    b.addCylinderZ({0.0f, 0.054f, -0.095f}, 0.016f, 0.016f, 0.145f, 18); // receiver extension buffer tube
+    b.addCylinderZ({0.0f, 0.054f, -0.082f}, 0.016f, 0.016f, 0.120f, 18); // receiver extension buffer tube
   }
   {
     auto b = initPart(WeaponMeshPartId::Carbine_Accent, WeaponSurfaceMat::TacticalStipple);
@@ -607,15 +607,15 @@ void WeaponSystem3D::generateAllPartMeshes(
       const float z = 0.235f + static_cast<float>(i) * 0.048f;
       b.addChamferBox({0.0f, 0.055f, z}, {0.051f, 0.014f, 0.024f}, 0.0025f, 0.0f, 18.0f, 0.78f);
     }
-    // SOPMOD collapsible tactical stock + sloped cheekweld + rubber recoil buttpad
-    b.addChamferBox({0.0f, 0.050f, -0.175f}, {0.044f, 0.068f, 0.165f}, 0.008f);
-    b.addChamferBox({0.0f, 0.018f, -0.205f}, {0.036f, 0.068f, 0.105f}, 0.006f, 0.32f);
-    b.addChamferBox({0.0f, 0.036f, -0.262f}, {0.046f, 0.118f, 0.018f}, 0.004f, 0.0f, 14.0f, 0.72f);
+    // SOPMOD collapsible CQB tactical stock + sloped cheekweld + rubber recoil buttpad (rear z = -0.215m)
+    b.addChamferBox({0.0f, 0.050f, -0.135f}, {0.044f, 0.068f, 0.135f}, 0.008f);
+    b.addChamferBox({0.0f, 0.018f, -0.158f}, {0.036f, 0.068f, 0.088f}, 0.006f, 0.32f);
+    b.addChamferBox({0.0f, 0.036f, -0.206f}, {0.046f, 0.116f, 0.018f}, 0.004f, 0.0f, 14.0f, 0.72f);
   }
   {
     auto b = initPart(WeaponMeshPartId::Carbine_Hardware, WeaponSurfaceMat::MachinedBarrel);
     b.addPicatinnyRail(0.084f, -0.022f, 0.465f, 0.022f);
-    b.addPicatinnyRail(0.025f, 0.280f, 0.450f, 0.020f); // bottom M-LOK rail section
+    b.addPicatinnyRail(0.025f, 0.245f, 0.450f, 0.020f); // bottom M-LOK rail section
     b.addCylinderZ({0.0f, 0.055f, 0.495f}, 0.0105f, 0.0098f, 0.155f, 20); // fluted match barrel
     b.addCylinderZ({0.0f, 0.068f, 0.385f}, 0.0045f, 0.0045f, 0.165f, 12); // stainless gas tube
     b.addChamferBox({0.0f, 0.060f, 0.468f}, {0.022f, 0.030f, 0.026f}, 0.003f); // low-pro gas block
@@ -639,13 +639,13 @@ void WeaponSystem3D::generateAllPartMeshes(
     b.addChamferBox({0.0f, -0.034f, 0.002f}, {0.032f, 0.102f, 0.042f}, 0.006f, 0.18f);
     b.addChamferBox({0.0f, 0.042f, 0.255f}, {0.044f, 0.044f, 0.135f}, 0.008f); // polymer forend
     b.addChamferBox({0.0f, 0.022f, 0.312f}, {0.032f, 0.028f, 0.022f}, 0.004f); // integrated handstop
-    b.addChamferBox({0.0f, 0.046f, -0.175f}, {0.038f, 0.096f, 0.022f}, 0.005f); // collapsing buttpad
+    b.addChamferBox({0.0f, 0.046f, -0.152f}, {0.038f, 0.096f, 0.022f}, 0.005f); // collapsing buttpad
   }
   {
     auto b = initPart(WeaponMeshPartId::Smg_Hardware, WeaponSurfaceMat::MachinedBarrel);
     b.addPicatinnyRail(0.080f, -0.020f, 0.305f, 0.021f);
-    b.addCylinderZ({-0.021f, 0.050f, -0.105f}, 0.0042f, 0.0042f, 0.145f, 12); // left collapsing stock rod
-    b.addCylinderZ({ 0.021f, 0.050f, -0.105f}, 0.0042f, 0.0042f, 0.145f, 12); // right collapsing stock rod
+    b.addCylinderZ({-0.021f, 0.050f, -0.092f}, 0.0042f, 0.0042f, 0.120f, 12); // left collapsing stock rod
+    b.addCylinderZ({ 0.021f, 0.050f, -0.092f}, 0.0042f, 0.0042f, 0.120f, 12); // right collapsing stock rod
     b.addCylinderZ({0.0f, 0.052f, 0.325f}, 0.0115f, 0.0105f, 0.085f, 18); // heavy PDW barrel shroud
     b.addCylinderZ({ 0.022f, 0.064f, 0.215f}, 0.005f, 0.005f, 0.018f, 12); // left MP5 cocking handle knob
     b.addChamferBox({ 0.021f, 0.032f, 0.022f}, {0.005f, 0.008f, 0.022f}, 0.0015f); // ambidextrous fire selector
@@ -663,13 +663,13 @@ void WeaponSystem3D::generateAllPartMeshes(
   {
     auto b = initPart(WeaponMeshPartId::Shotgun_Accent, WeaponSurfaceMat::TacticalStipple);
     b.addChamferBox({0.0f, -0.032f, -0.008f}, {0.034f, 0.104f, 0.046f}, 0.0065f, 0.26f);
-    // Angled combat shotgun fixed/tactical stock + cheek riser
-    b.addChamferBox({0.0f, 0.032f, -0.145f}, {0.040f, 0.068f, 0.225f}, 0.008f, -0.08f);
-    b.addChamferBox({0.0f, 0.024f, -0.262f}, {0.044f, 0.118f, 0.022f}, 0.005f, 0.0f, 14.0f, 0.70f);
+    // Angled combat shotgun tactical CQB stock + cheek riser (rear z = -0.218m)
+    b.addChamferBox({0.0f, 0.032f, -0.118f}, {0.040f, 0.068f, 0.175f}, 0.008f, -0.08f);
+    b.addChamferBox({0.0f, 0.026f, -0.208f}, {0.044f, 0.116f, 0.020f}, 0.005f, 0.0f, 14.0f, 0.70f);
     // Ribbed tactical forend
-    b.addChamferBox({0.0f, 0.032f, 0.365f}, {0.048f, 0.044f, 0.235f}, 0.009f);
+    b.addChamferBox({0.0f, 0.032f, 0.345f}, {0.048f, 0.044f, 0.255f}, 0.009f);
     for (int i = 0; i < 7; ++i) {
-      b.addChamferBox({0.0f, 0.028f, 0.275f + i * 0.028f}, {0.051f, 0.036f, 0.010f}, 0.002f, 0.0f, 16.0f, 0.84f);
+      b.addChamferBox({0.0f, 0.028f, 0.255f + i * 0.028f}, {0.051f, 0.036f, 0.010f}, 0.002f, 0.0f, 16.0f, 0.84f);
     }
   }
   {
@@ -700,15 +700,15 @@ void WeaponSystem3D::generateAllPartMeshes(
     for (int i = 0; i < 7; ++i) {
       b.addChamferBox({0.0f, 0.056f, 0.255f + i * 0.046f}, {0.051f, 0.014f, 0.024f}, 0.0025f, 0.0f, 18.0f, 0.78f);
     }
-    // Precision PRS sniper buttstock + raised adjustable cheekpiece + monopod cutout
-    b.addChamferBox({0.0f, 0.046f, -0.165f}, {0.044f, 0.078f, 0.225f}, 0.007f);
-    b.addChamferBox({0.0f, 0.086f, -0.145f}, {0.038f, 0.022f, 0.135f}, 0.005f, 0.0f, 14.0f, 0.82f); // cheek riser
-    b.addChamferBox({0.0f, 0.034f, -0.282f}, {0.046f, 0.122f, 0.022f}, 0.004f, 0.0f, 14.0f, 0.72f);
+    // Precision PRS sniper buttstock + raised adjustable cheekpiece (rear z = -0.233m)
+    b.addChamferBox({0.0f, 0.046f, -0.132f}, {0.044f, 0.078f, 0.175f}, 0.007f);
+    b.addChamferBox({0.0f, 0.086f, -0.120f}, {0.038f, 0.022f, 0.115f}, 0.005f, 0.0f, 14.0f, 0.82f); // cheek riser
+    b.addChamferBox({0.0f, 0.034f, -0.222f}, {0.046f, 0.120f, 0.022f}, 0.004f, 0.0f, 14.0f, 0.72f);
   }
   {
     auto b = initPart(WeaponMeshPartId::Dmr_Hardware, WeaponSurfaceMat::MachinedBarrel);
     b.addPicatinnyRail(0.088f, -0.028f, 0.568f, 0.022f);
-    b.addPicatinnyRail(0.025f, 0.320f, 0.560f, 0.020f);
+    b.addPicatinnyRail(0.025f, 0.265f, 0.560f, 0.020f);
     b.addCylinderZ({0.0f, 0.056f, 0.625f}, 0.0118f, 0.0108f, 0.195f, 22); // 20" heavy fluted match barrel
     b.addChamferBox({0.0f, 0.060f, 0.578f}, {0.024f, 0.032f, 0.028f}, 0.003f); // adjustable gas block
     // Folded front precision bipod legs under forend tip
@@ -938,7 +938,7 @@ WeaponReloadKinematics WeaponSystem3D::evaluateReloadKinematics(
   // ---------------------------------------------------------------------------
   if (isShotgun && !isDrum) {
     out.showPrimaryMag = false;
-    const glm::vec3 beltCaddy(+0.105f, -0.320f, -0.095f);
+    const glm::vec3 beltCaddy(+0.115f, -0.320f, -0.175f);
     const glm::vec3 portApproach(0.0f, -0.028f, +0.125f);
     const glm::vec3 portInserted(0.0f, +0.012f, +0.125f);
     const glm::vec3 shellPalmOff(+0.010f, -0.014f, -0.006f);
@@ -1105,7 +1105,7 @@ WeaponReloadKinematics WeaponSystem3D::evaluateReloadKinematics(
     : glm::normalize(glm::vec3(-0.89f, +0.12f, -0.44f));
 
   const glm::vec3 clearPos = baseMagPos + glm::vec3(0.0f, -0.135f, +0.018f);
-  const glm::vec3 pouchPos(+0.115f, -0.365f, -0.145f);
+  const glm::vec3 pouchPos(+0.125f, -0.355f, -0.225f);
   const glm::quat pouchRot =
     glm::angleAxis(0.48f, glm::vec3(1.0f, 0.0f, 0.0f)) *
     glm::angleAxis(-0.24f, glm::vec3(0.0f, 0.0f, 1.0f));
