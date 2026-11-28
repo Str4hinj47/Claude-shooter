@@ -3052,6 +3052,23 @@ void WorldRenderer::render(
   if (surfTex.texture) wgpuTextureRelease(surfTex.texture);
 }
 
+void WorldRenderer::rebuildProtagonistMesh(WgpuContext& ctx, const GltfModel& model) {
+  if (vanguardSoldierGpu_.vbo) { wgpuBufferRelease(vanguardSoldierGpu_.vbo); vanguardSoldierGpu_.vbo = nullptr; }
+  if (vanguardSoldierGpu_.ibo) { wgpuBufferRelease(vanguardSoldierGpu_.ibo); vanguardSoldierGpu_.ibo = nullptr; }
+  for (auto& bg : vanguardSoldierGpu_.ownedBindGroups) {
+    if (bg) wgpuBindGroupRelease(bg);
+  }
+  vanguardSoldierGpu_.ownedBindGroups.clear();
+  for (auto& t : vanguardSoldierGpu_.ownedTextures) {
+    if (t.bindGroup) wgpuBindGroupRelease(t.bindGroup);
+    if (t.view) wgpuTextureViewRelease(t.view);
+    if (t.texture) wgpuTextureRelease(t.texture);
+  }
+  vanguardSoldierGpu_.ownedTextures.clear();
+  vanguardSoldierGpu_.submeshes.clear();
+  buildSkinnedMesh(ctx, model, vanguardSoldierGpu_);
+}
+
 void WorldRenderer::shutdown() {
   releaseOffscreenTargets();
 

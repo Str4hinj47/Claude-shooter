@@ -320,18 +320,6 @@ struct MeshBuilder {
   }
 };
 
-struct WeaponMountSpec {
-  glm::vec3 opticPos{0.0f};
-  float opticScale = 1.0f;
-  glm::vec3 muzzlePos{0.0f};
-  float muzzleScale = 1.0f;
-  glm::vec3 underPos{0.0f};
-  float underScale = 1.0f;
-  glm::vec3 magPos{0.0f};
-  glm::vec3 magScale{1.0f};
-  bool hasBoxMag = true;
-};
-
 WeaponMountSpec mountSpecForWeapon(const std::string& id) {
   WeaponMountSpec s{};
   if (id == "pistol" || id == "pistol_sd") {
@@ -399,6 +387,10 @@ float opticAxisOffsetLocalY(WeaponOpticKind optic) {
 }
 
 } // namespace
+
+WeaponMountSpec WeaponSystem3D::mountSpecForWeapon(const std::string& id) {
+  return ::westgate::mountSpecForWeapon(id);
+}
 
 void WeaponSystem3D::generateProceduralTextures(
   std::array<WeaponPbrTextureSet, kWeaponSurfaceMatCount>& outTextures

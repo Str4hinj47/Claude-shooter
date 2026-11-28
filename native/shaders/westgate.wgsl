@@ -753,8 +753,10 @@ fn fsMain(in : VSOut) -> @location(0) vec4<f32> {
     roughness = 0.94;
   } else if (in.surfaceKind > 4.5) {
     albedo = vtxLin * texLin;
-    metallic = clamp(0.04 * mrTexSample.b, 0.0, 1.0);
-    roughness = mix(clamp(0.68 * mrTexSample.g, 0.12, 0.96), 0.36, wetness * 0.55);
+    let hasOrm = mrTexSample.b < 0.5;
+    metallic = select(clamp(0.04 * mrTexSample.b, 0.0, 1.0), clamp(mrTexSample.b, 0.0, 1.0), hasOrm);
+    let baseRough = select(clamp(0.68 * mrTexSample.g, 0.12, 0.96), clamp(mrTexSample.g, 0.12, 0.97), hasOrm);
+    roughness = mix(baseRough, 0.36, wetness * 0.55);
   } else if (in.surfaceKind > 3.5) {
     // Textured PBR GLB Houses, Trees, Aircraft, Ships, Props & Markers
     albedo = vtxLin * texLin;

@@ -90,6 +90,7 @@ add_library(westgate_core STATIC
   src/core/WorldData.cpp
   src/core/GltfAssetLoader.cpp
   src/core/CharacterAnimator.cpp
+  src/core/CharacterTailor.cpp
   src/core/PhysicsWorld.cpp
   src/core/PlayerController.cpp
   src/core/GameSession.cpp
@@ -133,6 +134,15 @@ if(WESTGATE_BUILD_TESTS)
   target_link_libraries(westgate_tests PRIVATE westgate_core)
   enable_testing()
   add_test(NAME westgate_core_tests COMMAND westgate_tests)
+endif()
+
+if(UNIX)
+  get_filename_component(WESTGATE_REPO_ROOT_PREVIEW "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
+  add_executable(WestgateCharPreview src/preview/char_preview_server.cpp)
+  target_compile_definitions(WestgateCharPreview PRIVATE
+    WESTGATE_SOURCE_ROOT="${WESTGATE_REPO_ROOT_PREVIEW}"
+  )
+  target_link_libraries(WestgateCharPreview PRIVATE westgate_core)
 endif()
 
 # ---------------------------------------------------------------------------

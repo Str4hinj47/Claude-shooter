@@ -25,6 +25,8 @@ struct GltfMaterialInfo {
   float metallic = 0.0f;
   float roughness = 0.8f;
   float normalScale = 1.0f;
+  float alphaCutoff = 0.0f;
+  bool doubleSided = false;
   bool transparent = false;
   int32_t baseColorTexIndex = -1;
   int32_t normalTexIndex = -1;

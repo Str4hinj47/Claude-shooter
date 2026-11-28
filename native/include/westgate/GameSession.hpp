@@ -1020,6 +1020,7 @@ public:
     ownedSuits_[static_cast<size_t>(playerSuit_)] = true;
   }
   static glm::vec4 suitTintColor(PlayerSuitPreset suit, const char** outName = nullptr);
+  static const char* vossSuitPresetId(PlayerSuitPreset suit);
   bool shouldUseBareKnuckleRig(const WorldData& world, const glm::vec3& playerPos) const;
 
   // Body Carry & Stealth Disposal (BodyCarrySystem parity)
@@ -1290,7 +1291,7 @@ private:
   bool wardrobeOpen_ = false;
   float wardrobeYaw_ = 0.35f;
   float wardrobePitch_ = 0.08f;
-  float wardrobeZoom_ = 2.45f;
+  float wardrobeZoom_ = 2.82f;
   std::vector<BankTransaction> bankLedger_;
   std::vector<PhoneSmsItem> phoneMessages_;
   uint32_t rng_ = 0x9E3779B9u;

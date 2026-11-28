@@ -105,8 +105,23 @@ struct WeaponPartDrawInstance {
   bool castShadow = true;
 };
 
+struct WeaponMountSpec {
+  glm::vec3 opticPos{0.0f};
+  float opticScale = 1.0f;
+  glm::vec3 muzzlePos{0.0f};
+  float muzzleScale = 1.0f;
+  glm::vec3 underPos{0.0f};
+  float underScale = 1.0f;
+  glm::vec3 magPos{0.0f};
+  glm::vec3 magScale{1.0f};
+  bool hasBoxMag = true;
+};
+
 class WeaponSystem3D {
  public:
+  /** Weapon-local attachment & handguard/magwell anchor coordinates ((0,0,0) = pistol grip, +Z = muzzle). */
+  static WeaponMountSpec mountSpecForWeapon(const std::string& id);
+
   /** Generate 4 procedural 256x256 tileable PBR material texture sets (Albedo + Normal + ORM). */
   static void generateProceduralTextures(
     std::array<WeaponPbrTextureSet, kWeaponSurfaceMatCount>& outTextures

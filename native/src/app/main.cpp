@@ -1,5 +1,6 @@
 #include "westgate/AudioEngine.hpp"
 #include "westgate/CharacterAnimator.hpp"
+#include "westgate/CharacterTailor.hpp"
 #include "westgate/EngineTypes.hpp"
 #include "westgate/GameHud.hpp"
 #include "westgate/GameSession.hpp"
@@ -286,14 +287,18 @@ int main(int argc, char** argv) {
     return assetsRoot / rel;
   };
 
-  // Load character models & animation clips (Vanguard Soldier + Bare-Knuckle Fighter + 7 City/Tactical Archetypes)
-  westgate::GltfModel bodyModel, shortsModel, hairModel, soldierModel;
+  // Load character models & animation clips (Julian Voss Bespoke Suit + Bare-Knuckle Fighter + 7 City/Tactical Archetypes)
+  westgate::GltfModel bodyModel, shortsModel, hairModel, vossModel;
   westgate::GltfModel bizModel, civModel, polModel, secModel, milModel, conModel, sptModel;
   const bool hasBody = westgate::GltfAssetLoader::loadGlb(resolveAsset("characters/fighter/base_body.glb").string(), bodyModel, true, nullptr);
   const bool hasShorts = westgate::GltfAssetLoader::loadGlb(resolveAsset("characters/fighter/clothing_shorts.glb").string(), shortsModel, true, nullptr);
   const bool hasHair = westgate::GltfAssetLoader::loadGlb(resolveAsset("characters/fighter/hair_short02.glb").string(), hairModel, true, nullptr);
-  const bool hasSoldier = westgate::GltfAssetLoader::loadGlb(resolveAsset("characters/soldier.glb").string(), soldierModel, true, nullptr);
   const bool hasBiz = westgate::GltfAssetLoader::loadGlb(resolveAsset("characters/business.glb").string(), bizModel, true, nullptr);
+  if (hasBiz) {
+    westgate::CharacterTailor::polishBaseBusinessman(bizModel);
+    westgate::CharacterTailor::applyBusinessSuitTailoring(bizModel, vossModel, publicRoot, "noir");
+  }
+  const bool hasVoss = hasBiz;
   const bool hasCiv = westgate::GltfAssetLoader::loadGlb(resolveAsset("characters/civilian.glb").string(), civModel, true, nullptr);
   const bool hasPol = westgate::GltfAssetLoader::loadGlb(resolveAsset("characters/police.glb").string(), polModel, true, nullptr);
   const bool hasSec = westgate::GltfAssetLoader::loadGlb(resolveAsset("characters/security.glb").string(), secModel, true, nullptr);
@@ -344,12 +349,12 @@ int main(int argc, char** argv) {
     }
   }
 
-  westgate::CharacterAnimator bodyAnim, shortsAnim, hairAnim, soldierAnim;
+  westgate::CharacterAnimator bodyAnim, shortsAnim, hairAnim, vossAnim;
   westgate::CharacterAnimator bizAnim, civAnim, polAnim, secAnim, milAnim, conAnim, sptAnim;
   if (hasBody) bodyAnim.initForTarget(bodyModel);
   if (hasShorts) shortsAnim.initForTarget(shortsModel);
   if (hasHair) hairAnim.initForTarget(hairModel);
-  if (hasSoldier) soldierAnim.initForTarget(soldierModel);
+  if (hasVoss) vossAnim.initForTarget(vossModel);
   if (hasBiz) bizAnim.initForTarget(bizModel);
   if (hasCiv) civAnim.initForTarget(civModel);
   if (hasPol) polAnim.initForTarget(polModel);
@@ -521,8 +526,8 @@ int main(int argc, char** argv) {
     }
   }
   if (headlessMode && headlessWardrobe) {
-    // Headless verification: teleport player to physical Vanguard Tailors Boutique & open fitting room
-    session.teleportTo({52.0f, world.heightfield.sampleHeight(52.0f, -152.0f) + 1.0f, -152.0f}, 180.0f, player);
+    // Headless verification: teleport player onto plaza in front of Vanguard Tailors Boutique & open fitting room
+    session.teleportTo({52.0f, world.heightfield.sampleHeight(52.0f, -148.8f) + 1.0f, -148.8f}, 180.0f, player);
     session.setWardrobeOpen(true);
   }
   if (headlessContractIdx >= 0) {
@@ -617,11 +622,15 @@ int main(int argc, char** argv) {
   ImGui_ImplWGPU_Init(&uiInfo);
 
   westgate::WorldRenderAssets renderAssets;
+  std::string activeTailoredPresetId = westgate::GameSession::vossSuitPresetId(session.playerSuit());
+  if (hasVoss && activeTailoredPresetId != "noir") {
+    westgate::CharacterTailor::applyBusinessSuitTailoring(bizModel, vossModel, publicRoot, activeTailoredPresetId);
+  }
   renderAssets.assetsRoot = publicRoot.string();
   renderAssets.playerBody = hasBody ? &bodyModel : nullptr;
   renderAssets.playerShorts = hasShorts ? &shortsModel : nullptr;
   renderAssets.playerHair = hasHair ? &hairModel : nullptr;
-  renderAssets.vanguardSoldier = hasSoldier ? &soldierModel : nullptr;
+  renderAssets.vanguardSoldier = hasVoss ? &vossModel : nullptr;
   renderAssets.businessModel = hasBiz ? &bizModel : nullptr;
   renderAssets.civilianModel = hasCiv ? &civModel : nullptr;
   renderAssets.policeModel = hasPol ? &polModel : nullptr;
@@ -702,7 +711,15 @@ int main(int argc, char** argv) {
     float lookDy = 0.0f;
     bool jumpPressed = false;
     glm::vec3 pHandWorld{0.0f};
+    glm::quat pWeapWorldRot(1.0f, 0.0f, 0.0f, 0.0f);
     bool hasPlayerHandWorld = false;
+
+    const std::string desiredPresetId = westgate::GameSession::vossSuitPresetId(session.playerSuit());
+    if (hasVoss && desiredPresetId != activeTailoredPresetId) {
+      activeTailoredPresetId = desiredPresetId;
+      westgate::CharacterTailor::applyBusinessSuitTailoring(bizModel, vossModel, publicRoot, activeTailoredPresetId);
+      renderer.rebuildProtagonistMesh(gpu, vossModel);
+    }
 
     if (headlessMode) {
       if (ui.screen == westgate::AppScreen::InGame) {
@@ -959,13 +976,16 @@ int main(int argc, char** argv) {
       const float locoTime = (locoClip == "hit")
                                ? mapNormalizedTime("hit", session.playerHitAnimProgress())
                                : session.playerLocomotionTime();
-      const std::string desiredBase = (!moving && hasAtk) ? atk
+      const std::string desiredBase = session.wardrobeOpen() && clips.count("Idle") ? std::string("Idle")
+                                    : (!moving && hasAtk) ? atk
                                     : (moving && atk == "dodge" && hasAtk) ? atk
                                     : locoClip;
-      const float desiredBaseTime = ((!moving && hasAtk) || (moving && atk == "dodge" && hasAtk))
+      const float desiredBaseTime = session.wardrobeOpen() ? elapsedSec
+                                    : ((!moving && hasAtk) || (moving && atk == "dodge" && hasAtk))
                                       ? atkTime
                                       : locoTime;
-      const std::string desiredUpper = (moving && hasAtk && atk != "dodge")
+      const std::string desiredUpper = session.wardrobeOpen() ? std::string()
+                                       : (moving && hasAtk && atk != "dodge")
                                          ? atk
                                          : (moving && blocking ? std::string("block") : std::string());
       const float desiredUpperTime = (hasAtk && atk != "dodge") ? atkTime : elapsedSec;
@@ -975,9 +995,10 @@ int main(int argc, char** argv) {
         playerAnimState, desiredBase, desiredBaseTime, desiredUpper, desiredUpperTime, dt, crossfadeSec
       );
 
-      const float targetWeaponHold = (session.isRangedWeapon() && !hasAtk) ? 1.0f : 0.0f;
-      const float targetAim = (session.isRangedWeapon() && session.isAiming() && !hasAtk) ? 1.0f : 0.0f;
-      const float targetFist = (session.activeWeapon().isMelee && (!moving || hasAtk || blocking || locoClip == "fight_idle"))
+      const float targetWeaponHold = (!session.wardrobeOpen() && session.isRangedWeapon() && !hasAtk) ? 1.0f : 0.0f;
+      const float targetAim = (!session.wardrobeOpen() && session.isRangedWeapon() && session.isAiming() && !hasAtk) ? 1.0f : 0.0f;
+      const float targetFist = session.wardrobeOpen() ? 0.12f
+                               : (session.activeWeapon().isMelee && (!moving || hasAtk || blocking || locoClip == "fight_idle"))
                                  ? 1.0f
                                  : (session.activeWeapon().isMelee ? 0.32f : 0.28f);
       const float targetCrouch = player.crouching() ? 1.0f : 0.0f;
@@ -1005,6 +1026,16 @@ int main(int argc, char** argv) {
       playerOverlay.crouchWeight = crouchSmooth;
       playerOverlay.airWeight = airSmooth;
 
+      const auto weapMount = westgate::WeaponSystem3D::mountSpecForWeapon(session.activeWeapon().id);
+      playerOverlay.hasVerticalForegrip = (session.activeWeapon().underbarrel == westgate::WeaponUnderbarrelKind::VerticalGrip);
+      playerOverlay.weaponForegripLocal = weapMount.underPos;
+      playerOverlay.weaponMagLocal = weapMount.magPos;
+      glm::vec3 localWeapPos{0.20f, 1.15f, -0.26f};
+      glm::quat localWeapRot(1.0f, 0.0f, 0.0f, 0.0f);
+      bool hasIkWeapSocket = false;
+      playerOverlay.outWeaponGripLocalPos = &localWeapPos;
+      playerOverlay.outWeaponLocalRot = &localWeapRot;
+
       const glm::vec4 hitFlashCol(1.55f, 0.42f, 0.42f, 1.0f);
       const bool bareKnuckle = session.shouldUseBareKnuckleRig(world, pPos);
       const bool hidePlayerBody = !hasCamOverride && !session.wardrobeOpen() && (
@@ -1015,39 +1046,61 @@ int main(int argc, char** argv) {
       );
       glm::vec3 playerRightHandWorld = pPos + glm::vec3(0.0f, 1.15f, 0.0f);
 
-      if (!bareKnuckle && hasSoldier) {
-        soldierAnim.evaluateState(playerAnimState, clips, palBody, &playerOverlay);
+      if (!bareKnuckle && hasVoss) {
+        vossAnim.evaluateState(playerAnimState, clips, palBody, &playerOverlay);
+        hasIkWeapSocket = (weaponHoldSmooth > 0.01f);
         if (!hidePlayerBody) {
-          const glm::vec4 suitTint = glm::mix(westgate::GameSession::suitTintColor(session.playerSuit()), hitFlashCol, session.playerHitFlash());
-          renderChars.push_back({pPos, player.yaw(), suitTint, westgate::SkinnedPartKind::VanguardSoldier, &palBody});
+          const glm::vec4 vossTint = glm::mix(glm::vec4(1.0f), hitFlashCol, session.playerHitFlash());
+          renderChars.push_back({pPos, player.yaw(), vossTint, westgate::SkinnedPartKind::VanguardSoldier, &palBody});
         }
-        const glm::vec3 localHand = soldierAnim.animatedBonePos("RightHand", palBody, {0.22f, 1.10f, -0.25f});
-        const glm::mat4 charWorld = glm::translate(glm::mat4(1.0f), pPos) *
-                                    glm::rotate(glm::mat4(1.0f), player.yaw() + 3.14159265f, glm::vec3(0.0f, 1.0f, 0.0f));
-        playerRightHandWorld = glm::vec3(charWorld * glm::vec4(localHand, 1.0f));
+        const float modelYaw = player.yaw() + 3.14159265f;
+        const glm::quat charRot = glm::angleAxis(modelYaw, glm::vec3(0.0f, 1.0f, 0.0f));
+        const glm::mat4 charWorld = glm::translate(glm::mat4(1.0f), pPos) * glm::mat4_cast(charRot);
+        if (hasIkWeapSocket) {
+          playerRightHandWorld = glm::vec3(charWorld * glm::vec4(localWeapPos, 1.0f));
+          pWeapWorldRot = glm::normalize(charRot * localWeapRot);
+        } else {
+          const glm::vec3 localHand = vossAnim.animatedBonePos("RightHand", palBody, {0.22f, 1.10f, -0.25f});
+          playerRightHandWorld = glm::vec3(charWorld * glm::vec4(localHand, 1.0f));
+        }
       } else {
         const glm::vec4 playerTint = glm::mix(glm::vec4(1.0f), hitFlashCol, session.playerHitFlash());
         if (hasBody) {
           bodyAnim.evaluateState(playerAnimState, clips, palBody, &playerOverlay);
+          hasIkWeapSocket = (weaponHoldSmooth > 0.01f);
           if (!hidePlayerBody) {
             renderChars.push_back({pPos, player.yaw(), playerTint, westgate::SkinnedPartKind::PlayerBody, &palBody});
           }
-          const glm::vec3 localHand = bodyAnim.animatedBonePos("RightHand", palBody, {0.22f, 1.10f, 0.25f});
-          const glm::mat4 charWorld = glm::translate(glm::mat4(1.0f), pPos) *
-                                      glm::rotate(glm::mat4(1.0f), player.yaw(), glm::vec3(0.0f, 1.0f, 0.0f));
-          playerRightHandWorld = glm::vec3(charWorld * glm::vec4(localHand, 1.0f));
+          const glm::quat charRot = glm::angleAxis(player.yaw(), glm::vec3(0.0f, 1.0f, 0.0f));
+          const glm::mat4 charWorld = glm::translate(glm::mat4(1.0f), pPos) * glm::mat4_cast(charRot);
+          if (hasIkWeapSocket) {
+            playerRightHandWorld = glm::vec3(charWorld * glm::vec4(localWeapPos, 1.0f));
+            pWeapWorldRot = glm::normalize(charRot * localWeapRot);
+          } else {
+            const glm::vec3 localHand = bodyAnim.animatedBonePos("RightHand", palBody, {0.22f, 1.10f, 0.25f});
+            playerRightHandWorld = glm::vec3(charWorld * glm::vec4(localHand, 1.0f));
+          }
         }
         if (hasShorts && !hidePlayerBody) {
+          playerOverlay.outWeaponGripLocalPos = nullptr;
+          playerOverlay.outWeaponLocalRot = nullptr;
           shortsAnim.evaluateState(playerAnimState, clips, palShorts, &playerOverlay);
           renderChars.push_back({pPos, player.yaw(), glm::vec4(0.84f, 0.22f, 0.22f, 1.0f), westgate::SkinnedPartKind::PlayerShorts, &palShorts});
         }
         if (hasHair && !hidePlayerBody) {
+          playerOverlay.outWeaponGripLocalPos = nullptr;
+          playerOverlay.outWeaponLocalRot = nullptr;
           hairAnim.evaluateState(playerAnimState, clips, palHair, &playerOverlay);
           renderChars.push_back({pPos, player.yaw(), glm::vec4(1.0f), westgate::SkinnedPartKind::PlayerHair, &palHair});
         }
       }
       // Cache playerRightHandWorld on a frame local for 3rd-person 3D modular weapon rendering below!
       pHandWorld = playerRightHandWorld;
+      if (!hasIkWeapSocket) {
+        const float aimPitch = -player.pitch() * (session.isAiming() ? 0.85f : 0.35f);
+        pWeapWorldRot = glm::angleAxis(player.yaw(), glm::vec3(0.0f, 1.0f, 0.0f)) *
+                        glm::angleAxis(aimPitch, glm::vec3(1.0f, 0.0f, 0.0f));
+      }
       hasPlayerHandWorld = session.isRangedWeapon() && !session.isCarryingBody() && !hidePlayerBody;
     }
 
@@ -1141,12 +1194,9 @@ int main(int argc, char** argv) {
         weaponPartInstances
       );
     } else if (hasPlayerHandWorld && !session.inVehicle()) {
-      const float aimPitch = -player.pitch() * (session.isAiming() ? 0.85f : 0.35f);
-      const glm::quat wRot = glm::angleAxis(player.yaw(), glm::vec3(0.0f, 1.0f, 0.0f)) *
-                             glm::angleAxis(aimPitch, glm::vec3(1.0f, 0.0f, 0.0f));
       westgate::WeaponSystem3D::appendAssembledWeapon(
         pHandWorld,
-        wRot,
+        pWeapWorldRot,
         session.activeWeapon(),
         session.recoilImpulse(),
         session.reloadProgress01(),

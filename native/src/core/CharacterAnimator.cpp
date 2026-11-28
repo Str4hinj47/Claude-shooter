@@ -350,7 +350,12 @@ void CharacterAnimator::initForTarget(const GltfModel& targetModel) {
     }
   }
 
-  // Build automatic per-finger inward curl axes from palm geometry
+  // Build automatic per-finger inward curl axes & hand palm rest bases
+  handBind_[0] = HandBindBasis{};
+  handBind_[1] = HandBindBasis{};
+  hasRocketboxFingerBases_ = (canonicalToTargetNode_.count("RightHandIndex") > 0 ||
+                              canonicalToTargetNode_.count("LeftHandIndex") > 0);
+
   for (int sideIdx = 0; sideIdx < 2; ++sideIdx) {
     const std::string side = (sideIdx == 0) ? "Left" : "Right";
     auto findNode = [&](const std::string& c) -> int32_t {
@@ -358,36 +363,48 @@ void CharacterAnimator::initForTarget(const GltfModel& targetModel) {
       return (it != canonicalToTargetNode_.end()) ? it->second : -1;
     };
     const int32_t handN = findNode(side + "Hand");
-    int32_t midN = findNode(side + "HandMiddle1");
-    if (midN < 0) midN = findNode(side + "HandMiddle");
-    int32_t idxN = findNode(side + "HandIndex1");
-    if (idxN < 0) idxN = findNode(side + "HandIndex");
-    int32_t pnkN = findNode(side + "HandPinky1");
-    if (pnkN < 0) pnkN = findNode(side + "HandPinky");
+    int32_t midN = findNode(side + "HandMiddle");
+    if (midN < 0) midN = findNode(side + "HandMiddle1");
+    int32_t idxN = findNode(side + "HandIndex");
+    if (idxN < 0) idxN = findNode(side + "HandIndex1");
+    int32_t pnkN = findNode(side + "HandPinky");
+    if (pnkN < 0) pnkN = findNode(side + "HandPinky1");
     if (handN < 0 || midN < 0 || idxN < 0 || pnkN < 0) continue;
 
     const glm::vec3 hp = targetRestWorldPos_[handN];
-    const glm::vec3 fwd = glm::normalize(targetRestWorldPos_[midN] - hp);
+    const glm::vec3 rawFwd = targetRestWorldPos_[midN] - hp;
+    if (glm::dot(rawFwd, rawFwd) < 1e-6f) continue;
+    const glm::vec3 fwd = glm::normalize(rawFwd);
     const glm::vec3 across = targetRestWorldPos_[idxN] - targetRestWorldPos_[pnkN];
     glm::vec3 palmIn = glm::cross(fwd, across);
     if (sideIdx == 1) palmIn = -palmIn;
+    palmIn -= fwd * glm::dot(palmIn, fwd);
     if (glm::dot(palmIn, palmIn) < 1e-6f) continue;
     palmIn = glm::normalize(palmIn);
+    const glm::vec3 sideVec = glm::normalize(glm::cross(fwd, palmIn));
 
-    const char* fingerNames[] = {"Index", "Middle", "Ring", "Pinky", "Thumb"};
+    handBind_[sideIdx].valid = true;
+    handBind_[sideIdx].restBasisRoot = glm::mat3(fwd, palmIn, sideVec);
+    handBind_[sideIdx].restWorldQ = targetRestWorldQ_[handN];
+
+    // fingerKind: 0 = Thumb, 1 = Index, 2 = Middle, 3 = Ring, 4 = Pinky
+    const char* fingerNames[] = {"Thumb", "Index", "Middle", "Ring", "Pinky"};
     for (int f = 0; f < 5; ++f) {
       const std::string fn = fingerNames[f];
-      for (int seg = 1; seg <= 3; ++seg) {
-        const std::string c = side + "Hand" + fn + std::to_string(seg);
-        const int32_t bn = findNode(c);
+      const bool hasUnnumberedBase = (findNode(side + "Hand" + fn) >= 0);
+      const std::array<std::string, 3> chain = hasUnnumberedBase
+        ? std::array<std::string, 3>{side + "Hand" + fn, side + "Hand" + fn + "1", side + "Hand" + fn + "2"}
+        : std::array<std::string, 3>{side + "Hand" + fn + "1", side + "Hand" + fn + "2", side + "Hand" + fn + "3"};
+
+      for (int seg = 0; seg < 3; ++seg) {
+        const int32_t bn = findNode(chain[seg]);
         if (bn < 0) continue;
         glm::vec3 boneDir(0.0f);
-        if (seg < 3) {
-          const int32_t nextN = findNode(side + "Hand" + fn + std::to_string(seg + 1));
+        if (seg < 2) {
+          const int32_t nextN = findNode(chain[seg + 1]);
           if (nextN >= 0) boneDir = targetRestWorldPos_[nextN] - targetRestWorldPos_[bn];
         } else {
-          // Terminal phalanx: inherit parent segment direction
-          const int32_t prevN = findNode(side + "Hand" + fn + std::to_string(seg - 1));
+          const int32_t prevN = findNode(chain[seg - 1]);
           if (prevN >= 0) boneDir = targetRestWorldPos_[bn] - targetRestWorldPos_[prevN];
         }
         if (glm::dot(boneDir, boneDir) < 1e-6f) continue;
@@ -398,15 +415,38 @@ void CharacterAnimator::initForTarget(const GltfModel& targetModel) {
         const glm::vec3 localAxis = glm::normalize(glm::inverse(targetRestWorldQ_[bn]) * axisWorld);
         FingerCurlInfo info;
         info.localAxis = localAxis;
-        if (fn == "Thumb") {
-          info.curlScale = (seg == 1) ? 0.55f : (seg == 2 ? 0.72f : 0.85f);
+        info.side = sideIdx;
+        info.fingerKind = f;
+        info.segIdx = seg;
+        if (f == 0) {
+          info.curlScale = (seg == 0) ? 0.50f : (seg == 1 ? 0.68f : 0.80f);
         } else {
-          info.curlScale = (seg == 1) ? 1.05f : (seg == 2 ? 1.18f : 0.92f);
+          info.curlScale = (seg == 0) ? 1.05f : (seg == 1 ? 1.18f : 0.90f);
         }
         fingerCurlByNode_[bn] = info;
       }
     }
   }
+}
+
+std::string CharacterAnimator::mapTargetCanonToSrc(
+  const SourceClip& src,
+  const std::string& targetCanon
+) const {
+  if (src.canonicalToSrcNode.count(targetCanon)) return targetCanon;
+  if (!hasRocketboxFingerBases_) return targetCanon;
+  // Map Rocketbox [Hand<F>, Hand<F>1, Hand<F>2] -> UE5/Mixamo [Hand<F>1, Hand<F>2, Hand<F>3]
+  static const char* kPrefixes[] = {
+    "LeftHandThumb", "LeftHandIndex", "LeftHandMiddle", "LeftHandRing", "LeftHandPinky",
+    "RightHandThumb", "RightHandIndex", "RightHandMiddle", "RightHandRing", "RightHandPinky"
+  };
+  for (const char* pref : kPrefixes) {
+    const std::string p(pref);
+    if (targetCanon == p) return p + "1";
+    if (targetCanon == p + "1") return p + "2";
+    if (targetCanon == p + "2") return p + "3";
+  }
+  return targetCanon;
 }
 
 const CharacterAnimator::AlignedTargetBind& CharacterAnimator::getOrBuildAlignedBind(
@@ -432,15 +472,17 @@ const CharacterAnimator::AlignedTargetBind& CharacterAnimator::getOrBuildAligned
   const float relYaw = targetFacingYaw_ - src.srcFacingYaw;
   const glm::quat relFacingQ = glm::angleAxis(relYaw, glm::vec3(0.0f, 1.0f, 0.0f));
 
-  static const std::pair<const char*, const char*> kAlignPairs[] = {
+  const char* lMidTarget = hasRocketboxFingerBases_ ? "LeftHandMiddle" : "LeftHandMiddle1";
+  const char* rMidTarget = hasRocketboxFingerBases_ ? "RightHandMiddle" : "RightHandMiddle1";
+  const std::pair<const char*, const char*> kAlignPairs[] = {
     {"LeftShoulder", "LeftArm"},
     {"LeftArm", "LeftForeArm"},
     {"LeftForeArm", "LeftHand"},
-    {"LeftHand", "LeftHandMiddle1"},
+    {"LeftHand", lMidTarget},
     {"RightShoulder", "RightArm"},
     {"RightArm", "RightForeArm"},
     {"RightForeArm", "RightHand"},
-    {"RightHand", "RightHandMiddle1"},
+    {"RightHand", rMidTarget},
     {"LeftUpLeg", "LeftLeg"},
     {"LeftLeg", "LeftFoot"},
     {"RightUpLeg", "RightLeg"},
@@ -451,8 +493,8 @@ const CharacterAnimator::AlignedTargetBind& CharacterAnimator::getOrBuildAligned
     auto itB = canonicalToTargetNode_.find(pair.first);
     auto itC = canonicalToTargetNode_.find(pair.second);
     if (itB == canonicalToTargetNode_.end() || itC == canonicalToTargetNode_.end()) continue;
-    auto itSB = src.canonicalToSrcNode.find(pair.first);
-    auto itSC = src.canonicalToSrcNode.find(pair.second);
+    auto itSB = src.canonicalToSrcNode.find(mapTargetCanonToSrc(src, pair.first));
+    auto itSC = src.canonicalToSrcNode.find(mapTargetCanonToSrc(src, pair.second));
     if (itSB == src.canonicalToSrcNode.end() || itSC == src.canonicalToSrcNode.end()) continue;
 
     const int32_t b = itB->second;
@@ -625,7 +667,6 @@ void CharacterAnimator::evaluateClip(
       const float koAngle = ks * 1.48f;
       dWorld.y -= 0.78f * std::sin(koAngle) * unitScale;
     } else if (overlay) {
-      dWorld.y -= 0.34f * std::clamp(overlay->crouchWeight, 0.0f, 1.0f) * unitScale;
       dWorld.y += 0.06f * std::clamp(overlay->airWeight, 0.0f, 1.0f) * unitScale;
     }
     dWorld.y = std::clamp(dWorld.y, -1.10f * unitScale, 0.35f * unitScale);
@@ -655,7 +696,7 @@ void CharacterAnimator::evaluateClip(
 
     const std::string& canon = targetCanonicalNames_[idx];
     if (!canon.empty()) {
-      auto sit = src.canonicalToSrcNode.find(canon);
+      auto sit = src.canonicalToSrcNode.find(mapTargetCanonToSrc(src, canon));
       if (sit != src.canonicalToSrcNode.end()) {
         const int32_t si = sit->second;
         const glm::quat srcDeltaWorld = srcWorldQ[si] * glm::inverse(src.srcRestWorldQ[si]);
@@ -676,7 +717,7 @@ void CharacterAnimator::evaluateClip(
       targetWorldQ[idx] = glm::normalize(parentWorldQ * localR[idx]);
     }
 
-    if (overlay && overlay->fistWeight > 0.01f) {
+    if (overlay && overlay->fistWeight > 0.01f && overlay->weaponHoldWeight <= 0.01f) {
       auto fit = fingerCurlByNode_.find(idx);
       if (fit != fingerCurlByNode_.end()) {
         const float curlRad = 1.05f * fit->second.curlScale * std::clamp(overlay->fistWeight, 0.0f, 1.0f);
@@ -686,6 +727,7 @@ void CharacterAnimator::evaluateClip(
     }
   }
 
+  applyProceduralIK(localT, localR, localS, overlay);
   buildPaletteFromTargetLocals(localT, localR, localS, outPalette);
 }
 
@@ -748,7 +790,6 @@ void CharacterAnimator::evaluateBlended(
       const float koAngle = ks * 1.48f;
       dWorld.y -= 0.78f * std::sin(koAngle) * unitScale;
     } else if (overlay) {
-      dWorld.y -= 0.34f * std::clamp(overlay->crouchWeight, 0.0f, 1.0f) * unitScale;
       dWorld.y += 0.06f * std::clamp(overlay->airWeight, 0.0f, 1.0f) * unitScale;
     }
     dWorld.y = std::clamp(dWorld.y, -1.10f * unitScale, 0.35f * unitScale);
@@ -778,8 +819,8 @@ void CharacterAnimator::evaluateBlended(
     const std::string& canon = targetCanonicalNames_[idx];
 
     if (!canon.empty()) {
-      auto itA = clipA.canonicalToSrcNode.find(canon);
-      auto itB = clipB.canonicalToSrcNode.find(canon);
+      auto itA = clipA.canonicalToSrcNode.find(mapTargetCanonToSrc(clipA, canon));
+      auto itB = clipB.canonicalToSrcNode.find(mapTargetCanonToSrc(clipB, canon));
       if (itA != clipA.canonicalToSrcNode.end() && itB != clipB.canonicalToSrcNode.end()) {
         const glm::quat dA = relQA * (srcWorldQA[itA->second] * glm::inverse(clipA.srcRestWorldQ[itA->second])) * invRelQA;
         const glm::quat dB = relQB * (srcWorldQB[itB->second] * glm::inverse(clipB.srcRestWorldQ[itB->second])) * invRelQB;
@@ -823,7 +864,7 @@ void CharacterAnimator::evaluateBlended(
       targetWorldQ[idx] = glm::normalize(parentWorldQ * localR[idx]);
     }
 
-    if (overlay && overlay->fistWeight > 0.01f) {
+    if (overlay && overlay->fistWeight > 0.01f && overlay->weaponHoldWeight <= 0.01f) {
       auto fit = fingerCurlByNode_.find(idx);
       if (fit != fingerCurlByNode_.end()) {
         const float curlRad = 1.05f * fit->second.curlScale * std::clamp(overlay->fistWeight, 0.0f, 1.0f);
@@ -833,6 +874,7 @@ void CharacterAnimator::evaluateBlended(
     }
   }
 
+  applyProceduralIK(localT, localR, localS, overlay);
   buildPaletteFromTargetLocals(localT, localR, localS, outPalette);
 }
 
@@ -902,7 +944,6 @@ void CharacterAnimator::evaluateLayered(
       const float koAngle = ks * 1.48f;
       dWorld.y -= 0.78f * std::sin(koAngle) * unitScale;
     } else if (overlay) {
-      dWorld.y -= 0.34f * std::clamp(overlay->crouchWeight, 0.0f, 1.0f) * unitScale;
       dWorld.y += 0.06f * std::clamp(overlay->airWeight, 0.0f, 1.0f) * unitScale;
     }
     dWorld.y = std::clamp(dWorld.y, -1.10f * unitScale, 0.35f * unitScale);
@@ -932,8 +973,8 @@ void CharacterAnimator::evaluateLayered(
     const std::string& canon = targetCanonicalNames_[idx];
 
     if (!canon.empty()) {
-      auto itL = lowerClip.canonicalToSrcNode.find(canon);
-      auto itU = upperClip.canonicalToSrcNode.find(canon);
+      auto itL = lowerClip.canonicalToSrcNode.find(mapTargetCanonToSrc(lowerClip, canon));
+      auto itU = upperClip.canonicalToSrcNode.find(mapTargetCanonToSrc(upperClip, canon));
       const float mask = w * boneUpperMask(canon);
       if (itL != lowerClip.canonicalToSrcNode.end() && itU != upperClip.canonicalToSrcNode.end()) {
         const glm::quat dL = relQL * (srcLowerQ[itL->second] * glm::inverse(lowerClip.srcRestWorldQ[itL->second])) * invRelQL;
@@ -967,7 +1008,7 @@ void CharacterAnimator::evaluateLayered(
       targetWorldQ[idx] = glm::normalize(parentWorldQ * localR[idx]);
     }
 
-    if (overlay && overlay->fistWeight > 0.01f) {
+    if (overlay && overlay->fistWeight > 0.01f && overlay->weaponHoldWeight <= 0.01f) {
       auto fit = fingerCurlByNode_.find(idx);
       if (fit != fingerCurlByNode_.end()) {
         const float curlRad = 1.05f * fit->second.curlScale * std::clamp(overlay->fistWeight, 0.0f, 1.0f);
@@ -977,6 +1018,7 @@ void CharacterAnimator::evaluateLayered(
     }
   }
 
+  applyProceduralIK(localT, localR, localS, overlay);
   buildPaletteFromTargetLocals(localT, localR, localS, outPalette);
 }
 
@@ -1015,56 +1057,61 @@ glm::quat CharacterAnimator::computeOverlayDeltaWorld(
 
   const float crouch = std::clamp(ov.crouchWeight, 0.0f, 1.0f);
   const float air = std::clamp(ov.airWeight, 0.0f, 1.0f);
+  const bool hasFootLegIK = (canonicalToTargetNode_.count("LeftFoot") > 0 && canonicalToTargetNode_.count("RightFoot") > 0);
+  const bool hasArmIK = (canonicalToTargetNode_.count("RightHand") > 0 && canonicalToTargetNode_.count("RightForeArm") > 0);
 
   if (canon == "Spine" || canon == "Spine1") {
     const float w = (canon == "Spine") ? 0.5f : 0.65f;
-    pitchX += (lean * w + crouch * 0.20f * w + breath * 0.014f * (0.4f + 0.6f * ov.idleWeight) - recoil * 0.07f * w + reloadDip * 0.08f * w) * fSign;
-    yawY += swayYaw * w - ov.weaponHoldWeight * (0.14f + 0.12f * ov.aimWeight) * w;
+    pitchX += (lean * w + crouch * 0.16f * w + breath * 0.014f * (0.4f + 0.6f * ov.idleWeight) - recoil * 0.07f * w + reloadDip * 0.06f * w) * fSign;
+    yawY += swayYaw * w - ov.weaponHoldWeight * (0.10f + 0.08f * ov.aimWeight) * w;
     rollZ += (swayRoll * w + bank * w) * fSign;
   } else if (canon == "Spine2") {
-    pitchX += (lean * 0.45f + crouch * 0.10f + breath * 0.020f * (0.45f + 0.55f * ov.idleWeight) - recoil * 0.11f + reloadDip * 0.10f) * fSign;
-    yawY += swayYaw * 0.5f - ov.weaponHoldWeight * (0.12f + 0.10f * ov.aimWeight);
+    pitchX += (lean * 0.45f + crouch * 0.08f + breath * 0.020f * (0.45f + 0.55f * ov.idleWeight) - recoil * 0.10f + reloadDip * 0.08f) * fSign;
+    yawY += swayYaw * 0.5f - ov.weaponHoldWeight * (0.08f + 0.06f * ov.aimWeight);
     rollZ += bank * 0.45f * fSign;
   } else if (canon == "Neck" || canon == "Head") {
     const float hw = (canon == "Neck") ? 0.42f : 0.65f;
-    pitchX += (-ov.headLookPitch * hw - crouch * 0.14f * hw + scanPitch * hw - recoil * 0.04f * hw + reloadDip * 0.12f * hw) * fSign;
-    yawY += ov.headLookYaw * hw + scanYaw * hw + ov.weaponHoldWeight * 0.18f * hw;
+    pitchX += (-ov.headLookPitch * hw - crouch * 0.12f * hw + scanPitch * hw - recoil * 0.04f * hw + reloadDip * 0.10f * hw) * fSign;
+    yawY += ov.headLookYaw * hw + scanYaw * hw + ov.weaponHoldWeight * 0.14f * hw;
   } else if (canon == "LeftUpLeg" || canon == "RightUpLeg") {
-    pitchX += (-0.68f * crouch - 0.34f * air) * fSign;
+    const float cFallback = hasFootLegIK ? 0.0f : (-0.68f * crouch);
+    pitchX += (cFallback - 0.34f * air) * fSign;
   } else if (canon == "LeftLeg" || canon == "RightLeg") {
-    pitchX += (1.16f * crouch + 0.54f * air) * fSign;
+    const float cFallback = hasFootLegIK ? 0.0f : (1.16f * crouch);
+    pitchX += (cFallback + 0.54f * air) * fSign;
   } else if (canon == "LeftFoot" || canon == "RightFoot") {
-    pitchX += (-0.42f * crouch - 0.16f * air) * fSign;
+    const float cFallback = hasFootLegIK ? 0.0f : (-0.42f * crouch);
+    pitchX += (cFallback - 0.16f * air) * fSign;
   } else if (canon == "RightShoulder" || canon == "RightArm") {
-    if (ov.weaponHoldWeight > 0.01f) {
+    if (ov.weaponHoldWeight > 0.01f && !hasArmIK) {
       const float w = ov.weaponHoldWeight;
       const float raise = (canon == "RightShoulder") ? 0.18f : (0.98f + 0.22f * ov.aimWeight);
       pitchX += (-raise - recoil * 0.24f + reloadDip * 0.35f) * w * fSign;
       yawY += (0.16f * ov.aimWeight + reloadDip * 0.25f) * w;
       rollZ += (canon == "RightArm") ? (-0.28f * w * fSign) : 0.0f;
-    } else {
+    } else if (ov.weaponHoldWeight <= 0.01f) {
       pitchX += breath * 0.012f * ov.idleWeight * fSign;
       if (canon == "RightArm") rollZ += (-0.24f * air) * fSign;
     }
   } else if (canon == "RightForeArm") {
-    if (ov.weaponHoldWeight > 0.01f) {
+    if (ov.weaponHoldWeight > 0.01f && !hasArmIK) {
       const float w = ov.weaponHoldWeight;
       pitchX += (-0.42f - 0.16f * ov.aimWeight - recoil * 0.18f - reloadDip * 0.45f) * w * fSign;
       yawY += (0.28f + 0.15f * ov.aimWeight) * w;
     }
   } else if (canon == "LeftShoulder" || canon == "LeftArm") {
-    if (ov.weaponHoldWeight > 0.01f) {
+    if (ov.weaponHoldWeight > 0.01f && !hasArmIK) {
       const float w = ov.weaponHoldWeight * (ov.twoHandedWeapon ? 1.0f : 0.72f * ov.aimWeight);
       const float raise = (canon == "LeftShoulder") ? 0.16f : (0.94f + 0.20f * ov.aimWeight);
       pitchX += (-raise - recoil * 0.16f + reloadDip * 0.55f) * w * fSign;
       yawY += (-0.42f - 0.18f * ov.aimWeight) * w;
       rollZ += (canon == "LeftArm") ? (0.32f * w * fSign) : 0.0f;
-    } else {
+    } else if (ov.weaponHoldWeight <= 0.01f) {
       pitchX += breath * 0.012f * ov.idleWeight * fSign;
       if (canon == "LeftArm") rollZ += (0.24f * air) * fSign;
     }
   } else if (canon == "LeftForeArm") {
-    if (ov.weaponHoldWeight > 0.01f) {
+    if (ov.weaponHoldWeight > 0.01f && !hasArmIK) {
       const float w = ov.weaponHoldWeight * (ov.twoHandedWeapon ? 1.0f : 0.75f * ov.aimWeight);
       pitchX += (-0.36f - 0.18f * ov.aimWeight - reloadDip * 0.35f) * w * fSign;
       yawY += (-0.52f - 0.12f * ov.aimWeight) * w;
@@ -1159,7 +1206,6 @@ void CharacterAnimator::evaluateLayeredBlended(
       const float ks = k * k * (3.0f - 2.0f * k);
       dWorld.y -= 0.78f * std::sin(ks * 1.48f) * unitScale;
     } else if (overlay) {
-      dWorld.y -= 0.34f * std::clamp(overlay->crouchWeight, 0.0f, 1.0f) * unitScale;
       dWorld.y += 0.06f * std::clamp(overlay->airWeight, 0.0f, 1.0f) * unitScale;
     }
     dWorld.y = std::clamp(dWorld.y, -1.10f * unitScale, 0.35f * unitScale);
@@ -1175,9 +1221,9 @@ void CharacterAnimator::evaluateLayeredBlended(
     const std::string& canon = targetCanonicalNames_[idx];
 
     if (!canon.empty()) {
-      auto itL = lowerClip.canonicalToSrcNode.find(canon);
-      auto itPU = prevUpperClip.canonicalToSrcNode.find(canon);
-      auto itU = upperClip.canonicalToSrcNode.find(canon);
+      auto itL = lowerClip.canonicalToSrcNode.find(mapTargetCanonToSrc(lowerClip, canon));
+      auto itPU = prevUpperClip.canonicalToSrcNode.find(mapTargetCanonToSrc(prevUpperClip, canon));
+      auto itU = upperClip.canonicalToSrcNode.find(mapTargetCanonToSrc(upperClip, canon));
       const float mask = w * boneUpperMask(canon);
       if (itL != lowerClip.canonicalToSrcNode.end() && itU != upperClip.canonicalToSrcNode.end()) {
         const glm::quat dL = relQL * (srcLowerQ[itL->second] * glm::inverse(lowerClip.srcRestWorldQ[itL->second])) * invRelQL;
@@ -1210,7 +1256,7 @@ void CharacterAnimator::evaluateLayeredBlended(
       targetWorldQ[idx] = glm::normalize(parentWorldQ * localR[idx]);
     }
 
-    if (overlay && overlay->fistWeight > 0.01f) {
+    if (overlay && overlay->fistWeight > 0.01f && overlay->weaponHoldWeight <= 0.01f) {
       auto fit = fingerCurlByNode_.find(idx);
       if (fit != fingerCurlByNode_.end()) {
         const float curlRad = 1.05f * fit->second.curlScale * std::clamp(overlay->fistWeight, 0.0f, 1.0f);
@@ -1220,6 +1266,7 @@ void CharacterAnimator::evaluateLayeredBlended(
     }
   }
 
+  applyProceduralIK(localT, localR, localS, overlay);
   buildPaletteFromTargetLocals(localT, localR, localS, outPalette);
 }
 
@@ -1311,6 +1358,356 @@ void CharacterAnimator::evaluateState(
     evaluateBlended(itPrev->second, st.prevTime, itCurr->second, st.currTime, st.blend, outPalette, overlay);
   } else {
     evaluateClip(itCurr->second, st.currTime, outPalette, overlay);
+  }
+}
+
+void CharacterAnimator::applyProceduralIK(
+  std::vector<glm::vec3>& localT,
+  std::vector<glm::quat>& localR,
+  const std::vector<glm::vec3>& localS,
+  const CharacterPoseOverlay* overlay
+) const {
+  if (!overlay || !target_ || target_->nodes.empty() || overlay->koProgress > 0.001f) return;
+
+  const float crouch = std::clamp(overlay->crouchWeight, 0.0f, 1.0f);
+  const float holdW = std::clamp(overlay->weaponHoldWeight, 0.0f, 1.0f);
+  if (crouch <= 0.005f && holdW <= 0.01f) return;
+
+  auto findNode = [&](const char* canon) -> int32_t {
+    auto it = canonicalToTargetNode_.find(canon);
+    return (it != canonicalToTargetNode_.end()) ? it->second : -1;
+  };
+
+  std::vector<glm::quat> worldQ;
+  std::vector<glm::vec3> worldPos;
+  auto recomputeWorld = [&]() {
+    computeWorldTransforms(target_->nodes, targetTopoOrder_, localT, localR, localS, worldQ, worldPos);
+  };
+  recomputeWorld();
+
+  // Canonical space: +X = Character Left, +Y = Up, +Z = Forward/Muzzle
+  const glm::quat qFromCanon = glm::angleAxis(targetFacingYaw_, glm::vec3(0.0f, 1.0f, 0.0f));
+  const glm::quat qToCanon = glm::inverse(qFromCanon);
+  const float unitScale = targetHipHeight_ / 0.95f;
+
+  auto rotateBoneWorld = [&](int32_t bn, const glm::quat& deltaWorld, float w) {
+    if (bn < 0 || w <= 0.001f) return;
+    const glm::quat blendedDelta = (w >= 0.999f)
+      ? deltaWorld
+      : glm::normalize(glm::slerp(glm::quat(1.0f, 0.0f, 0.0f, 0.0f), deltaWorld, w));
+    const int32_t p = target_->nodes[bn].parent;
+    const glm::quat parentQ = (p >= 0) ? worldQ[p] : glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+    const glm::quat newWorldQ = glm::normalize(blendedDelta * worldQ[bn]);
+    localR[bn] = glm::normalize(glm::inverse(parentQ) * newWorldQ);
+    recomputeWorld();
+  };
+
+  auto solveTwoBoneIK = [&](int32_t rootIdx, int32_t midIdx, int32_t endIdx,
+                            const glm::vec3& targetPosRoot, const glm::vec3& polePosRoot, float w) {
+    if (rootIdx < 0 || midIdx < 0 || endIdx < 0 || w <= 0.001f) return;
+    const glm::vec3 pA = worldPos[rootIdx];
+    const glm::vec3 pB = worldPos[midIdx];
+    const glm::vec3 pC = worldPos[endIdx];
+    const float L1 = glm::length(pB - pA);
+    const float L2 = glm::length(pC - pB);
+    if (L1 < 1e-4f || L2 < 1e-4f) return;
+
+    const glm::vec3 toT = targetPosRoot - pA;
+    const float rawD = glm::length(toT);
+    if (rawD < 1e-4f) return;
+    const glm::vec3 dir = toT / rawD;
+    const float d = std::clamp(rawD, std::abs(L1 - L2) + 0.012f, (L1 + L2) * 0.992f);
+
+    const float cosA = std::clamp((L1 * L1 + d * d - L2 * L2) / (2.0f * L1 * d), -1.0f, 1.0f);
+    const float angA = std::acos(cosA);
+
+    glm::vec3 bendDir = polePosRoot - pA;
+    bendDir -= dir * glm::dot(bendDir, dir);
+    if (glm::dot(bendDir, bendDir) < 1e-6f) {
+      bendDir = qFromCanon * glm::vec3(0.0f, -1.0f, 0.25f);
+      bendDir -= dir * glm::dot(bendDir, dir);
+    }
+    bendDir = glm::normalize(bendDir);
+
+    const glm::vec3 desiredMid = pA + dir * (std::cos(angA) * L1) + bendDir * (std::sin(angA) * L1);
+    const glm::vec3 curUpper = glm::normalize(pB - pA);
+    const glm::vec3 desUpper = glm::normalize(desiredMid - pA);
+    rotateBoneWorld(rootIdx, rotationBetweenUnitVecs(curUpper, desUpper), w);
+
+    const glm::vec3 pB2 = worldPos[midIdx];
+    const glm::vec3 pC2 = worldPos[endIdx];
+    const glm::vec3 curLower = glm::normalize(pC2 - pB2);
+    const glm::vec3 desLower = glm::normalize(targetPosRoot - pB2);
+    rotateBoneWorld(midIdx, rotationBetweenUnitVecs(curLower, desLower), w);
+  };
+
+  // 1. Foot-Planted Crouch Two-Bone Leg IK
+  if (crouch > 0.005f && targetHipsNode_ >= 0) {
+    const int32_t lUp = findNode("LeftUpLeg");
+    const int32_t lLo = findNode("LeftLeg");
+    const int32_t lFt = findNode("LeftFoot");
+    const int32_t rUp = findNode("RightUpLeg");
+    const int32_t rLo = findNode("RightLeg");
+    const int32_t rFt = findNode("RightFoot");
+
+    const bool hasLegs = (lUp >= 0 && lLo >= 0 && lFt >= 0 && rUp >= 0 && rLo >= 0 && rFt >= 0);
+    glm::vec3 footTargetL(0.0f), footTargetR(0.0f);
+    glm::quat footRotL(1.0f, 0.0f, 0.0f, 0.0f), footRotR(1.0f, 0.0f, 0.0f, 0.0f);
+    if (hasLegs) {
+      footTargetL = worldPos[lFt];
+      footTargetR = worldPos[rFt];
+      footRotL = worldQ[lFt];
+      footRotR = worldQ[rFt];
+    }
+
+    const glm::vec3 crouchDropRoot = qFromCanon * glm::vec3(0.0f, -0.27f * crouch * unitScale, -0.035f * crouch * unitScale);
+    localT[targetHipsNode_] += targetHipsParentInvRotScale_ * crouchDropRoot;
+    recomputeWorld();
+
+    if (hasLegs) {
+      const glm::vec3 poleL = worldPos[lUp] + qFromCanon * glm::vec3(+0.06f, +0.16f, +0.65f) * unitScale;
+      const glm::vec3 poleR = worldPos[rUp] + qFromCanon * glm::vec3(-0.06f, +0.16f, +0.65f) * unitScale;
+      solveTwoBoneIK(lUp, lLo, lFt, footTargetL, poleL, crouch);
+      solveTwoBoneIK(rUp, rLo, rFt, footTargetR, poleR, crouch);
+
+      auto restoreFoot = [&](int32_t ftIdx, const glm::quat& plantedWorldQ) {
+        const int32_t p = target_->nodes[ftIdx].parent;
+        const glm::quat parentQ = (p >= 0) ? worldQ[p] : glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+        const glm::quat blended = glm::normalize(glm::slerp(worldQ[ftIdx], plantedWorldQ, crouch));
+        localR[ftIdx] = glm::normalize(glm::inverse(parentQ) * blended);
+      };
+      restoreFoot(lFt, footRotL);
+      restoreFoot(rFt, footRotR);
+      recomputeWorld();
+    }
+  }
+
+  // 2. Two-Bone Weapon-Hold Arm IK + Clavicle Protraction + Forearm Twist + Grip Fingers
+  if (holdW > 0.01f) {
+    const int32_t spine2Idx = findNode("Spine2");
+    const int32_t rClav = findNode("RightShoulder");
+    const int32_t rArm = findNode("RightArm");
+    const int32_t rFore = findNode("RightForeArm");
+    const int32_t rHand = findNode("RightHand");
+    const int32_t lClav = findNode("LeftShoulder");
+    const int32_t lArm = findNode("LeftArm");
+    const int32_t lFore = findNode("LeftForeArm");
+    const int32_t lHand = findNode("LeftHand");
+
+    const glm::vec3 spine2C = (spine2Idx >= 0)
+      ? (qToCanon * worldPos[spine2Idx])
+      : glm::vec3(0.0f, 1.30f * unitScale, 0.0f);
+
+    const float rawAds = std::clamp(overlay->aimWeight, 0.0f, 1.0f);
+    const float ads = rawAds * rawAds * (3.0f - 2.0f * rawAds);
+    const float rawSprint = std::clamp(overlay->sprintLean, 0.0f, 1.0f) * (1.0f - ads);
+    const float sprintPort = rawSprint * rawSprint * (3.0f - 2.0f * rawSprint);
+    const float pitch = std::clamp(overlay->headLookPitch, -0.75f, 0.75f);
+    const float yawLook = std::clamp(overlay->headLookYaw * 0.35f, -0.32f, 0.32f);
+    const float recoil = std::clamp(overlay->recoilKick, 0.0f, 1.0f);
+    const float rel = std::clamp(overlay->reloadProgress, 0.0f, 1.0f);
+    const float relTilt = (rel > 0.001f) ? std::sin(std::min(1.0f, rel * 1.18f) * kPi) : 0.0f;
+    const float t = overlay->timeSec + overlay->seed * 7.13f;
+    const float breathY = std::sin(t * 1.65f) * 0.003f * (1.0f - 0.7f * ads);
+    const float strideY = std::sin(t * 8.6f) * 0.008f * sprintPort;
+    const float strideX = std::cos(t * 4.3f) * 0.011f * sprintPort;
+
+    glm::vec3 gripPosC(0.0f);
+    float wYaw = 0.0f, wPitch = 0.0f, wRoll = 0.0f;
+
+    if (overlay->twoHandedWeapon) {
+      const glm::vec3 readyC(-0.135f * unitScale, spine2C.y + 0.038f * unitScale, spine2C.z + 0.258f * unitScale);
+      const glm::vec3 adsC  (-0.082f * unitScale, spine2C.y + 0.145f * unitScale, spine2C.z + 0.270f * unitScale);
+      gripPosC = glm::mix(readyC, adsC, ads);
+      gripPosC += glm::vec3(+0.035f, +0.012f, -0.025f) * (sprintPort * unitScale);
+      gripPosC += glm::vec3(+0.028f, +0.014f, -0.018f) * (relTilt * unitScale);
+      gripPosC += glm::vec3(strideX, breathY + strideY + std::sin(pitch) * 0.14f + 0.010f * recoil, -(1.0f - std::cos(pitch)) * 0.09f - 0.036f * recoil);
+
+      wYaw   = glm::mix(0.13f, 0.015f, ads) + 0.46f * sprintPort + 0.22f * relTilt + yawLook;
+      wPitch = glm::mix(0.05f, 0.0f, ads) - pitch - 0.20f * sprintPort - 0.18f * relTilt - 0.11f * recoil;
+      wRoll  = glm::mix(0.05f, 0.02f, ads) - 0.36f * relTilt;
+    } else {
+      const glm::vec3 readyC(-0.044f * unitScale, spine2C.y + 0.095f * unitScale, spine2C.z + 0.355f * unitScale);
+      const glm::vec3 adsC  (-0.022f * unitScale, spine2C.y + 0.175f * unitScale, spine2C.z + 0.442f * unitScale);
+      const glm::vec3 sprintRetC(-0.125f * unitScale, spine2C.y + 0.135f * unitScale, spine2C.z + 0.235f * unitScale);
+      gripPosC = glm::mix(glm::mix(readyC, adsC, ads), sprintRetC, sprintPort);
+      gripPosC += glm::vec3(+0.024f, -0.012f, -0.050f) * (relTilt * unitScale);
+      gripPosC += glm::vec3(strideX * 0.5f, breathY + strideY + std::sin(pitch) * 0.16f + 0.018f * recoil, -(1.0f - std::cos(pitch)) * 0.10f - 0.045f * recoil);
+
+      wYaw   = glm::mix(0.03f, 0.005f, ads) + 0.18f * sprintPort + 0.20f * relTilt + yawLook;
+      wPitch = glm::mix(0.035f, 0.0f, ads) - pitch - 0.62f * sprintPort - 0.20f * relTilt - 0.22f * recoil;
+      wRoll  = glm::mix(0.04f, 0.0f, ads) - 0.34f * relTilt;
+    }
+
+    const glm::quat weapRotC = glm::normalize(
+      glm::angleAxis(wYaw, glm::vec3(0.0f, 1.0f, 0.0f)) *
+      glm::angleAxis(wPitch, glm::vec3(1.0f, 0.0f, 0.0f)) *
+      glm::angleAxis(wRoll, glm::vec3(0.0f, 0.0f, 1.0f))
+    );
+
+    const glm::vec3 gripRootPos = qFromCanon * gripPosC;
+    const glm::quat weapRootRot = glm::normalize(qToCanon * weapRotC);
+    if (overlay->outWeaponGripLocalPos) *overlay->outWeaponGripLocalPos = gripRootPos;
+    if (overlay->outWeaponLocalRot) *overlay->outWeaponLocalRot = weapRootRot;
+
+    if (rArm >= 0 && rFore >= 0 && rHand >= 0) {
+      // Right Hand (Pistol Grip + Trigger)
+      const glm::vec3 rF_c = glm::normalize(weapRotC * glm::normalize(glm::vec3(+0.30f, -0.34f, +0.89f)));
+      const glm::vec3 rP_c = glm::normalize(weapRotC * glm::normalize(glm::vec3(+0.96f, +0.24f, +0.10f)));
+      const glm::vec3 rAnchor_c = gripPosC + weapRotC * glm::vec3(0.0f, -0.012f, -0.004f);
+      const glm::vec3 rWrist_c = rAnchor_c - rF_c * (0.060f * unitScale) - rP_c * (0.022f * unitScale);
+      const glm::vec3 rWristRoot = qFromCanon * rWrist_c;
+
+      // Left Hand (Foregrip / Handguard / Pistol Cup / 4-Stage Tactical Reload)
+      glm::vec3 lAnchorWeap(0.0f);
+      glm::vec3 lF_weap(0.0f, 0.0f, 1.0f);
+      glm::vec3 lP_weap(0.0f, 1.0f, 0.0f);
+      if (overlay->twoHandedWeapon) {
+        if (overlay->hasVerticalForegrip) {
+          lAnchorWeap = overlay->weaponForegripLocal + glm::vec3(0.0f, -0.042f, 0.0f);
+          lF_weap = glm::normalize(glm::vec3(-0.32f, -0.24f, +0.92f));
+          lP_weap = glm::normalize(glm::vec3(-0.94f, +0.30f, +0.12f));
+        } else {
+          lAnchorWeap = overlay->weaponForegripLocal + glm::vec3(+0.012f, -0.022f, -0.004f);
+          lF_weap = glm::normalize(glm::vec3(-0.84f, +0.14f, +0.52f));
+          lP_weap = glm::normalize(glm::vec3(-0.12f, +0.97f, -0.20f));
+        }
+      } else {
+        lAnchorWeap = glm::vec3(+0.022f, -0.020f, +0.012f);
+        lF_weap = glm::normalize(glm::vec3(-0.22f, -0.30f, +0.93f));
+        lP_weap = glm::normalize(glm::vec3(-0.95f, +0.26f, +0.14f));
+      }
+
+      glm::vec3 lAnchor_c = gripPosC + weapRotC * lAnchorWeap;
+      glm::vec3 lF_c = glm::normalize(weapRotC * lF_weap);
+      glm::vec3 lP_c = glm::normalize(weapRotC * lP_weap);
+
+      if (rel > 0.001f) {
+        const glm::vec3 mag_c = gripPosC + weapRotC * overlay->weaponMagLocal;
+        const glm::vec3 pouch_c(+0.16f * unitScale, spine2C.y - 0.34f * unitScale, spine2C.z + 0.06f * unitScale);
+        const glm::vec3 bolt_c = gripPosC + weapRotC * (overlay->twoHandedWeapon
+          ? glm::vec3(+0.032f, +0.045f, +0.12f)
+          : glm::vec3(+0.018f, +0.052f, +0.02f));
+        auto sstep = [](float a, float b, float x) {
+          const float u = std::clamp((x - a) / std::max(1e-4f, b - a), 0.0f, 1.0f);
+          return u * u * (3.0f - 2.0f * u);
+        };
+        if (rel < 0.24f) {
+          lAnchor_c = glm::mix(lAnchor_c, mag_c, sstep(0.0f, 0.24f, rel));
+        } else if (rel < 0.50f) {
+          lAnchor_c = glm::mix(mag_c, pouch_c, sstep(0.24f, 0.50f, rel));
+        } else if (rel < 0.76f) {
+          lAnchor_c = glm::mix(pouch_c, mag_c, sstep(0.50f, 0.76f, rel));
+        } else if (rel < 0.90f) {
+          lAnchor_c = glm::mix(mag_c, bolt_c, sstep(0.76f, 0.90f, rel));
+        } else {
+          lAnchor_c = glm::mix(bolt_c, lAnchor_c, sstep(0.90f, 1.0f, rel));
+        }
+      }
+
+      const glm::vec3 lWrist_c = lAnchor_c - lF_c * (0.060f * unitScale) - lP_c * (0.022f * unitScale);
+      const glm::vec3 lWristRoot = qFromCanon * lWrist_c;
+      const float leftHoldW = (overlay->twoHandedWeapon || rel > 0.001f)
+        ? holdW
+        : (holdW * (1.0f - sprintPort));
+
+      // Clavicle protraction so shoulders reach cross-body naturally
+      auto applyClavicle = [&](int32_t clavIdx, int32_t handIdx, const glm::vec3& wristTargetRoot, float w) {
+        if (clavIdx < 0 || handIdx < 0 || w <= 0.01f) return;
+        const glm::vec3 cPos = worldPos[clavIdx];
+        const glm::vec3 restVec = targetRestWorldPos_[handIdx] - targetRestWorldPos_[clavIdx];
+        const glm::vec3 desVec = wristTargetRoot - cPos;
+        if (glm::dot(restVec, restVec) < 1e-4f || glm::dot(desVec, desVec) < 1e-4f) return;
+        const glm::quat fullSwing = rotationBetweenUnitVecs(glm::normalize(restVec), glm::normalize(desVec));
+        const float halfCos = std::clamp(std::abs(fullSwing.w), 0.0f, 1.0f);
+        const float ang = 2.0f * std::acos(halfCos);
+        if (ang < 1e-4f) return;
+        const float frac = std::min(0.24f, 0.28f / ang) * w;
+        rotateBoneWorld(clavIdx, fullSwing, frac);
+      };
+      applyClavicle(rClav, rHand, rWristRoot, holdW);
+      applyClavicle(lClav, lHand, lWristRoot, leftHoldW);
+
+      const glm::vec3 poleRRoot = worldPos[rArm] + qFromCanon * glm::vec3(-0.32f, -0.46f, -0.14f) * unitScale;
+      solveTwoBoneIK(rArm, rFore, rHand, rWristRoot, poleRRoot, holdW);
+
+      if (lArm >= 0 && lFore >= 0 && lHand >= 0 && leftHoldW > 0.01f) {
+        const glm::vec3 poleLRoot = worldPos[lArm] + qFromCanon * glm::vec3(+0.26f, -0.48f, -0.10f) * unitScale;
+        solveTwoBoneIK(lArm, lFore, lHand, lWristRoot, poleLRoot, leftHoldW);
+      }
+
+      // Align hand palm/knuckle basis + share 50% of pronation/supination twist onto ForeArm
+      auto alignHandAndTwist = [&](int32_t foreIdx, int32_t handIdx, int sideIdx,
+                                   const glm::vec3& desFCanon, const glm::vec3& desPCanon, float w) {
+        if (foreIdx < 0 || handIdx < 0 || w <= 0.01f || !handBind_[sideIdx].valid) return;
+        const glm::vec3 F = glm::normalize(qFromCanon * desFCanon);
+        glm::vec3 P = qFromCanon * desPCanon;
+        P -= F * glm::dot(P, F);
+        if (glm::dot(P, P) < 1e-6f) return;
+        P = glm::normalize(P);
+        const glm::vec3 S = glm::normalize(glm::cross(F, P));
+        const glm::mat3 M1(F, P, S);
+        const glm::mat3 deltaM = M1 * glm::transpose(handBind_[sideIdx].restBasisRoot);
+        const glm::quat desiredHandWorldQ = glm::normalize(glm::quat_cast(deltaM) * handBind_[sideIdx].restWorldQ);
+
+        const glm::vec3 foreVec = worldPos[handIdx] - worldPos[foreIdx];
+        if (glm::dot(foreVec, foreVec) > 1e-6f) {
+          const glm::vec3 foreAxis = glm::normalize(foreVec);
+          glm::quat wristDelta = desiredHandWorldQ * glm::inverse(worldQ[handIdx]);
+          if (wristDelta.w < 0.0f) wristDelta = -wristDelta;
+          const glm::vec3 proj = foreAxis * glm::dot(glm::vec3(wristDelta.x, wristDelta.y, wristDelta.z), foreAxis);
+          const float twistLen2 = wristDelta.w * wristDelta.w + glm::dot(proj, proj);
+          if (twistLen2 > 1e-6f) {
+            const glm::quat qTwist = glm::normalize(glm::quat(wristDelta.w, proj.x, proj.y, proj.z));
+            rotateBoneWorld(foreIdx, qTwist, 0.50f * w);
+          }
+        }
+
+        const int32_t hp = target_->nodes[handIdx].parent;
+        const glm::quat hpQ = (hp >= 0) ? worldQ[hp] : glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+        const glm::quat finalHandQ = (w >= 0.999f)
+          ? desiredHandWorldQ
+          : glm::normalize(glm::slerp(worldQ[handIdx], desiredHandWorldQ, w));
+        localR[handIdx] = glm::normalize(glm::inverse(hpQ) * finalHandQ);
+        recomputeWorld();
+      };
+
+      alignHandAndTwist(rFore, rHand, 1, rF_c, rP_c, holdW);
+      if (lFore >= 0 && lHand >= 0 && leftHoldW > 0.01f) {
+        alignHandAndTwist(lFore, lHand, 0, lF_c, lP_c, leftHoldW);
+      }
+
+      // Per-finger tactical grip & trigger-discipline curls
+      for (const auto& kv : fingerCurlByNode_) {
+        const int32_t bn = kv.first;
+        const FingerCurlInfo& fi = kv.second;
+        const float sideW = (fi.side == 1) ? holdW : leftHoldW;
+        if (sideW <= 0.01f) continue;
+
+        float curlRad = 0.0f;
+        if (fi.side == 1) {
+          // Right hand: index finger rests inside trigger guard, middle/ring/pinky wrap grip
+          if (fi.fingerKind == 1) {
+            const float segBase = (fi.segIdx == 0) ? 0.36f : (fi.segIdx == 1 ? 0.72f : 0.46f);
+            curlRad = (segBase + 0.24f * recoil) * sideW;
+          } else if (fi.fingerKind == 0) {
+            curlRad = 0.72f * fi.curlScale * sideW;
+          } else {
+            curlRad = 1.12f * fi.curlScale * sideW;
+          }
+        } else {
+          // Left hand: C-cradle on rifle handguard vs firm wrap on vertical foregrip / pistol cup
+          if (overlay->twoHandedWeapon && !overlay->hasVerticalForegrip) {
+            curlRad = ((fi.fingerKind == 0) ? 0.54f : 0.84f) * fi.curlScale * sideW;
+          } else {
+            curlRad = ((fi.fingerKind == 0) ? 0.46f : 1.06f) * fi.curlScale * sideW;
+          }
+        }
+        // Reset phalanx to rest local rotation before applying clean grip curl so source fist/open poses don't fight
+        const glm::quat grippedLocal = glm::normalize(target_->nodes[bn].restR * glm::angleAxis(curlRad, fi.localAxis));
+        localR[bn] = glm::normalize(glm::slerp(localR[bn], grippedLocal, sideW));
+      }
+    }
   }
 }
 

@@ -35,6 +35,11 @@ struct CharacterPoseOverlay {
   float koProgress = 0.0f;
   float crouchWeight = 0.0f;
   float airWeight = 0.0f;
+  bool hasVerticalForegrip = false;
+  glm::vec3 weaponForegripLocal{0.00f, 0.018f, 0.315f};
+  glm::vec3 weaponMagLocal{0.00f, -0.055f, 0.130f};
+  glm::vec3* outWeaponGripLocalPos = nullptr;
+  glm::quat* outWeaponLocalRot = nullptr;
 };
 
 /**
@@ -172,6 +177,7 @@ class CharacterAnimator {
   ) const;
 
   static std::string canonicalizeBoneName(const std::string& rawName);
+  float targetFacingYaw() const { return targetFacingYaw_; }
 
   struct AlignedTargetBind {
     std::vector<glm::quat> worldQ;
@@ -180,10 +186,27 @@ class CharacterAnimator {
   struct FingerCurlInfo {
     glm::vec3 localAxis{1.0f, 0.0f, 0.0f};
     float curlScale = 1.0f;
+    int side = 0;       // 0 = Left, 1 = Right
+    int fingerKind = 0; // 0 = Thumb, 1 = Index, 2 = Middle, 3 = Ring, 4 = Pinky
+    int segIdx = 0;     // 0 = MCP, 1 = PIP, 2 = DIP
+  };
+
+  struct HandBindBasis {
+    bool valid = false;
+    glm::mat3 restBasisRoot{1.0f};
+    glm::quat restWorldQ{1.0f, 0.0f, 0.0f, 0.0f};
   };
 
  private:
   const AlignedTargetBind& getOrBuildAlignedBind(const SourceClip& src) const;
+  std::string mapTargetCanonToSrc(const SourceClip& src, const std::string& targetCanon) const;
+
+  void applyProceduralIK(
+    std::vector<glm::vec3>& localT,
+    std::vector<glm::quat>& localR,
+    const std::vector<glm::vec3>& localS,
+    const CharacterPoseOverlay* overlay
+  ) const;
 
   void evaluateLayeredBlended(
     const SourceClip& lowerClip,
@@ -226,6 +249,8 @@ class CharacterAnimator {
   std::unordered_map<std::string, uint32_t> canonicalToSkinJoint_;
   std::vector<glm::vec4> skinJointBindOriginMesh_;
   std::unordered_map<int32_t, FingerCurlInfo> fingerCurlByNode_;
+  std::array<HandBindBasis, 2> handBind_{};
+  bool hasRocketboxFingerBases_ = false;
   mutable std::unordered_map<std::string, AlignedTargetBind> alignedBindCache_;
   int32_t targetHipsNode_ = -1;
   float targetHipHeight_ = 0.95f;

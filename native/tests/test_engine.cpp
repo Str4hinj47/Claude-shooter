@@ -1,5 +1,6 @@
 #include "westgate/AudioEngine.hpp"
 #include "westgate/CharacterAnimator.hpp"
+#include "westgate/CharacterTailor.hpp"
 #include "westgate/EngineTypes.hpp"
 #include "westgate/GameSession.hpp"
 #include "westgate/GameSettings.hpp"
@@ -1699,6 +1700,70 @@ int main() {
 
     std::printf("[PASS] GameSession full loop: %zu vehicles, %zu NPCs, driving/gunplay/contracts/sky/save OK\n",
                 session.vehicles().size(), session.npcs().size());
+  }
+
+  // 24. Julian Voss (business.glb) Savile Row PBR Tailoring + Two-Bone Weapon & Crouch IK
+  {
+    const std::filesystem::path pubDir = std::filesystem::path(WESTGATE_SOURCE_ROOT) / "public";
+    westgate::GltfModel bizBase;
+    std::string bizErr;
+    WG_CHECK(westgate::GltfAssetLoader::loadGlb((pubDir / "characters/business.glb").string(), bizBase, true, &bizErr));
+    westgate::CharacterTailor::polishBaseBusinessman(bizBase);
+
+    const auto& presets = westgate::CharacterTailor::suitPresets();
+    WG_CHECK(presets.size() == 10);
+
+    westgate::GltfModel noirModel, ivoryModel;
+    westgate::CharacterTailor::applyBusinessSuitTailoring(bizBase, noirModel, pubDir, "noir");
+    westgate::CharacterTailor::applyBusinessSuitTailoring(bizBase, ivoryModel, pubDir, "ivory");
+    WG_CHECK(noirModel.materials.size() >= 3 && ivoryModel.materials.size() >= 3);
+    WG_CHECK(noirModel.materials[0].metallicRoughnessTexIndex >= 0);
+    WG_CHECK(noirModel.materials[1].metallicRoughnessTexIndex >= 0);
+    WG_CHECK(noirModel.materials[2].doubleSided && noirModel.materials[2].alphaCutoff >= 0.35f);
+    // Verify Ivory suit body texture is tailored appreciably brighter than Signature Noir
+    const auto& noirAlb = noirModel.textures[noirModel.materials[0].baseColorTexIndex];
+    const auto& ivoryAlb = ivoryModel.textures[ivoryModel.materials[0].baseColorTexIndex];
+    WG_CHECK(noirAlb.width == 512 && ivoryAlb.width == 512);
+    uint64_t noirSum = 0, ivorySum = 0;
+    for (size_t i = 0; i < noirAlb.rgba8.size(); i += 4) {
+      noirSum += noirAlb.rgba8[i] + noirAlb.rgba8[i + 1] + noirAlb.rgba8[i + 2];
+      ivorySum += ivoryAlb.rgba8[i] + ivoryAlb.rgba8[i + 1] + ivoryAlb.rgba8[i + 2];
+    }
+    WG_CHECK(ivorySum > noirSum * 3);
+
+    // Verify Two-Bone Weapon IK + Rocketbox finger mapping on Julian Voss
+    westgate::CharacterAnimator vossAnim;
+    vossAnim.initForTarget(noirModel);
+    WG_CHECK(!bizBase.animations.empty());
+    westgate::CharacterAnimator::SourceClip retClip;
+    WG_CHECK(westgate::CharacterAnimator::buildSourceClip("Idle", bizBase, 0, true, retClip));
+
+    const auto mount = westgate::WeaponSystem3D::mountSpecForWeapon("carbine");
+    glm::vec3 solvedWeapPos(0.0f);
+    glm::quat solvedWeapRot(1.0f, 0.0f, 0.0f, 0.0f);
+    westgate::CharacterPoseOverlay ikOv{};
+    ikOv.weaponHoldWeight = 1.0f;
+    ikOv.aimWeight = 1.0f;
+    ikOv.twoHandedWeapon = true;
+    ikOv.hasVerticalForegrip = true;
+    ikOv.weaponForegripLocal = mount.underPos;
+    ikOv.weaponMagLocal = mount.magPos;
+    ikOv.outWeaponGripLocalPos = &solvedWeapPos;
+    ikOv.outWeaponLocalRot = &solvedWeapRot;
+
+    std::array<glm::mat4, westgate::kMaxSkinBones> pal{};
+    vossAnim.evaluateClip(retClip, 0.25f, pal, &ikOv);
+    WG_CHECK(std::isfinite(solvedWeapPos.x) && std::isfinite(solvedWeapPos.y) && std::isfinite(solvedWeapPos.z));
+
+    const glm::vec3 rHandPos = vossAnim.animatedBonePos("RightHand", pal, glm::vec3(0.0f));
+    const glm::vec3 lHandPos = vossAnim.animatedBonePos("LeftHand", pal, glm::vec3(0.0f));
+    const glm::vec3 foregripWorld = solvedWeapPos + solvedWeapRot * mount.underPos;
+    // Right wrist locked to pistol grip (~8 cm wrist-to-grip), left wrist locked to VFG (~10 cm wrist-to-VFG)
+    WG_CHECK(glm::length(rHandPos) > 0.5f && glm::length(lHandPos) > 0.5f);
+    WG_CHECK(glm::length(rHandPos - solvedWeapPos) < 0.13f);
+    WG_CHECK(glm::length(lHandPos - foregripWorld) < 0.13f);
+
+    std::printf("[PASS] Julian Voss (business.glb) 10 Savile Row Suits + Two-Bone Weapon/Crouch IK OK\n");
   }
 
   std::printf("ALL WESTGATE NATIVE C++20 ENGINE TESTS PASSED.\n");

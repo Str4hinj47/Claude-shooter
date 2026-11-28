@@ -358,6 +358,8 @@ bool GltfAssetLoader::loadGlb(const std::string& path, GltfModel& outModel, bool
     info.name = m.name ? m.name : "";
     info.emissiveFactor = glm::vec3(m.emissive_factor[0], m.emissive_factor[1], m.emissive_factor[2]);
     info.transparent = (m.alpha_mode == cgltf_alpha_mode_blend);
+    info.alphaCutoff = (m.alpha_mode == cgltf_alpha_mode_mask) ? (m.alpha_cutoff > 0.0f ? m.alpha_cutoff : 0.5f) : 0.0f;
+    info.doubleSided = (m.double_sided != 0);
     if (m.has_pbr_metallic_roughness) {
       const auto& p = m.pbr_metallic_roughness;
       info.baseColor = glm::vec4(p.base_color_factor[0], p.base_color_factor[1], p.base_color_factor[2], p.base_color_factor[3]);

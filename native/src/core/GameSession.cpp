@@ -263,31 +263,45 @@ glm::vec3 GameSession::weaponReticleColor(uint8_t idx, const char** outName) {
 glm::vec4 GameSession::suitTintColor(PlayerSuitPreset suit, const char** outName) {
   switch (suit) {
     case PlayerSuitPreset::VanguardObsidian:
-      if (outName) *outName = "Shadow Obsidian Rig";
-      return {0.82f, 0.86f, 0.92f, 1.0f};
+      if (outName) *outName = "Signature Noir Suit";
+      return {0.14f, 0.15f, 0.19f, 1.0f};
     case PlayerSuitPreset::VanguardUrban:
-      if (outName) *outName = "Urban Navy Tactical";
-      return {0.62f, 0.74f, 0.95f, 1.0f};
+      if (outName) *outName = "Savile Midnight Navy";
+      return {0.16f, 0.25f, 0.42f, 1.0f};
     case PlayerSuitPreset::VanguardCoyote:
-      if (outName) *outName = "Desert Coyote Plate";
-      return {1.05f, 0.92f, 0.72f, 1.0f};
+      if (outName) *outName = "Espresso Tailored";
+      return {0.32f, 0.22f, 0.17f, 1.0f};
     case PlayerSuitPreset::VanguardArctic:
-      if (outName) *outName = "Arctic Ghost Spec";
-      return {1.18f, 1.20f, 1.25f, 1.0f};
+      if (outName) *outName = "Riviera Ivory Linen";
+      return {0.86f, 0.83f, 0.76f, 1.0f};
     case PlayerSuitPreset::VanguardCrimson:
-      if (outName) *outName = "Crimson Syndicate";
-      return {1.10f, 0.62f, 0.64f, 1.0f};
+      if (outName) *outName = "Imperial Burgundy";
+      return {0.42f, 0.14f, 0.20f, 1.0f};
     case PlayerSuitPreset::IronPitBrawler:
-      if (outName) *outName = "Street Brawler Athletic";
-      return {1.0f, 1.0f, 1.0f, 1.0f};
+      if (outName) *outName = "Iron Pit Athletic";
+      return {0.84f, 0.22f, 0.22f, 1.0f};
     case PlayerSuitPreset::MidnightExecutive:
-      if (outName) *outName = "Midnight Slate Executive";
-      return {0.52f, 0.56f, 0.68f, 1.0f};
+      if (outName) *outName = "Continental Charcoal";
+      return {0.26f, 0.29f, 0.35f, 1.0f};
     case PlayerSuitPreset::EmeraldRanger:
-      if (outName) *outName = "OD Ranger Woodland";
-      return {0.66f, 0.88f, 0.68f, 1.0f};
+      if (outName) *outName = "Forest Syndicate";
+      return {0.15f, 0.30f, 0.23f, 1.0f};
   }
-  return {1.0f, 1.0f, 1.0f, 1.0f};
+  return {0.16f, 0.17f, 0.21f, 1.0f};
+}
+
+const char* GameSession::vossSuitPresetId(PlayerSuitPreset suit) {
+  switch (suit) {
+    case PlayerSuitPreset::VanguardObsidian: return "noir";
+    case PlayerSuitPreset::VanguardUrban:    return "midnight_navy";
+    case PlayerSuitPreset::VanguardCoyote:   return "espresso";
+    case PlayerSuitPreset::VanguardArctic:   return "ivory";
+    case PlayerSuitPreset::VanguardCrimson:  return "burgundy";
+    case PlayerSuitPreset::IronPitBrawler:   return "noir";
+    case PlayerSuitPreset::MidnightExecutive:return "charcoal";
+    case PlayerSuitPreset::EmeraldRanger:    return "emerald";
+  }
+  return "noir";
 }
 
 int GameSession::suitPriceUsd(PlayerSuitPreset suit) {
@@ -336,8 +350,8 @@ void GameSession::setWardrobeOpen(bool open) {
     gunsmithOpen_ = false;
     aiming_ = false;
     wardrobeYaw_ = 0.25f;
-    wardrobePitch_ = 0.06f;
-    wardrobeZoom_ = 2.45f;
+    wardrobePitch_ = 0.05f;
+    wardrobeZoom_ = 2.82f;
   }
 }
 
@@ -3903,7 +3917,7 @@ glm::vec3 GameSession::cameraPosition(const PlayerController& player) const {
       std::cos(ang) * std::cos(wardrobePitch_)
     );
     const glm::vec3 right = glm::normalize(glm::cross(-orbitDir, glm::vec3(0.0f, 1.0f, 0.0f)));
-    const glm::vec3 focus = player.position() + glm::vec3(0.0f, 1.02f, 0.0f);
+    const glm::vec3 focus = player.position() + glm::vec3(0.0f, 0.94f, 0.0f);
     return focus + orbitDir * wardrobeZoom_ + right * (wardrobeZoom_ * 0.24f);
   }
   if (activeVehicleIdx_ >= 0 && activeVehicleIdx_ < static_cast<int>(vehicles_.size())) {
@@ -3965,7 +3979,7 @@ glm::vec3 GameSession::cameraTarget(const PlayerController& player) const {
       std::cos(ang) * std::cos(wardrobePitch_)
     );
     const glm::vec3 right = glm::normalize(glm::cross(-orbitDir, glm::vec3(0.0f, 1.0f, 0.0f)));
-    return player.position() + glm::vec3(0.0f, 1.02f, 0.0f) + right * (wardrobeZoom_ * 0.24f);
+    return player.position() + glm::vec3(0.0f, 0.94f, 0.0f) + right * (wardrobeZoom_ * 0.24f);
   }
   if (activeVehicleIdx_ >= 0 && activeVehicleIdx_ < static_cast<int>(vehicles_.size())) {
     const auto& v = vehicles_[static_cast<size_t>(activeVehicleIdx_)];

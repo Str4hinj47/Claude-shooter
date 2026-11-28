@@ -1,0 +1,1854 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<title>Westgate Bay — Playable Character &amp; Weapon Preview</title>
+<style>
+  :root {
+    --bg: #0b0f17;
+    --panel: #0e1522;
+    --panel-border: rgba(76, 132, 184, 0.30);
+    --text: #eef4fc;
+    --muted: #8ea4c0;
+    --accent: #38bdf8;
+    --btn: rgba(25, 36, 54, 0.92);
+    --btn-hover: rgba(42, 60, 88, 0.98);
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+    font-size: 13px;
+  }
+
+  /* Responsive Split: Mobile / Narrow Portrait Iframe = Top 56% 3D Stage + Bottom 44% Control Deck */
+  #appRoot {
+    display: flex;
+    flex-direction: column;
+    width: 100vw;
+    height: 100vh;
+  }
+  #stagePane {
+    position: relative;
+    width: 100%;
+    height: 56vh;
+    min-height: 290px;
+    flex-shrink: 0;
+    background: radial-gradient(circle at 50% 44%, #1c2940 0%, #0a0f18 76%);
+    border-bottom: 1px solid var(--panel-border);
+    overflow: hidden;
+  }
+  #deckPane {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    background: var(--panel);
+    overflow: hidden;
+  }
+
+  /* Wide Desktop Layout (>= 980px): Left 3D Stage (62%) + Right Control Deck (38%) */
+  @media (min-width: 980px) {
+    #appRoot {
+      flex-direction: row;
+    }
+    #stagePane {
+      width: 62vw;
+      height: 100vh;
+      border-bottom: none;
+      border-right: 1px solid var(--panel-border);
+    }
+    #deckPane {
+      width: 38vw;
+      height: 100vh;
+    }
+  }
+
+  #glCanvas {
+    width: 100%;
+    height: 100%;
+    display: block;
+    touch-action: none;
+    cursor: grab;
+  }
+  #glCanvas:active { cursor: grabbing; }
+  #overlayCanvas {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+  }
+
+  /* Compact Floating Camera Row at top of 3D Stage */
+  .camStrip {
+    position: absolute;
+    top: 8px;
+    left: 8px;
+    right: 8px;
+    display: flex;
+    gap: 5px;
+    justify-content: center;
+    flex-wrap: wrap;
+    pointer-events: none;
+  }
+  .camStrip button {
+    pointer-events: auto;
+    padding: 5px 9px;
+    font-size: 11px;
+    border-radius: 6px;
+    background: rgba(11, 17, 27, 0.82);
+    backdrop-filter: blur(6px);
+  }
+
+  /* Compact Status Chip + Loading Indicator */
+  .hudChip {
+    position: absolute;
+    bottom: 44px;
+    left: 8px;
+    background: rgba(9, 14, 23, 0.76);
+    border: 1px solid rgba(100, 148, 200, 0.25);
+    border-radius: 6px;
+    padding: 4px 8px;
+    font-size: 10.5px;
+    color: #c7d9ee;
+    pointer-events: none;
+  }
+  .hudChip b { color: #7dd3fc; }
+  #loadingBadge {
+    position: absolute;
+    bottom: 44px;
+    right: 8px;
+    background: rgba(2, 132, 199, 0.92);
+    color: #fff;
+    font-size: 10.5px;
+    font-weight: 700;
+    padding: 4px 9px;
+    border-radius: 6px;
+    display: none;
+    pointer-events: none;
+  }
+
+  /* Slim Scrubber Bar docked at bottom of 3D Stage */
+  .scrubStrip {
+    position: absolute;
+    bottom: 6px;
+    left: 8px;
+    right: 8px;
+    background: rgba(10, 16, 26, 0.86);
+    border: 1px solid var(--panel-border);
+    border-radius: 8px;
+    padding: 5px 8px;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .scrubStrip button {
+    padding: 4px 8px;
+    font-size: 11px;
+    text-align: center;
+  }
+  #scrubber {
+    flex: 1;
+    min-width: 60px;
+    accent-color: var(--accent);
+    cursor: pointer;
+  }
+  #frameLabel {
+    font-family: monospace;
+    font-size: 10.5px;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+
+  /* Always-Visible Top Bar inside Control Deck: Weapon / No Weapon Toggle + Tabs */
+  .deckHeader {
+    padding: 9px 10px 7px;
+    background: rgba(8, 13, 21, 0.92);
+    border-bottom: 1px solid rgba(255,255,255,0.08);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+  .wepToggleRow {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+    background: rgba(16, 24, 38, 0.95);
+    padding: 4px;
+    border-radius: 8px;
+    border: 1px solid rgba(110, 150, 195, 0.25);
+  }
+  .wepToggleRow button {
+    text-align: center;
+    padding: 8px 6px;
+    font-size: 12px;
+    font-weight: 700;
+    border: 1px solid transparent;
+  }
+  .wepToggleRow button.active.noWep {
+    background: linear-gradient(135deg, #475569, #334155);
+    border-color: #cbd5e1;
+    color: #fff;
+  }
+  .wepToggleRow button.active.hasWep {
+    background: linear-gradient(135deg, #16a34a, #15803d);
+    border-color: #86efac;
+    color: #fff;
+    box-shadow: 0 0 12px rgba(34, 197, 94, 0.32);
+  }
+
+  .deckTabs {
+    display: grid;
+    grid-template-columns: 1fr 1fr 1fr;
+    gap: 6px;
+  }
+  .deckTabs button {
+    text-align: center;
+    padding: 7px 6px;
+    font-size: 11.5px;
+    font-weight: 700;
+    border-radius: 7px;
+  }
+
+  /* Scrollable Tab Content Area */
+  .deckBody {
+    flex: 1;
+    overflow-y: auto;
+    padding: 10px;
+    -webkit-overflow-scrolling: touch;
+  }
+  .tabPanel { display: none; flex-direction: column; gap: 12px; }
+  .tabPanel.active { display: flex; }
+
+  .secTitle {
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: #93c5fd;
+    margin-bottom: 6px;
+  }
+
+  button {
+    appearance: none;
+    border: 1px solid rgba(110, 150, 195, 0.24);
+    background: var(--btn);
+    color: var(--text);
+    border-radius: 7px;
+    padding: 8px 9px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    text-align: left;
+  }
+  button:hover { background: var(--btn-hover); }
+  button.active {
+    background: linear-gradient(135deg, #0284c7, #0369a1);
+    border-color: #7dd3fc;
+    color: #fff;
+    box-shadow: 0 0 10px rgba(56, 189, 248, 0.28);
+  }
+
+  .animGrid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
+    gap: 6px;
+  }
+  .animGrid button {
+    text-align: center;
+    padding: 9px 6px;
+  }
+
+  .weaponList {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .wepItem {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 10px 12px;
+  }
+  .wepItem .wTitle { font-size: 13px; font-weight: 700; }
+  .wepItem .wSub { font-size: 11px; color: #9fb4ce; margin-top: 2px; }
+  .wepItem.active .wSub { color: #e0f2fe; }
+  .badge {
+    font-size: 10px;
+    padding: 2px 7px;
+    border-radius: 5px;
+    background: rgba(255,255,255,0.14);
+    font-weight: 700;
+    white-space: nowrap;
+  }
+
+  .selectGrid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+  .selField {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .selField label {
+    font-size: 10.5px;
+    color: var(--muted);
+    font-weight: 600;
+  }
+  select {
+    width: 100%;
+    background: rgba(18, 27, 42, 0.96);
+    color: var(--text);
+    border: 1px solid rgba(110, 150, 195, 0.32);
+    border-radius: 6px;
+    padding: 7px 8px;
+    font-size: 12px;
+    outline: none;
+  }
+
+  .swatchRow {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .swatch {
+    width: 34px;
+    height: 28px;
+    border-radius: 6px;
+    border: 2px solid rgba(255,255,255,0.22);
+    padding: 0;
+  }
+  .swatch.active {
+    border-color: #fde047;
+    transform: scale(1.08);
+  }
+  .disabledBlock {
+    opacity: 0.42;
+    pointer-events: none;
+  }
+</style>
+</head>
+<body>
+<div id="appRoot">
+  <!-- TOP / LEFT: FULL-WIDTH UNOBSTRUCTED 3D PLAYABLE CHARACTER VIEWPORT -->
+  <section id="stagePane">
+    <canvas id="glCanvas"></canvas>
+    <canvas id="overlayCanvas"></canvas>
+
+    <div class="camStrip">
+      <button onclick="setCamPreset('studio')">3/4</button>
+      <button onclick="setCamPreset('front')">Front</button>
+      <button onclick="setCamPreset('right')">R-Side</button>
+      <button onclick="setCamPreset('left')">L-Side</button>
+      <button onclick="setCamPreset('closeup')">Zoom Hands</button>
+      <button onclick="setCamPreset('face')">Zoom Face</button>
+      <button onclick="setCamPreset('back')">Back</button>
+      <button id="btnBones" onclick="toggleBones()">Bones</button>
+    </div>
+
+    <div class="hudChip">
+      <b id="stClip">Idle</b> &bull; <span id="stWep">Vanguard M4A1-S</span> &bull; <span id="stFps">60 FPS</span>
+    </div>
+    <div id="loadingBadge">Syncing...</div>
+
+    <div class="scrubStrip">
+      <button id="btnPlay" onclick="togglePlay()">Pause</button>
+      <input type="range" id="scrubber" min="0" max="59" value="0" step="1" />
+      <span id="frameLabel">0.0s</span>
+      <button class="spdBtn" data-spd="0.25" onclick="setSpeed(0.25)">0.25x</button>
+      <button class="spdBtn" data-spd="0.5" onclick="setSpeed(0.5)">0.5x</button>
+      <button class="spdBtn active" data-spd="1" onclick="setSpeed(1.0)">1x</button>
+    </div>
+  </section>
+
+  <!-- BOTTOM / RIGHT: ALWAYS-VISIBLE WEAPON TOGGLE + TABBED ANIMATIONS & WEAPON CHOOSER -->
+  <section id="deckPane">
+    <div class="deckHeader">
+      <div class="wepToggleRow">
+        <button id="btnNoWeapon" class="noWep" onclick="setHasWeapon(false)">NO WEAPON</button>
+        <button id="btnHasWeapon" class="hasWep active" onclick="setHasWeapon(true)">WEAPON EQUIPPED</button>
+      </div>
+      <div class="deckTabs">
+        <button id="tabBtnAnim" class="active" onclick="switchTab('anim')">Animations (22)</button>
+        <button id="tabBtnWep" onclick="switchTab('wep')">Weapons (6)</button>
+        <button id="tabBtnRig" onclick="switchTab('rig')">Suits (10)</button>
+      </div>
+    </div>
+
+    <div class="deckBody">
+      <!-- TAB 1: ANIMATIONS -->
+      <div id="tabAnim" class="tabPanel active">
+        <div>
+          <div class="secTitle">Locomotion &amp; Movement</div>
+          <div class="animGrid" id="animGroupLoco"></div>
+        </div>
+        <div>
+          <div class="secTitle">Firearm Poses &amp; Actions</div>
+          <div class="animGrid" id="animGroupGun"></div>
+        </div>
+        <div>
+          <div class="secTitle">Hand-to-Hand / Iron Pit CQC</div>
+          <div class="animGrid" id="animGroupCqc"></div>
+        </div>
+      </div>
+
+      <!-- TAB 2: WEAPON CHOOSER LIST & ATTACHMENTS -->
+      <div id="tabWep" class="tabPanel">
+        <div id="weaponPanelBlock">
+          <div class="secTitle">Select Playable Weapon</div>
+          <div class="weaponList" id="weaponList"></div>
+
+          <div class="secTitle" style="margin-top: 12px;">Aim Stance &amp; Attachments</div>
+          <div class="selectGrid">
+            <div class="selField">
+              <label>Aim Mode</label>
+              <select id="selAim" onchange="onConfigChange()">
+                <option value="0">Hip / Low Ready</option>
+                <option value="1">Aim Down Sights (ADS)</option>
+              </select>
+            </div>
+            <div class="selField">
+              <label>Optic</label>
+              <select id="selOptic" onchange="onConfigChange()">
+                <option value="0">Iron Sights</option>
+                <option value="1" selected>Micro Red Dot</option>
+                <option value="2">Holo EOTech</option>
+                <option value="3">4x ACOG</option>
+                <option value="4">8x Sniper Scope</option>
+              </select>
+            </div>
+            <div class="selField">
+              <label>Muzzle</label>
+              <select id="selMuzzle" onchange="onConfigChange()">
+                <option value="0">Standard</option>
+                <option value="1" selected>Suppressor</option>
+                <option value="2">Compensator</option>
+                <option value="3">Osprey Box</option>
+                <option value="4">Thermal Wrap</option>
+              </select>
+            </div>
+            <div class="selField">
+              <label>Underbarrel</label>
+              <select id="selUnder" onchange="onConfigChange()">
+                <option value="0">Clean Rail</option>
+                <option value="1" selected>Vertical Grip</option>
+                <option value="2">PEQ-15 Laser</option>
+                <option value="3">Angled Grip</option>
+              </select>
+            </div>
+            <div class="selField">
+              <label>Magazine</label>
+              <select id="selMag" onchange="onConfigChange()">
+                <option value="0" selected>Standard Mag</option>
+                <option value="1">Extended Mag</option>
+                <option value="2">Drum Mag</option>
+              </select>
+            </div>
+            <div class="selField">
+              <label>Cerakote Finish</label>
+              <select id="selFinish" onchange="onConfigChange()">
+                <option value="0" selected>Obsidian Black</option>
+                <option value="1">Coyote Tan</option>
+                <option value="2">Arctic White</option>
+                <option value="3">Crimson Red</option>
+                <option value="4">24K Gold</option>
+                <option value="5">Titanium</option>
+                <option value="6">OD Olive</option>
+                <option value="7">Cobalt Blue</option>
+              </select>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 3: JULIAN VOSS BESPOKE SUITS & RIG -->
+      <div id="tabRig" class="tabPanel">
+        <div>
+          <div class="secTitle">Julian Voss — Savile Row Bespoke Tailoring</div>
+          <div class="weaponList" id="suitList"></div>
+        </div>
+        <div>
+          <div class="secTitle">Playable Rig Mode</div>
+          <div class="wepToggleRow">
+            <button id="btnRigVoss" class="active" onclick="setRig('voss')">Julian Voss (Tailored Suit)</button>
+            <button id="btnRigBrawler" onclick="setRig('brawler')">Iron Pit Bare-Knuckle</button>
+          </div>
+        </div>
+        <div style="font-size:11.5px; color:var(--muted); line-height:1.5;" id="stGripInfo">
+          Drag 1 finger (or mouse) on the 3D view to orbit 360&deg;. Pinch 2 fingers (or scroll wheel) to zoom in/out.
+        </div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<script>
+const ANIM_GROUPS = {
+  loco: [
+    { id: 'Idle',        label: 'Idle' },
+    { id: 'Walk',        label: 'Walk' },
+    { id: 'Run',         label: 'Run / Sprint' },
+    { id: 'CrouchIdle',  label: 'Crouch Idle' },
+    { id: 'CrouchWalk',  label: 'Crouch Walk' },
+    { id: 'Airborne',    label: 'Jump / Air' },
+  ],
+  gun: [
+    { id: 'WeaponIdle',  label: 'Weapon Ready' },
+    { id: 'AimStand',    label: 'ADS Aim (Stand)' },
+    { id: 'AimWalk',     label: 'ADS Aim (Walk)' },
+    { id: 'AimCrouch',   label: 'ADS Aim (Crouch)' },
+    { id: 'FireRecoil',  label: 'Fire Recoil' },
+    { id: 'Reload',      label: 'Tactical Reload' },
+  ],
+  cqc: [
+    { id: 'fight_idle',  label: 'Fight Stance' },
+    { id: 'jab',         label: 'Lead Jab' },
+    { id: 'cross',       label: 'Right Cross' },
+    { id: 'hook',        label: 'Left Hook' },
+    { id: 'uppercut',    label: 'Uppercut' },
+    { id: 'kick',        label: 'Roundhouse Kick' },
+    { id: 'block',       label: 'High Block' },
+    { id: 'dodge',       label: 'Slip / Dodge' },
+    { id: 'hit',         label: 'Hit Stagger' },
+    { id: 'knockdown',   label: 'Knockdown KO' },
+  ]
+};
+
+const WEAPONS = [
+  { slot: 1, name: 'Apex P226 9mm',    cal: '9x19mm Combat Service Pistol', grip: '2H Weaver' },
+  { slot: 6, name: 'Silverballer .45 SD', cal: '.45 ACP Custom Suppressed', grip: '2H Weaver' },
+  { slot: 2, name: 'Vanguard M4A1-S',  cal: '5.56x45mm Modular Carbine',    grip: '2H Rifle' },
+  { slot: 3, name: 'Spectre MP5-SD',   cal: '9mm Subsonic Tactical SMG',    grip: '2H SMG' },
+  { slot: 4, name: 'Breacher 870',     cal: '12-Gauge Pump Shotgun',        grip: '2H Pump' },
+  { slot: 5, name: 'Longbow AWM .338', cal: '.338 Lapua Marksman Rifle',    grip: '2H Marksman' },
+];
+
+const SUIT_PRESETS = [
+  { id: 'noir',          name: 'Signature Noir',       sub: 'Jet Black Wool · White Shirt · Crimson Tie',     suit: '#16181e', tie: '#9c1922', glove: 'Black Calfskin' },
+  { id: 'charcoal',      name: 'Continental Charcoal', sub: 'Charcoal Twill · Crisp White · Onyx Silk Tie',   suit: '#313640', tie: '#1a1d24', glove: 'Obsidian Leather' },
+  { id: 'midnight_navy', name: 'Savile Midnight',      sub: 'Midnight Navy · White Shirt · Silver Silk Tie',  suit: '#1b2b47', tie: '#8c96a6', glove: 'Espresso Leather' },
+  { id: 'all_black',     name: 'Shadow Tuxedo',        sub: 'Triple-Black Wool · Onyx Shirt · Satin Tie',     suit: '#121318', tie: '#0e0f13', glove: 'Matte Black' },
+  { id: 'burgundy',      name: 'Imperial Burgundy',    sub: 'Oxblood Twill · Warm Ivory · Black Silk Tie',    suit: '#521924', tie: '#15161b', glove: 'Oxblood Calfskin' },
+  { id: 'ivory',         name: 'Riviera Ivory',        sub: 'Cream Linen Suit · White Shirt · Espresso Tie',  suit: '#dcd4c4', tie: '#3c261b', glove: 'Cognac Leather' },
+  { id: 'slate',         name: 'Steel Graphite',       sub: 'Steel Grey Wool · Ice Blue Shirt · Navy Tie',    suit: '#5b6472', tie: '#18243a', glove: 'Black Calfskin' },
+  { id: 'emerald',       name: 'Forest Syndicate',     sub: 'Deep Emerald Twill · Cream Shirt · Gold Tie',    suit: '#1c382c', tie: '#9a7a3e', glove: 'Dark Walnut' },
+  { id: 'espresso',      name: 'Espresso Tailored',    sub: 'Dark Chocolate Wool · Ivory Shirt · Rust Tie',   suit: '#38271f', tie: '#8a3c20', glove: 'Saddle Brown' },
+  { id: 'cobalt',        name: 'Cobalt Executive',     sub: 'Royal Slate-Blue · White Shirt · Crimson Tie',   suit: '#243f66', tie: '#941c24', glove: 'Obsidian Leather' },
+];
+
+const state = {
+  rig: 'voss',
+  suitId: 'noir',
+  anim: 'Idle',
+  hasWeapon: true,
+  weaponSlot: 2,
+  aim: 0,
+  optic: 1,
+  muzzle: 1,
+  under: 1,
+  mag: 0,
+  finish: 0,
+  playing: true,
+  speed: 1.0,
+  showBones: false,
+  animTime: 0.0,
+  camYaw: 0.44,
+  camPitch: 0.11,
+  camDist: 2.95,
+  camTarget: [0.0, 0.96, 0.0],
+};
+
+function switchTab(tab) {
+  document.getElementById('tabAnim').classList.toggle('active', tab === 'anim');
+  document.getElementById('tabWep').classList.toggle('active', tab === 'wep');
+  document.getElementById('tabRig').classList.toggle('active', tab === 'rig');
+  document.getElementById('tabBtnAnim').classList.toggle('active', tab === 'anim');
+  document.getElementById('tabBtnWep').classList.toggle('active', tab === 'wep');
+  document.getElementById('tabBtnRig').classList.toggle('active', tab === 'rig');
+}
+
+function initUi() {
+  const makeAnimBtns = (containerId, list) => {
+    const el = document.getElementById(containerId);
+    list.forEach(item => {
+      const b = document.createElement('button');
+      b.textContent = item.label;
+      b.dataset.anim = item.id;
+      if (item.id === state.anim) b.classList.add('active');
+      b.onclick = () => selectAnim(item.id, item.label);
+      el.appendChild(b);
+    });
+  };
+  makeAnimBtns('animGroupLoco', ANIM_GROUPS.loco);
+  makeAnimBtns('animGroupGun',  ANIM_GROUPS.gun);
+  makeAnimBtns('animGroupCqc',  ANIM_GROUPS.cqc);
+
+  const wList = document.getElementById('weaponList');
+  WEAPONS.forEach(w => {
+    const b = document.createElement('button');
+    b.className = 'wepItem' + (w.slot === state.weaponSlot ? ' active' : '');
+    b.dataset.slot = w.slot;
+    b.innerHTML = `<div><div class="wTitle">${w.name}</div><div class="wSub">${w.cal}</div></div>
+                   <span class="badge">${w.grip}</span>`;
+    b.onclick = () => selectWeapon(w.slot);
+    wList.appendChild(b);
+  });
+
+  const sList = document.getElementById('suitList');
+  SUIT_PRESETS.forEach(s => {
+    const b = document.createElement('button');
+    b.className = 'wepItem' + (s.id === state.suitId ? ' active' : '');
+    b.dataset.suit = s.id;
+    b.innerHTML = `<div style="display:flex;align-items:center;gap:10px;">
+                     <span style="display:inline-flex;width:24px;height:24px;border-radius:5px;border:1.5px solid rgba(255,255,255,0.35);background:linear-gradient(135deg, ${s.suit} 62%, ${s.tie} 62%);flex-shrink:0;"></span>
+                     <div><div class="wTitle">${s.name}</div><div class="wSub">${s.sub}</div></div>
+                   </div>
+                   <span class="badge">${s.glove}</span>`;
+    b.onclick = () => selectSuit(s.id);
+    sList.appendChild(b);
+  });
+
+  document.getElementById('scrubber').addEventListener('input', (e) => {
+    if (!currentClip) return;
+    state.playing = false;
+    document.getElementById('btnPlay').textContent = 'Play';
+    const f = parseInt(e.target.value, 10);
+    state.animTime = (f / Math.max(1, currentClip.frameCount - 1)) * currentClip.durationSec;
+  });
+}
+
+function selectAnim(animId, label) {
+  state.anim = animId;
+  state.animTime = 0.0;
+  document.querySelectorAll('[data-anim]').forEach(b => {
+    b.classList.toggle('active', b.dataset.anim === animId);
+  });
+  document.getElementById('stClip').textContent = label || animId;
+  fetchAnimClip();
+}
+
+function setHasWeapon(flag) {
+  state.hasWeapon = flag;
+  document.getElementById('btnNoWeapon').classList.toggle('active', !flag);
+  document.getElementById('btnHasWeapon').classList.toggle('active', flag);
+  document.getElementById('weaponPanelBlock').classList.toggle('disabledBlock', !flag);
+  updateWeaponLabel();
+  fetchAnimClip();
+}
+
+function selectWeapon(slot) {
+  state.weaponSlot = slot;
+  if (!state.hasWeapon) {
+    setHasWeapon(true);
+  }
+  document.querySelectorAll('.wepItem').forEach(b => {
+    b.classList.toggle('active', parseInt(b.dataset.slot, 10) === slot);
+  });
+  updateWeaponLabel();
+  fetchAnimClip();
+}
+
+function updateWeaponLabel() {
+  if (!state.hasWeapon) {
+    document.getElementById('stWep').textContent = 'No Weapon';
+  } else {
+    const w = WEAPONS.find(x => x.slot === state.weaponSlot);
+    document.getElementById('stWep').textContent = w ? w.name : 'Weapon';
+  }
+}
+
+function onConfigChange() {
+  state.aim    = parseInt(document.getElementById('selAim').value, 10);
+  state.optic  = parseInt(document.getElementById('selOptic').value, 10);
+  state.muzzle = parseInt(document.getElementById('selMuzzle').value, 10);
+  state.under  = parseInt(document.getElementById('selUnder').value, 10);
+  state.mag    = parseInt(document.getElementById('selMag').value, 10);
+  state.finish = parseInt(document.getElementById('selFinish').value, 10);
+  fetchAnimClip();
+}
+
+async function setRig(rigName) {
+  state.rig = rigName;
+  document.getElementById('btnRigVoss').classList.toggle('active', rigName === 'voss');
+  document.getElementById('btnRigBrawler').classList.toggle('active', rigName === 'brawler');
+  await ensureRigLoaded(rigName);
+  if (rigName === 'voss') {
+    await applySuitPresetGpu(state.suitId);
+  }
+  await fetchAnimClip();
+}
+
+let suitReqToken = 0;
+async function selectSuit(suitId) {
+  state.suitId = suitId;
+  document.querySelectorAll('[data-suit]').forEach(el => {
+    el.classList.toggle('active', el.dataset.suit === suitId);
+  });
+  if (state.rig !== 'voss') {
+    await setRig('voss');
+    return;
+  }
+  await applySuitPresetGpu(suitId);
+}
+
+async function applySuitPresetGpu(suitId) {
+  const rigObj = rigGpuCache['voss'];
+  if (!rigObj || !rigObj.parts.length) return;
+  const token = ++suitReqToken;
+  document.getElementById('loadingBadge').style.display = 'block';
+  const res = await fetch(`api/suit.bin?suit=${encodeURIComponent(suitId)}`);
+  const buf = await res.arrayBuffer();
+  if (token !== suitReqToken) return;
+  const dv = new DataView(buf);
+  let off = 0;
+  const magic = dv.getUint32(off, true); off += 4;
+  if (magic !== 0x53555431) return;
+  const matIdx = dv.getUint32(off, true); off += 4;
+  const readTex = async () => {
+    const len = dv.getUint32(off, true); off += 4;
+    const bytes = new Uint8Array(buf, off, len);
+    off += len + ((4 - (len % 4)) % 4);
+    return await decodePngToTex(bytes);
+  };
+  const newAlb  = await readTex();
+  const newNorm = await readTex();
+  const newOrm  = await readTex();
+  if (token !== suitReqToken) {
+    gl.deleteTexture(newAlb); gl.deleteTexture(newNorm); gl.deleteTexture(newOrm);
+    return;
+  }
+  const part = rigObj.parts[0];
+  const mat = part.materials[matIdx];
+  if (mat) {
+    const swapSlot = (idx, newTex) => {
+      if (idx >= 0 && part.textures[idx]) gl.deleteTexture(part.textures[idx]);
+      if (idx >= 0) {
+        part.textures[idx] = newTex;
+        return idx;
+      }
+      part.textures.push(newTex);
+      return part.textures.length - 1;
+    };
+    mat.albIdx = swapSlot(mat.albIdx, newAlb);
+    mat.nrmIdx = swapSlot(mat.nrmIdx, newNorm);
+    mat.mrIdx  = swapSlot(mat.mrIdx,  newOrm);
+  }
+  document.getElementById('loadingBadge').style.display = 'none';
+}
+
+function togglePlay() {
+  state.playing = !state.playing;
+  document.getElementById('btnPlay').textContent = state.playing ? 'Pause' : 'Play';
+}
+
+function setSpeed(s) {
+  state.speed = s;
+  document.querySelectorAll('.spdBtn').forEach(b => {
+    b.classList.toggle('active', Math.abs(parseFloat(b.dataset.spd) - s) < 0.01);
+  });
+}
+
+function toggleBones() {
+  state.showBones = !state.showBones;
+  document.getElementById('btnBones').classList.toggle('active', state.showBones);
+  if (!state.showBones && ctx2d) {
+    ctx2d.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
+  }
+}
+
+function setCamPreset(p) {
+  if (p === 'studio')  { state.camYaw = 0.44;  state.camPitch = 0.11; state.camDist = 2.95; state.camTarget = [0, 0.96, 0]; }
+  if (p === 'front')   { state.camYaw = 0.0;   state.camPitch = 0.09; state.camDist = 2.90; state.camTarget = [0, 0.96, 0]; }
+  if (p === 'right')   { state.camYaw = 1.48;  state.camPitch = 0.10; state.camDist = 2.75; state.camTarget = [0, 1.00, 0.06]; }
+  if (p === 'left')    { state.camYaw = -1.48; state.camPitch = 0.10; state.camDist = 2.75; state.camTarget = [0, 1.00, 0.06]; }
+  if (p === 'closeup') { state.camYaw = 0.62;  state.camPitch = 0.10; state.camDist = 1.12; state.camTarget = [-0.04, 1.32, 0.24]; }
+  if (p === 'face')    { state.camYaw = 0.24;  state.camPitch = 0.05; state.camDist = 0.78; state.camTarget = [0, 1.56, 0.02]; }
+  if (p === 'back')    { state.camYaw = 3.1416;state.camPitch = 0.12; state.camDist = 2.95; state.camTarget = [0, 0.96, 0]; }
+}
+
+// ============================================================================
+// WebGL2 Shaders — Exact Skinning & PBR Match to native/shaders/westgate.wgsl
+// ============================================================================
+const canvas = document.getElementById('glCanvas');
+const overlayCanvas = document.getElementById('overlayCanvas');
+const ctx2d = overlayCanvas.getContext('2d');
+const gl = canvas.getContext('webgl2', { antialias: true, alpha: false, depth: true });
+
+const VS_SKINNED = `#version 300 es
+precision highp float;
+precision highp int;
+layout(location = 0) in vec3 inPos;
+layout(location = 1) in vec3 inNorm;
+layout(location = 2) in vec2 inUv;
+layout(location = 3) in vec3 inCol;
+layout(location = 4) in vec4 inJoints;
+layout(location = 5) in vec4 inWeights;
+
+uniform mat4 uViewProj;
+uniform mat4 uModel;
+uniform vec4 uTint;
+uniform highp sampler2D uBoneTex;
+
+out vec3 vWorldPos;
+out vec3 vNorm;
+out vec2 vUv;
+out vec3 vCol;
+
+mat4 fetchBone(float idx) {
+  int y = clamp(int(idx + 0.5), 0, 95);
+  vec4 c0 = texelFetch(uBoneTex, ivec2(0, y), 0);
+  vec4 c1 = texelFetch(uBoneTex, ivec2(1, y), 0);
+  vec4 c2 = texelFetch(uBoneTex, ivec2(2, y), 0);
+  vec4 c3 = texelFetch(uBoneTex, ivec2(3, y), 0);
+  return mat4(c0, c1, c2, c3);
+}
+
+void main() {
+  mat4 b0 = fetchBone(inJoints.x);
+  mat4 b1 = fetchBone(inJoints.y);
+  mat4 b2 = fetchBone(inJoints.z);
+  mat4 b3 = fetchBone(inJoints.w);
+
+  vec4 bindPos = vec4(inPos, 1.0);
+  vec3 skinnedPos = ((b0 * bindPos) * inWeights.x
+                   + (b1 * bindPos) * inWeights.y
+                   + (b2 * bindPos) * inWeights.z
+                   + (b3 * bindPos) * inWeights.w).xyz;
+
+  vec3 skinnedNorm = (mat3(b0) * inNorm) * inWeights.x
+                   + (mat3(b1) * inNorm) * inWeights.y
+                   + (mat3(b2) * inNorm) * inWeights.z
+                   + (mat3(b3) * inNorm) * inWeights.w;
+
+  vec3 wp = (uModel * vec4(skinnedPos, 1.0)).xyz;
+  mat3 nm = mat3(uModel[0].xyz, uModel[1].xyz, uModel[2].xyz);
+  vWorldPos = wp;
+  vNorm = normalize(nm * skinnedNorm);
+  vUv = inUv;
+  vCol = inCol * uTint.rgb;
+  gl_Position = uViewProj * vec4(wp, 1.0);
+}`;
+
+const VS_BODY_STATIC = `#version 300 es
+precision highp float;
+layout(location = 0) in vec3 inPos;
+layout(location = 1) in vec3 inNorm;
+layout(location = 2) in vec2 inUv;
+layout(location = 3) in vec3 inCol;
+
+uniform mat4 uViewProj;
+uniform mat4 uModel;
+uniform vec4 uTint;
+
+out vec3 vWorldPos;
+out vec3 vNorm;
+out vec2 vUv;
+out vec3 vCol;
+
+void main() {
+  vec3 wp = (uModel * vec4(inPos, 1.0)).xyz;
+  mat3 nm = mat3(uModel[0].xyz, uModel[1].xyz, uModel[2].xyz);
+  vWorldPos = wp;
+  vNorm = normalize(nm * inNorm);
+  vUv = inUv;
+  vCol = inCol * uTint.rgb;
+  gl_Position = uViewProj * vec4(wp, 1.0);
+}`;
+
+const VS_WEAPON = `#version 300 es
+precision highp float;
+layout(location = 0) in vec3 inPos;
+layout(location = 1) in vec3 inNorm;
+layout(location = 2) in vec2 inUv;
+layout(location = 3) in vec3 inCol;
+
+uniform mat4 uViewProj;
+uniform vec3 uInstPos;
+uniform vec4 uInstQuat;
+uniform vec3 uInstScale;
+uniform vec3 uInstCol;
+
+out vec3 vWorldPos;
+out vec3 vNorm;
+out vec2 vUv;
+out vec3 vCol;
+
+vec3 rotateByQuat(vec3 v, vec4 q) {
+  vec3 t = 2.0 * cross(q.xyz, v);
+  return v + q.w * t + cross(q.xyz, t);
+}
+
+void main() {
+  vec3 scaled = inPos * uInstScale;
+  vec3 wp = rotateByQuat(scaled, uInstQuat) + uInstPos;
+  vWorldPos = wp;
+  vNorm = normalize(rotateByQuat(inNorm, uInstQuat));
+  vUv = inUv;
+  vCol = inCol * uInstCol;
+  gl_Position = uViewProj * vec4(wp, 1.0);
+}`;
+
+const FS_PBR = `#version 300 es
+precision highp float;
+precision highp int;
+in vec3 vWorldPos;
+in vec3 vNorm;
+in vec2 vUv;
+in vec3 vCol;
+
+uniform vec3 uCamPos;
+uniform vec4 uBaseFactor;
+uniform vec3 uPbrEmissive;
+uniform float uAlphaCutoff;
+uniform sampler2D uAlbedoMap;
+uniform sampler2D uNormalMap;
+uniform sampler2D uOrmMap;
+uniform int uIsWeapon;
+
+out vec4 fragColor;
+
+vec3 acesFilm(vec3 x) {
+  return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+}
+
+vec3 evalLight(vec3 N, vec3 V, vec3 L, vec3 lightCol, vec3 albedo, vec3 F0, float rough, float metal) {
+  vec3 H = normalize(V + L);
+  float ndl = max(dot(N, L), 0.0);
+  float ndv = max(dot(N, V), 0.001);
+  float ndh = max(dot(N, H), 0.0);
+  float hdv = max(dot(H, V), 0.0);
+
+  float a = rough * rough;
+  float a2 = a * a;
+  float denom = ndh * ndh * (a2 - 1.0) + 1.0;
+  float D = a2 / max(3.14159265 * denom * denom, 0.00001);
+  float k = ((rough + 1.0) * (rough + 1.0)) * 0.125;
+  float G = (ndv / (ndv * (1.0 - k) + k)) * (ndl / (ndl * (1.0 - k) + k));
+  vec3 F = F0 + (1.0 - F0) * pow(1.0 - hdv, 5.0);
+
+  vec3 spec = (D * G * F) / max(4.0 * ndv * ndl, 0.0001);
+  vec3 kD = (vec3(1.0) - F) * (1.0 - metal);
+  return (kD * albedo * 0.318309886 + spec) * lightCol * ndl;
+}
+
+void main() {
+  vec4 texCol = texture(uAlbedoMap, vUv);
+  vec3 nSample = texture(uNormalMap, vUv).xyz * 2.0 - 1.0;
+  vec3 orm = texture(uOrmMap, vUv).rgb;
+  vec3 dp1 = dFdx(vWorldPos);
+  vec3 dp2 = dFdy(vWorldPos);
+  vec2 duv1 = dFdx(vUv);
+  vec2 duv2 = dFdy(vUv);
+
+  if (uAlphaCutoff > 0.01 && texCol.a < uAlphaCutoff) {
+    discard;
+  }
+
+  vec3 albedo = pow(max(texCol.rgb, vec3(0.001)), vec3(2.2)) * vCol * uBaseFactor.rgb;
+
+  vec3 N = normalize(gl_FrontFacing ? vNorm : -vNorm);
+  vec3 dp2perp = cross(dp2, N);
+  vec3 dp1perp = cross(N, dp1);
+  vec3 T = dp2perp * duv1.x + dp1perp * duv2.x;
+  vec3 B = dp2perp * duv1.y + dp1perp * duv2.y;
+  float maxTB = max(dot(T, T), dot(B, B));
+  if (maxTB > 0.000001) {
+    float invmax = inversesqrt(maxTB);
+    mat3 tbn = mat3(T * invmax, B * invmax, N);
+    N = normalize(tbn * normalize(vec3(nSample.xy * 0.85, max(0.25, nSample.z))));
+  }
+
+  float ao = (uIsWeapon == 1) ? mix(1.0, orm.r, 0.7) : 1.0;
+  float rough = clamp((uIsWeapon == 1) ? uPbrEmissive.y * mix(0.75, 1.25, orm.g) : uPbrEmissive.y * orm.g, 0.08, 0.96);
+  float metal = clamp((uIsWeapon == 1) ? uPbrEmissive.x * mix(0.75, 1.15, orm.b) : uPbrEmissive.x * orm.b, 0.0, 1.0);
+
+  vec3 V = normalize(uCamPos - vWorldPos);
+  vec3 F0 = mix(vec3(0.04), albedo, metal);
+
+  vec3 Lo = evalLight(N, V, normalize(vec3(0.55, 0.72, 0.58)),  vec3(2.65, 2.52, 2.36), albedo, F0, rough, metal)
+          + evalLight(N, V, normalize(vec3(-0.68, 0.42, 0.44)), vec3(0.95, 1.12, 1.42), albedo, F0, rough, metal)
+          + evalLight(N, V, normalize(vec3(-0.15, 0.55, -0.82)),vec3(0.85, 1.35, 1.75), albedo, F0, rough, metal);
+
+  vec3 skyAmb = mix(vec3(0.08, 0.10, 0.14), vec3(0.22, 0.27, 0.36), N.y * 0.5 + 0.5);
+  vec3 envSpec = mix(vec3(0.11, 0.14, 0.19), vec3(0.38, 0.46, 0.58), max(reflect(-V, N).y, 0.0));
+  vec3 ambient = (skyAmb * albedo * (1.0 - metal * 0.75) + envSpec * F0 * (1.0 - rough * 0.65)) * ao;
+
+  vec3 color = ambient + Lo + albedo * uPbrEmissive.z * 2.4;
+  color = pow(acesFilm(color), vec3(0.45454545));
+  fragColor = vec4(color, 1.0);
+}`;
+
+const VS_GRID = `#version 300 es
+precision highp float;
+layout(location = 0) in vec3 inPos;
+uniform mat4 uViewProj;
+out vec3 vWorldPos;
+void main() {
+  vWorldPos = inPos;
+  gl_Position = uViewProj * vec4(inPos, 1.0);
+}`;
+
+const FS_GRID = `#version 300 es
+precision highp float;
+in vec3 vWorldPos;
+out vec4 fragColor;
+void main() {
+  vec2 p = vWorldPos.xz;
+  float dist = length(p);
+  if (dist > 4.5) discard;
+  vec2 g1 = abs(fract(p * 2.0 - 0.5) - 0.5) / fwidth(p * 2.0);
+  float lineMinor = 1.0 - min(min(g1.x, g1.y), 1.0);
+  vec2 g2 = abs(fract(p - 0.5) - 0.5) / fwidth(p);
+  float lineMajor = 1.0 - min(min(g2.x, g2.y), 1.0);
+
+  float contact = exp(-dot(p, p) * 10.5) * 0.62;
+  float fade = clamp(1.0 - dist / 4.2, 0.0, 1.0);
+
+  vec3 base = vec3(0.055, 0.075, 0.11) * (1.0 - contact);
+  vec3 col = base
+           + vec3(0.10, 0.18, 0.28) * lineMinor * 0.35 * fade
+           + vec3(0.20, 0.42, 0.65) * lineMajor * 0.55 * fade;
+  fragColor = vec4(col, fade * 0.92);
+}`;
+
+const shaderDiagLogs = [];
+function compileProg(vsSrc, fsSrc, name, silentOnFail = false) {
+  const vs = gl.createShader(gl.VERTEX_SHADER);
+  gl.shaderSource(vs, vsSrc); gl.compileShader(vs);
+  if (!gl.getShaderParameter(vs, gl.COMPILE_STATUS)) {
+    const err = gl.getShaderInfoLog(vs) || 'VS compile failed';
+    shaderDiagLogs.push(`VS(${name}): ${err}`);
+    console.warn('VS ' + name + ':', err);
+    if (!silentOnFail) {
+      document.getElementById('loadingBadge').style.display = 'block';
+      document.getElementById('loadingBadge').textContent = 'VS Err: ' + err;
+    }
+    return null;
+  }
+  const fs = gl.createShader(gl.FRAGMENT_SHADER);
+  gl.shaderSource(fs, fsSrc); gl.compileShader(fs);
+  if (!gl.getShaderParameter(fs, gl.COMPILE_STATUS)) {
+    const err = gl.getShaderInfoLog(fs) || 'FS compile failed';
+    shaderDiagLogs.push(`FS(${name}): ${err}`);
+    console.warn('FS ' + name + ':', err);
+    if (!silentOnFail) {
+      document.getElementById('loadingBadge').style.display = 'block';
+      document.getElementById('loadingBadge').textContent = 'FS Err: ' + err;
+    }
+    return null;
+  }
+  const p = gl.createProgram();
+  gl.attachShader(p, vs); gl.attachShader(p, fs); gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+    const err = gl.getProgramInfoLog(p) || 'Program link failed';
+    shaderDiagLogs.push(`LINK(${name}): ${err}`);
+    console.warn('LINK ' + name + ':', err);
+    if (!silentOnFail) {
+      document.getElementById('loadingBadge').style.display = 'block';
+      document.getElementById('loadingBadge').textContent = 'Link Err: ' + err;
+    }
+    return null;
+  }
+  return p;
+}
+
+const progSkinned    = compileProg(VS_SKINNED,     FS_PBR,  'SkinnedTex', true);
+const progBodyStatic = compileProg(VS_BODY_STATIC, FS_PBR,  'BodyStatic', false);
+const progWeapon     = compileProg(VS_WEAPON,      FS_PBR,  'Weapon',     false);
+const progGrid       = compileProg(VS_GRID,        FS_GRID, 'Grid',       false);
+
+function makeSolidTex(r, g, b, a) {
+  const t = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([r, g, b, a]));
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  return t;
+}
+const texWhite = makeSolidTex(255, 255, 255, 255);
+const texFlatNorm = makeSolidTex(128, 128, 255, 255);
+
+// RGBA32F Bone Matrix Texture (4 cols x 96 bones = 100% WebGL2 Core, zero uniform array limits)
+const BONE_TEX_W = 4;
+const BONE_TEX_H = 96;
+const boneTexData = new Float32Array(BONE_TEX_W * BONE_TEX_H * 4);
+const boneTex = gl.createTexture();
+gl.bindTexture(gl.TEXTURE_2D, boneTex);
+gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_BASE_LEVEL, 0);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, 0);
+gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, BONE_TEX_W, BONE_TEX_H, 0, gl.RGBA, gl.FLOAT, boneTexData);
+
+// Self-verify GPU Bone-Texture Skinning on the actual mobile GPU at boot; auto-fallback to CPU skinning if needed
+function verifyGpuBoneSkinning() {
+  if (!progSkinned) return false;
+  while (gl.getError() !== gl.NO_ERROR) {}
+  boneTexData.fill(0);
+  boneTexData[0] = 1; boneTexData[5] = 1; boneTexData[10] = 1; boneTexData[15] = 1;
+  gl.activeTexture(gl.TEXTURE3);
+  gl.bindTexture(gl.TEXTURE_2D, boneTex);
+  gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, BONE_TEX_W, BONE_TEX_H, gl.RGBA, gl.FLOAT, boneTexData);
+
+  const testVao = gl.createVertexArray();
+  const testVbo = gl.createBuffer();
+  gl.bindVertexArray(testVao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, testVbo);
+  const tv = new Float32Array([
+    -1, -1, 0,  0, 0, 1,  0.5, 0.5,  1, 1, 1,  0, 0, 0, 0,  1, 0, 0, 0,
+     3, -1, 0,  0, 0, 1,  0.5, 0.5,  1, 1, 1,  0, 0, 0, 0,  1, 0, 0, 0,
+    -1,  3, 0,  0, 0, 1,  0.5, 0.5,  1, 1, 1,  0, 0, 0, 0,  1, 0, 0, 0,
+  ]);
+  gl.bufferData(gl.ARRAY_BUFFER, tv, gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 76, 0);
+  gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 76, 12);
+  gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 2, gl.FLOAT, false, 76, 24);
+  gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 3, gl.FLOAT, false, 76, 32);
+  gl.enableVertexAttribArray(4); gl.vertexAttribPointer(4, 4, gl.FLOAT, false, 76, 44);
+  gl.enableVertexAttribArray(5); gl.vertexAttribPointer(5, 4, gl.FLOAT, false, 76, 60);
+
+  canvas.width = 4; canvas.height = 4;
+  gl.viewport(0, 0, 4, 4);
+  gl.clearColor(0, 0, 0, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  const idMat = new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]);
+  gl.useProgram(progSkinned);
+  gl.uniformMatrix4fv(gl.getUniformLocation(progSkinned, 'uViewProj'), false, idMat);
+  gl.uniformMatrix4fv(gl.getUniformLocation(progSkinned, 'uModel'), false, idMat);
+  gl.uniform4f(gl.getUniformLocation(progSkinned, 'uTint'), 1, 1, 1, 1);
+  gl.uniform4f(gl.getUniformLocation(progSkinned, 'uBaseFactor'), 1, 1, 1, 1);
+  gl.uniform3f(gl.getUniformLocation(progSkinned, 'uPbrEmissive'), 0.05, 0.5, 0.0);
+  gl.uniform1f(gl.getUniformLocation(progSkinned, 'uAlphaCutoff'), 0.0);
+  gl.uniform3f(gl.getUniformLocation(progSkinned, 'uCamPos'), 0, 0, 3);
+  gl.uniform1i(gl.getUniformLocation(progSkinned, 'uIsWeapon'), 0);
+  gl.uniform1i(gl.getUniformLocation(progSkinned, 'uAlbedoMap'), 0);
+  gl.uniform1i(gl.getUniformLocation(progSkinned, 'uNormalMap'), 1);
+  gl.uniform1i(gl.getUniformLocation(progSkinned, 'uOrmMap'), 2);
+  gl.uniform1i(gl.getUniformLocation(progSkinned, 'uBoneTex'), 3);
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, texWhite);
+  gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, texFlatNorm);
+  gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, texWhite);
+  gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, boneTex);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+  const px = new Uint8Array(4);
+  gl.readPixels(1, 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+  const err = gl.getError();
+  gl.bindVertexArray(null);
+  gl.deleteBuffer(testVbo);
+  gl.deleteVertexArray(testVao);
+  const passed = (err === gl.NO_ERROR) && (px[0] > 15 || px[1] > 15 || px[2] > 15);
+  if (!passed) shaderDiagLogs.push(`SelfTestFailed(err=${err},px=${px[0]},${px[1]},${px[2]})`);
+  return passed;
+}
+let useCpuSkin = !verifyGpuBoneSkinning();
+
+async function decodePngToTex(u8Bytes) {
+  const blob = new Blob([u8Bytes], { type: 'image/png' });
+  const bmp = await createImageBitmap(blob);
+  const t = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, bmp);
+  gl.generateMipmap(gl.TEXTURE_2D);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+  bmp.close();
+  return t;
+}
+
+const gridVao = gl.createVertexArray();
+gl.bindVertexArray(gridVao);
+const gridVbo = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, gridVbo);
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
+  -5, 0, -5,   5, 0, -5,   5, 0, 5,
+  -5, 0, -5,   5, 0,  5,  -5, 0, 5
+]), gl.STATIC_DRAW);
+gl.enableVertexAttribArray(0);
+gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 12, 0);
+gl.bindVertexArray(null);
+
+const rigGpuCache = {};
+let weaponGpu = null;
+let currentClip = null;
+let animReqToken = 0;
+
+async function ensureRigLoaded(rigName) {
+  if (rigGpuCache[rigName]) return rigGpuCache[rigName];
+  document.getElementById('loadingBadge').style.display = 'block';
+  const res = await fetch(`api/rig.bin?rig=${encodeURIComponent(rigName)}`);
+  const buf = await res.arrayBuffer();
+  const dv = new DataView(buf);
+  let off = 0;
+  const magic = dv.getUint32(off, true); off += 4;
+  if (magic !== 0x52494731) throw new Error('Bad RIG1 magic');
+  const partCount = dv.getUint32(off, true); off += 4;
+  const modelYawOffset = dv.getFloat32(off, true); off += 4;
+
+  const parts = [];
+  for (let mi = 0; mi < partCount; ++mi) {
+    const defaultTint = [
+      dv.getFloat32(off, true), dv.getFloat32(off + 4, true),
+      dv.getFloat32(off + 8, true), dv.getFloat32(off + 12, true)
+    ]; off += 16;
+
+    const texCount = dv.getUint32(off, true); off += 4;
+    const textures = [];
+    for (let ti = 0; ti < texCount; ++ti) {
+      const len = dv.getUint32(off, true); off += 4;
+      const bytes = new Uint8Array(buf, off, len);
+      off += len + ((4 - (len % 4)) % 4);
+      textures.push(await decodePngToTex(bytes));
+    }
+
+    const matCount = dv.getUint32(off, true); off += 4;
+    const materials = [];
+    for (let mti = 0; mti < matCount; ++mti) {
+      const baseColor = [
+        dv.getFloat32(off, true), dv.getFloat32(off + 4, true),
+        dv.getFloat32(off + 8, true), dv.getFloat32(off + 12, true)
+      ]; off += 16;
+      const metallic = dv.getFloat32(off, true); off += 4;
+      const roughness = dv.getFloat32(off, true); off += 4;
+      const alphaCutoff = dv.getFloat32(off, true); off += 4;
+      const doubleSided = dv.getUint32(off, true) !== 0; off += 4;
+      const albIdx = dv.getInt32(off, true); off += 4;
+      const nrmIdx = dv.getInt32(off, true); off += 4;
+      const mrIdx  = dv.getInt32(off, true); off += 4;
+      const emIdx  = dv.getInt32(off, true); off += 4;
+      materials.push({ baseColor, metallic, roughness, alphaCutoff, doubleSided, albIdx, nrmIdx, mrIdx, emIdx });
+    }
+
+    const primCount = dv.getUint32(off, true); off += 4;
+    const prims = [];
+    for (let pi = 0; pi < primCount; ++pi) {
+      const matIdx = dv.getInt32(off, true); off += 4;
+      const vCount = dv.getUint32(off, true); off += 4;
+      const iCount = dv.getUint32(off, true); off += 4;
+      const vByteLen = vCount * 76;
+      const vBuf = buf.slice(off, off + vByteLen); off += vByteLen;
+      const iData = new Uint32Array(buf.slice(off, off + iCount * 4)); off += iCount * 4;
+
+      const rawU32 = new Uint32Array(vBuf);
+      const rawF32 = new Float32Array(vBuf);
+      const srcPosNorm = new Float32Array(vCount * 6);
+      const srcJoints  = new Uint16Array(vCount * 4);
+      const srcWeights = new Float32Array(vCount * 4);
+      const cpuVerts   = new Float32Array(vCount * 11);
+
+      for (let vi = 0; vi < vCount; ++vi) {
+        const b = vi * 19;
+        const j0 = Math.min(95, rawU32[b + 11]);
+        const j1 = Math.min(95, rawU32[b + 12]);
+        const j2 = Math.min(95, rawU32[b + 13]);
+        const j3 = Math.min(95, rawU32[b + 14]);
+
+        const pn = vi * 6;
+        srcPosNorm[pn + 0] = rawF32[b + 0];
+        srcPosNorm[pn + 1] = rawF32[b + 1];
+        srcPosNorm[pn + 2] = rawF32[b + 2];
+        srcPosNorm[pn + 3] = rawF32[b + 3];
+        srcPosNorm[pn + 4] = rawF32[b + 4];
+        srcPosNorm[pn + 5] = rawF32[b + 5];
+
+        const jOff = vi * 4;
+        srcJoints[jOff + 0] = j0;
+        srcJoints[jOff + 1] = j1;
+        srcJoints[jOff + 2] = j2;
+        srcJoints[jOff + 3] = j3;
+        srcWeights[jOff + 0] = rawF32[b + 15];
+        srcWeights[jOff + 1] = rawF32[b + 16];
+        srcWeights[jOff + 2] = rawF32[b + 17];
+        srcWeights[jOff + 3] = rawF32[b + 18];
+
+        const cv = vi * 11;
+        cpuVerts[cv + 0] = rawF32[b + 0];
+        cpuVerts[cv + 1] = rawF32[b + 1];
+        cpuVerts[cv + 2] = rawF32[b + 2];
+        cpuVerts[cv + 3] = rawF32[b + 3];
+        cpuVerts[cv + 4] = rawF32[b + 4];
+        cpuVerts[cv + 5] = rawF32[b + 5];
+        cpuVerts[cv + 6] = rawF32[b + 6];
+        cpuVerts[cv + 7] = rawF32[b + 7];
+        cpuVerts[cv + 8] = rawF32[b + 8];
+        cpuVerts[cv + 9] = rawF32[b + 9];
+        cpuVerts[cv + 10]= rawF32[b + 10];
+
+        // Store joint indices as float32 so GPU skinning uses 100% standard float attributes
+        rawF32[b + 11] = j0;
+        rawF32[b + 12] = j1;
+        rawF32[b + 13] = j2;
+        rawF32[b + 14] = j3;
+      }
+
+      const ibo = gl.createBuffer();
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, iData, gl.STATIC_DRAW);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, null);
+
+      const vao = gl.createVertexArray();
+      gl.bindVertexArray(vao);
+      const vbo = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+      gl.bufferData(gl.ARRAY_BUFFER, rawF32, gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 76, 0);
+      gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 76, 12);
+      gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 2, gl.FLOAT, false, 76, 24);
+      gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 3, gl.FLOAT, false, 76, 32);
+      gl.enableVertexAttribArray(4); gl.vertexAttribPointer(4, 4, gl.FLOAT, false, 76, 44);
+      gl.enableVertexAttribArray(5); gl.vertexAttribPointer(5, 4, gl.FLOAT, false, 76, 60);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
+      gl.bindVertexArray(null);
+
+      const cpuVao = gl.createVertexArray();
+      gl.bindVertexArray(cpuVao);
+      const cpuVbo = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, cpuVbo);
+      gl.bufferData(gl.ARRAY_BUFFER, cpuVerts, gl.DYNAMIC_DRAW);
+      gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 44, 0);
+      gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 44, 12);
+      gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 2, gl.FLOAT, false, 44, 24);
+      gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 3, gl.FLOAT, false, 44, 32);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
+      gl.bindVertexArray(null);
+
+      prims.push({ vao, cpuVao, cpuVbo, vCount, iCount, matIdx, srcPosNorm, srcJoints, srcWeights, cpuVerts });
+    }
+    parts.push({ defaultTint, textures, materials, prims });
+  }
+  const rigObj = { modelYawOffset, parts };
+  rigGpuCache[rigName] = rigObj;
+  return rigObj;
+}
+
+async function loadWeaponsGpu() {
+  const res = await fetch('api/weapons.bin');
+  const buf = await res.arrayBuffer();
+  const dv = new DataView(buf);
+  let off = 0;
+  const magic = dv.getUint32(off, true); off += 4;
+  if (magic !== 0x57504E31) throw new Error('Bad WPN1 magic');
+  const matSetCount = dv.getUint32(off, true); off += 4;
+  const matSets = [];
+  for (let si = 0; si < matSetCount; ++si) {
+    const readTex = async () => {
+      const len = dv.getUint32(off, true); off += 4;
+      const bytes = new Uint8Array(buf, off, len);
+      off += len + ((4 - (len % 4)) % 4);
+      return await decodePngToTex(bytes);
+    };
+    matSets.push({ albedo: await readTex(), normal: await readTex(), orm: await readTex() });
+  }
+
+  const partCount = dv.getUint32(off, true); off += 4;
+  const parts = [];
+  for (let pi = 0; pi < partCount; ++pi) {
+    const matId  = dv.getUint32(off, true); off += 4;
+    const vCount = dv.getUint32(off, true); off += 4;
+    const iCount = dv.getUint32(off, true); off += 4;
+    const vBytes = vCount * 52;
+    const vData  = new Uint8Array(buf, off, vBytes); off += vBytes;
+    const iData  = new Uint32Array(buf, off, iCount); off += iCount * 4;
+
+    const vao = gl.createVertexArray();
+    gl.bindVertexArray(vao);
+    const vbo = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+    gl.bufferData(gl.ARRAY_BUFFER, vData, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 52, 0);
+    gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 52, 12);
+    gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 2, gl.FLOAT, false, 52, 24);
+    gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 3, gl.FLOAT, false, 52, 32);
+
+    const ibo = gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, iData, gl.STATIC_DRAW);
+    gl.bindVertexArray(null);
+    parts.push({ vao, iCount, matId });
+  }
+  weaponGpu = { matSets, parts };
+}
+
+async function fetchAnimClip() {
+  const token = ++animReqToken;
+  document.getElementById('loadingBadge').style.display = 'block';
+  const qs = new URLSearchParams({
+    rig: state.rig,
+    anim: state.anim,
+    hasWeapon: state.hasWeapon ? '1' : '0',
+    weaponSlot: String(state.weaponSlot),
+    aim: String(state.aim),
+    optic: String(state.optic),
+    muzzle: String(state.muzzle),
+    under: String(state.under),
+    mag: String(state.mag),
+    finish: String(state.finish),
+  });
+  const res = await fetch(`api/anim.bin?${qs.toString()}`);
+  const buf = await res.arrayBuffer();
+  if (token !== animReqToken) return;
+
+  const dv = new DataView(buf);
+  let off = 0;
+  const magic = dv.getUint32(off, true); off += 4;
+  if (magic !== 0x414E4D31) throw new Error('Bad ANM1 magic');
+  const frameCount = dv.getUint32(off, true); off += 4;
+  const durationSec = dv.getFloat32(off, true); off += 4;
+  const loopFlag = dv.getUint32(off, true); off += 4;
+  const meshPartCount = dv.getUint32(off, true); off += 4;
+  const boneCount = dv.getUint32(off, true); off += 4;
+  const markerCount = dv.getUint32(off, true); off += 4;
+
+  const frames = [];
+  for (let fi = 0; fi < frameCount; ++fi) {
+    const palettes = [];
+    for (let mi = 0; mi < meshPartCount; ++mi) {
+      const fCount = boneCount * 16;
+      palettes.push(new Float32Array(buf, off, fCount));
+      off += fCount * 4;
+    }
+    const markers = new Float32Array(buf, off, markerCount * 3);
+    off += markerCount * 3 * 4;
+
+    const wepCount = dv.getUint32(off, true); off += 4;
+    const weapons = [];
+    for (let wi = 0; wi < wepCount; ++wi) {
+      const partId = dv.getUint32(off, true); off += 4;
+      const f = new Float32Array(buf, off, 16); off += 64;
+      weapons.push({
+        partId,
+        pos: [f[0], f[1], f[2]],
+        quat: [f[3], f[4], f[5], f[6]],
+        scale: [f[7], f[8], f[9]],
+        color: [f[10], f[11], f[12]],
+        emissive: f[13],
+        roughness: f[14],
+        metallic: f[15],
+      });
+    }
+    frames.push({ palettes, markers, weapons });
+  }
+
+  currentClip = { rig: state.rig, frameCount, durationSec, loopFlag, frames };
+  document.getElementById('scrubber').max = String(Math.max(0, frameCount - 1));
+  document.getElementById('loadingBadge').style.display = 'none';
+}
+
+// ============================================================================
+// Math + Mouse & Multi-Touch Orbit / Pinch Zoom Controls
+// ============================================================================
+function mat4Perspective(fovRad, aspect, near, far) {
+  const f = 1.0 / Math.tan(fovRad * 0.5);
+  const nf = 1.0 / (near - far);
+  return new Float32Array([
+    f / aspect, 0, 0, 0,
+    0, f, 0, 0,
+    0, 0, (far + near) * nf, -1,
+    0, 0, 2 * far * near * nf, 0
+  ]);
+}
+function mat4LookAt(eye, ctr, up) {
+  let zx = eye[0] - ctr[0], zy = eye[1] - ctr[1], zz = eye[2] - ctr[2];
+  let zl = Math.hypot(zx, zy, zz) || 1; zx /= zl; zy /= zl; zz /= zl;
+  let xx = up[1]*zz - up[2]*zy, xy = up[2]*zx - up[0]*zz, xz = up[0]*zy - up[1]*zx;
+  let xl = Math.hypot(xx, xy, xz) || 1; xx /= xl; xy /= xl; xz /= xl;
+  let yx = zy*xz - zz*xy, yy = zz*xx - zx*xz, yz = zx*xy - zy*xx;
+  return new Float32Array([
+    xx, yx, zx, 0,
+    xy, yy, zy, 0,
+    xz, yz, zz, 0,
+    -(xx*eye[0]+xy*eye[1]+xz*eye[2]),
+    -(yx*eye[0]+yy*eye[1]+yz*eye[2]),
+    -(zx*eye[0]+zy*eye[1]+zz*eye[2]),
+    1
+  ]);
+}
+function mat4Mul(a, b) {
+  const o = new Float32Array(16);
+  for (let c = 0; c < 4; ++c) {
+    for (let r = 0; r < 4; ++r) {
+      o[c*4+r] = a[0*4+r]*b[c*4+0] + a[1*4+r]*b[c*4+1] + a[2*4+r]*b[c*4+2] + a[3*4+r]*b[c*4+3];
+    }
+  }
+  return o;
+}
+
+// Mouse controls
+let dragMode = 0, lastMx = 0, lastMy = 0;
+canvas.addEventListener('contextmenu', e => e.preventDefault());
+canvas.addEventListener('mousedown', e => {
+  dragMode = (e.button === 2 || e.shiftKey) ? 2 : 1;
+  lastMx = e.clientX; lastMy = e.clientY;
+});
+window.addEventListener('mouseup', () => dragMode = 0);
+window.addEventListener('mousemove', e => {
+  if (!dragMode) return;
+  const dx = e.clientX - lastMx, dy = e.clientY - lastMy;
+  lastMx = e.clientX; lastMy = e.clientY;
+  if (dragMode === 1) {
+    state.camYaw -= dx * 0.008;
+    state.camPitch = Math.max(-0.45, Math.min(1.25, state.camPitch + dy * 0.007));
+  } else {
+    state.camTarget[1] = Math.max(0.25, Math.min(1.85, state.camTarget[1] + dy * 0.0035));
+  }
+});
+canvas.addEventListener('wheel', e => {
+  e.preventDefault();
+  state.camDist = Math.max(0.65, Math.min(5.2, state.camDist + e.deltaY * 0.0018));
+}, { passive: false });
+
+// Touch controls (1-finger orbit, 2-finger pinch zoom + vertical pan)
+let touchMode = 0, lastTx = 0, lastTy = 0, lastPinchDist = 0;
+canvas.addEventListener('touchstart', e => {
+  e.preventDefault();
+  if (e.touches.length === 1) {
+    touchMode = 1;
+    lastTx = e.touches[0].clientX;
+    lastTy = e.touches[0].clientY;
+  } else if (e.touches.length >= 2) {
+    touchMode = 2;
+    lastPinchDist = Math.hypot(
+      e.touches[0].clientX - e.touches[1].clientX,
+      e.touches[0].clientY - e.touches[1].clientY
+    );
+    lastTy = (e.touches[0].clientY + e.touches[1].clientY) * 0.5;
+  }
+}, { passive: false });
+
+canvas.addEventListener('touchmove', e => {
+  e.preventDefault();
+  if (touchMode === 1 && e.touches.length === 1) {
+    const dx = e.touches[0].clientX - lastTx;
+    const dy = e.touches[0].clientY - lastTy;
+    lastTx = e.touches[0].clientX;
+    lastTy = e.touches[0].clientY;
+    state.camYaw -= dx * 0.010;
+    state.camPitch = Math.max(-0.45, Math.min(1.25, state.camPitch + dy * 0.008));
+  } else if (e.touches.length >= 2) {
+    const d = Math.hypot(
+      e.touches[0].clientX - e.touches[1].clientX,
+      e.touches[0].clientY - e.touches[1].clientY
+    );
+    const midY = (e.touches[0].clientY + e.touches[1].clientY) * 0.5;
+    if (lastPinchDist > 5) {
+      state.camDist = Math.max(0.65, Math.min(5.2, state.camDist - (d - lastPinchDist) * 0.009));
+    }
+    state.camTarget[1] = Math.max(0.25, Math.min(1.85, state.camTarget[1] + (midY - lastTy) * 0.0035));
+    lastPinchDist = d;
+    lastTy = midY;
+  }
+}, { passive: false });
+
+canvas.addEventListener('touchend', e => {
+  if (e.touches.length === 0) touchMode = 0;
+  else if (e.touches.length === 1) {
+    touchMode = 1;
+    lastTx = e.touches[0].clientX;
+    lastTy = e.touches[0].clientY;
+  }
+});
+
+// ============================================================================
+// 60 FPS Render Loop (Portrait & Landscape Adaptive Framing)
+// ============================================================================
+let prevNow = performance.now();
+let fpsAcc = 0, fpsCnt = 0;
+
+function skinPrimCpu(prim, pal) {
+  const vCount = prim.vCount;
+  const pn = prim.srcPosNorm;
+  const jArr = prim.srcJoints;
+  const wArr = prim.srcWeights;
+  const out = prim.cpuVerts;
+  for (let vi = 0; vi < vCount; ++vi) {
+    const pOff = vi * 6;
+    const px = pn[pOff], py = pn[pOff + 1], pz = pn[pOff + 2];
+    const nx = pn[pOff + 3], ny = pn[pOff + 4], nz = pn[pOff + 5];
+    const jOff = vi * 4;
+    let ox = 0.0, oy = 0.0, oz = 0.0;
+    let onx = 0.0, ony = 0.0, onz = 0.0;
+    for (let k = 0; k < 4; ++k) {
+      const wb = wArr[jOff + k];
+      if (wb <= 0.00001) continue;
+      const o = jArr[jOff + k] * 16;
+      const m00 = pal[o],      m01 = pal[o + 1],  m02 = pal[o + 2];
+      const m10 = pal[o + 4],  m11 = pal[o + 5],  m12 = pal[o + 6];
+      const m20 = pal[o + 8],  m21 = pal[o + 9],  m22 = pal[o + 10];
+      const m30 = pal[o + 12], m31 = pal[o + 13], m32 = pal[o + 14];
+      ox  += (m00 * px + m10 * py + m20 * pz + m30) * wb;
+      oy  += (m01 * px + m11 * py + m21 * pz + m31) * wb;
+      oz  += (m02 * px + m12 * py + m22 * pz + m32) * wb;
+      onx += (m00 * nx + m10 * ny + m20 * nz) * wb;
+      ony += (m01 * nx + m11 * ny + m21 * nz) * wb;
+      onz += (m02 * nx + m12 * ny + m22 * nz) * wb;
+    }
+    const cOff = vi * 11;
+    out[cOff]     = ox;
+    out[cOff + 1] = oy;
+    out[cOff + 2] = oz;
+    out[cOff + 3] = onx;
+    out[cOff + 4] = ony;
+    out[cOff + 5] = onz;
+  }
+}
+
+function renderFrame(now) {
+  requestAnimationFrame(renderFrame);
+  const dt = Math.min(0.05, (now - prevNow) * 0.001);
+  prevNow = now;
+  fpsAcc += dt; fpsCnt++;
+  if (fpsAcc >= 0.5) {
+    document.getElementById('stFps').textContent = `${Math.round(fpsCnt / fpsAcc)} FPS`;
+    fpsAcc = 0; fpsCnt = 0;
+  }
+
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const w = Math.max(1, Math.floor(canvas.clientWidth * dpr));
+  const h = Math.max(1, Math.floor(canvas.clientHeight * dpr));
+  if (canvas.width !== w || canvas.height !== h) {
+    canvas.width = w; canvas.height = h;
+    overlayCanvas.width = canvas.clientWidth;
+    overlayCanvas.height = canvas.clientHeight;
+  }
+
+  gl.viewport(0, 0, w, h);
+  gl.clearColor(0.055, 0.078, 0.118, 1.0);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.enable(gl.DEPTH_TEST);
+
+  const aspect = w / h;
+  // Pull back slightly on narrow portrait viewports so Voss + rifle stay 100% framed
+  const portraitBoost = aspect < 0.95 ? Math.min(1.42, 0.96 / Math.max(0.55, aspect)) : 1.0;
+  const effDist = state.camDist * portraitBoost;
+
+  const eye = [
+    state.camTarget[0] + Math.sin(state.camYaw) * Math.cos(state.camPitch) * effDist,
+    state.camTarget[1] + Math.sin(state.camPitch) * effDist,
+    state.camTarget[2] + Math.cos(state.camYaw) * Math.cos(state.camPitch) * effDist
+  ];
+  const proj = mat4Perspective(42.0 * Math.PI / 180.0, aspect, 0.04, 50.0);
+  const view = mat4LookAt(eye, state.camTarget, [0, 1, 0]);
+  const vp = mat4Mul(proj, view);
+
+  // 1. Studio Floor Grid + Contact Shadow
+  if (progGrid) {
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.useProgram(progGrid);
+    gl.uniformMatrix4fv(gl.getUniformLocation(progGrid, 'uViewProj'), false, vp);
+    gl.bindVertexArray(gridVao);
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+    gl.disable(gl.BLEND);
+  }
+
+  const rigObj = rigGpuCache[state.rig];
+  if (!rigObj || !currentClip || currentClip.rig !== state.rig) return;
+
+  if (state.playing) {
+    state.animTime += dt * state.speed;
+    if (currentClip.loopFlag) {
+      state.animTime = state.animTime % Math.max(0.01, currentClip.durationSec);
+    } else if (state.animTime > currentClip.durationSec + 0.35) {
+      state.animTime = 0.0;
+    }
+  }
+  const clampedT = Math.min(state.animTime, currentClip.durationSec);
+  const fExact = (clampedT / Math.max(0.001, currentClip.durationSec)) * Math.max(1, currentClip.frameCount - 1);
+  const fIdx = Math.min(currentClip.frameCount - 1, Math.max(0, Math.floor(fExact)));
+  const fNext = currentClip.loopFlag ? ((fIdx + 1) % currentClip.frameCount) : Math.min(currentClip.frameCount - 1, fIdx + 1);
+  const fAlpha = fExact - fIdx;
+  if (state.playing) {
+    document.getElementById('scrubber').value = String(fIdx);
+  }
+  document.getElementById('frameLabel').textContent = `${clampedT.toFixed(1)}s/${currentClip.durationSec.toFixed(1)}s`;
+
+  const frame = currentClip.frames[fIdx];
+  const frameB = currentClip.frames[fNext];
+
+  // 2. Draw Playable Character Meshes (GPU BoneTex primary, CPU-skinned Static automatic fallback)
+  const bodyProg = useCpuSkin ? progBodyStatic : progSkinned;
+  if (bodyProg) {
+    gl.useProgram(bodyProg);
+    gl.uniformMatrix4fv(gl.getUniformLocation(bodyProg, 'uViewProj'), false, vp);
+    const cy = Math.cos(rigObj.modelYawOffset), sy = Math.sin(rigObj.modelYawOffset);
+    const uModel = new Float32Array([
+       cy, 0, -sy, 0,
+        0, 1,   0, 0,
+       sy, 0,  cy, 0,
+        0, 0,   0, 1
+    ]);
+    gl.uniformMatrix4fv(gl.getUniformLocation(bodyProg, 'uModel'), false, uModel);
+    gl.uniform3fv(gl.getUniformLocation(bodyProg, 'uCamPos'), eye);
+    gl.uniform1i(gl.getUniformLocation(bodyProg, 'uIsWeapon'), 0);
+    gl.uniform1i(gl.getUniformLocation(bodyProg, 'uAlbedoMap'), 0);
+    gl.uniform1i(gl.getUniformLocation(bodyProg, 'uNormalMap'), 1);
+    gl.uniform1i(gl.getUniformLocation(bodyProg, 'uOrmMap'), 2);
+    if (!useCpuSkin) {
+      gl.uniform1i(gl.getUniformLocation(bodyProg, 'uBoneTex'), 3);
+    }
+
+    for (let mi = 0; mi < rigObj.parts.length && mi < frame.palettes.length; ++mi) {
+      const part = rigObj.parts[mi];
+      const pA = frame.palettes[mi];
+      const pB = (frameB && frameB.palettes[mi]) ? frameB.palettes[mi] : pA;
+      const invA = 1.0 - fAlpha;
+      const copyLen = Math.min(boneTexData.length, pA.length);
+      for (let k = 0; k < copyLen; ++k) boneTexData[k] = pA[k] * invA + pB[k] * fAlpha;
+
+      if (!useCpuSkin) {
+        gl.activeTexture(gl.TEXTURE3);
+        gl.bindTexture(gl.TEXTURE_2D, boneTex);
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, BONE_TEX_W, BONE_TEX_H, gl.RGBA, gl.FLOAT, boneTexData);
+      }
+
+      gl.uniform4fv(gl.getUniformLocation(bodyProg, 'uTint'), part.defaultTint);
+
+      for (const prim of part.prims) {
+        const mat = (prim.matIdx >= 0 && prim.matIdx < part.materials.length)
+          ? part.materials[prim.matIdx]
+          : { baseColor: [1,1,1,1], metallic: 0.0, roughness: 0.90, alphaCutoff: 0.0, albIdx: -1, nrmIdx: -1, mrIdx: -1 };
+        gl.uniform4fv(gl.getUniformLocation(bodyProg, 'uBaseFactor'), mat.baseColor);
+        gl.uniform3f(gl.getUniformLocation(bodyProg, 'uPbrEmissive'), mat.metallic, mat.roughness, 0.0);
+        gl.uniform1f(gl.getUniformLocation(bodyProg, 'uAlphaCutoff'), mat.alphaCutoff || 0.0);
+
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, (mat.albIdx >= 0 && part.textures[mat.albIdx]) ? part.textures[mat.albIdx] : texWhite);
+        gl.activeTexture(gl.TEXTURE1);
+        gl.bindTexture(gl.TEXTURE_2D, (mat.nrmIdx >= 0 && part.textures[mat.nrmIdx]) ? part.textures[mat.nrmIdx] : texFlatNorm);
+        gl.activeTexture(gl.TEXTURE2);
+        gl.bindTexture(gl.TEXTURE_2D, (mat.mrIdx  >= 0 && part.textures[mat.mrIdx])  ? part.textures[mat.mrIdx]  : texWhite);
+
+        if (useCpuSkin) {
+          skinPrimCpu(prim, boneTexData);
+          gl.bindBuffer(gl.ARRAY_BUFFER, prim.cpuVbo);
+          gl.bufferSubData(gl.ARRAY_BUFFER, 0, prim.cpuVerts);
+          gl.bindVertexArray(prim.cpuVao);
+        } else {
+          gl.bindVertexArray(prim.vao);
+        }
+        gl.drawElements(gl.TRIANGLES, prim.iCount, gl.UNSIGNED_INT, 0);
+      }
+    }
+  }
+
+  // 3. Draw Equipped 3D Procedural PBR Weapon
+  if (progWeapon && weaponGpu && frame.weapons.length > 0) {
+    gl.useProgram(progWeapon);
+    gl.uniformMatrix4fv(gl.getUniformLocation(progWeapon, 'uViewProj'), false, vp);
+    gl.uniform3fv(gl.getUniformLocation(progWeapon, 'uCamPos'), eye);
+    gl.uniform4f(gl.getUniformLocation(progWeapon, 'uBaseFactor'), 1, 1, 1, 1);
+    gl.uniform1f(gl.getUniformLocation(progWeapon, 'uAlphaCutoff'), 0.0);
+    gl.uniform1i(gl.getUniformLocation(progWeapon, 'uIsWeapon'), 1);
+    gl.uniform1i(gl.getUniformLocation(progWeapon, 'uAlbedoMap'), 0);
+    gl.uniform1i(gl.getUniformLocation(progWeapon, 'uNormalMap'), 1);
+    gl.uniform1i(gl.getUniformLocation(progWeapon, 'uOrmMap'), 2);
+
+    for (let wi = 0; wi < frame.weapons.length; ++wi) {
+      const inst = frame.weapons[wi];
+      const instB = (frameB && frameB.weapons && frameB.weapons[wi] && frameB.weapons[wi].partId === inst.partId)
+        ? frameB.weapons[wi] : inst;
+      if (inst.partId >= weaponGpu.parts.length) continue;
+      const wp = weaponGpu.parts[inst.partId];
+      const ms = weaponGpu.matSets[wp.matId] || weaponGpu.matSets[0];
+
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, ms.albedo);
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, ms.normal);
+      gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, ms.orm);
+
+      const ia = 1.0 - fAlpha;
+      const bPos = [
+        inst.pos[0]*ia + instB.pos[0]*fAlpha,
+        inst.pos[1]*ia + instB.pos[1]*fAlpha,
+        inst.pos[2]*ia + instB.pos[2]*fAlpha
+      ];
+      let sgn = (inst.quat[0]*instB.quat[0] + inst.quat[1]*instB.quat[1] + inst.quat[2]*instB.quat[2] + inst.quat[3]*instB.quat[3]) < 0 ? -1 : 1;
+      let qx = inst.quat[0]*ia + instB.quat[0]*sgn*fAlpha;
+      let qy = inst.quat[1]*ia + instB.quat[1]*sgn*fAlpha;
+      let qz = inst.quat[2]*ia + instB.quat[2]*sgn*fAlpha;
+      let qw = inst.quat[3]*ia + instB.quat[3]*sgn*fAlpha;
+      const ql = Math.hypot(qx, qy, qz, qw) || 1.0;
+
+      gl.uniform3fv(gl.getUniformLocation(progWeapon, 'uInstPos'), bPos);
+      gl.uniform4f(gl.getUniformLocation(progWeapon, 'uInstQuat'), qx/ql, qy/ql, qz/ql, qw/ql);
+      gl.uniform3fv(gl.getUniformLocation(progWeapon, 'uInstScale'), inst.scale);
+      gl.uniform3fv(gl.getUniformLocation(progWeapon, 'uInstCol'), inst.color);
+      gl.uniform3f(gl.getUniformLocation(progWeapon, 'uPbrEmissive'), inst.metallic, inst.roughness, inst.emissive);
+
+      gl.bindVertexArray(wp.vao);
+      gl.drawElements(gl.TRIANGLES, wp.iCount, gl.UNSIGNED_INT, 0);
+    }
+  }
+  gl.bindVertexArray(null);
+
+  // 4. Optional Bone Markers Overlay
+  const m = frame.markers;
+  if (m && m.length >= 18) {
+    const rh = [m[12], m[13], m[14]];
+    const lh = [m[15], m[16], m[17]];
+    const handDistCm = Math.hypot(rh[0]-lh[0], rh[1]-lh[1], rh[2]-lh[2]) * 100.0;
+    document.getElementById('stGripInfo').textContent =
+      `Hands Span: ${handDistCm.toFixed(1)} cm  |  R-Hand Y: ${rh[1].toFixed(2)}m  •  1-finger drag to orbit, 2-finger pinch to zoom.`;
+
+    ctx2d.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
+    if (state.showBones) {
+      const names = ['Hips', 'Spine2', 'Head', 'R.Shoulder', 'R.Hand', 'L.Hand'];
+      const cols  = ['#94a3b8', '#94a3b8', '#38bdf8', '#f59e0b', '#22c55e', '#f43f5e'];
+      for (let bi = 0; bi < 6; ++bi) {
+        const bx = m[bi*3], by = m[bi*3+1], bz = m[bi*3+2];
+        const cx = vp[0]*bx + vp[4]*by + vp[8]*bz + vp[12];
+        const cy2= vp[1]*bx + vp[5]*by + vp[9]*bz + vp[13];
+        const cw = vp[3]*bx + vp[7]*by + vp[11]*bz + vp[15];
+        if (cw <= 0.05) continue;
+        const sx = (cx / cw * 0.5 + 0.5) * overlayCanvas.width;
+        const sy2= (0.5 - cy2 / cw * 0.5) * overlayCanvas.height;
+        ctx2d.beginPath();
+        ctx2d.arc(sx, sy2, bi >= 4 ? 5.5 : 4, 0, Math.PI * 2);
+        ctx2d.fillStyle = cols[bi];
+        ctx2d.fill();
+        ctx2d.strokeStyle = '#000';
+        ctx2d.lineWidth = 1.5;
+        ctx2d.stroke();
+        ctx2d.font = '600 10.5px sans-serif';
+        ctx2d.fillStyle = '#fff';
+        ctx2d.fillText(names[bi], sx + 8, sy2 + 3.5);
+      }
+    }
+  }
+}
+
+(async function boot() {
+  initUi();
+  updateWeaponLabel();
+  try {
+    const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+    const gpu = dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+    const maxVU = gl.getParameter(gl.MAX_VERTEX_UNIFORM_VECTORS);
+    const maxVT = gl.getParameter(gl.MAX_VERTEX_TEXTURE_IMAGE_UNITS);
+    const info = JSON.stringify({
+      gpu, maxVU, maxVT,
+      mode: useCpuSkin ? 'cpu-fallback' : 'gpu-bonetex',
+      skinOk: !!progSkinned, staticOk: !!progBodyStatic, wepOk: !!progWeapon,
+      logs: shaderDiagLogs
+    });
+    fetch('api/diag?info=' + encodeURIComponent(info)).catch(() => {});
+  } catch (_) {}
+  await Promise.all([ensureRigLoaded('voss'), loadWeaponsGpu()]);
+  await fetchAnimClip();
+  requestAnimationFrame(renderFrame);
+})();
+</script>
+</body>
+</html>

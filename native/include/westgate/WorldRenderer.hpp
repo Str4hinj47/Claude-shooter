@@ -123,6 +123,7 @@ public:
     bloomIntensity_ = bloomIntensity;
     ssaoStrength_ = ssaoStrength;
   }
+  void rebuildProtagonistMesh(WgpuContext& ctx, const GltfModel& model);
 
 private:
   struct alignas(16) GpuPointLight {
