@@ -598,11 +598,13 @@ fn fsMain(in : VSOut) -> @location(0) vec4<f32> {
   let nightFactor = clamp(uFrame.fogColor.w, 0.0, 1.0);
   let wetness = clamp(uFrame.weatherParams.y, 0.0, 1.0);
 
-  // Apply tangent-space normal map on textured GLBs, vehicles & characters
+  // Apply tangent-space normal map on textured GLBs, vehicles, weapons & characters
   if (in.surfaceKind > 3.5 && in.surfaceKind < 16.5 && in.uv.x > -500.0) {
     let mapN = normTexSample * 2.0 - vec3<f32>(1.0);
-    if (abs(mapN.x) + abs(mapN.y) > 0.02) {
-      N = perturbCotangentNormal(N, dp1, dp2, duv1, duv2, normalize(mapN));
+    if (abs(mapN.x) + abs(mapN.y) > 0.012) {
+      let nScale = select(1.15, 1.60, in.surfaceKind < 5.5);
+      let boostedN = normalize(vec3<f32>(mapN.xy * nScale, max(0.22, mapN.z)));
+      N = perturbCotangentNormal(N, dp1, dp2, duv1, duv2, boostedN);
     }
   }
 

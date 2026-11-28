@@ -239,33 +239,78 @@ WorldRenderer::GpuTextureBinding WorldRenderer::createRgbaTexture(
     curH = nh;
   }
 
+  uint32_t mipLevels = 1;
+  {
+    uint32_t maxDim = std::max(curW, curH);
+    while (maxDim > 1u) {
+      maxDim >>= 1u;
+      ++mipLevels;
+    }
+  }
+
   GpuTextureBinding out{};
   WGPUTextureDescriptor td = WGPU_TEXTURE_DESCRIPTOR_INIT;
   td.usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst;
   td.dimension = WGPUTextureDimension_2D;
   td.size = {curW, curH, 1};
   td.format = WGPUTextureFormat_RGBA8Unorm;
-  td.mipLevelCount = 1;
+  td.mipLevelCount = mipLevels;
   td.sampleCount = 1;
   out.texture = wgpuDeviceCreateTexture(ctx.device(), &td);
 
-  WGPUTexelCopyTextureInfo dst{};
-  dst.texture = out.texture;
-  dst.mipLevel = 0;
-  dst.origin = {0, 0, 0};
-  dst.aspect = WGPUTextureAspect_All;
+  uint32_t mipW = curW;
+  uint32_t mipH = curH;
+  const uint8_t* mipPtr = srcPtr;
+  std::vector<uint8_t> mipBuf;
+  for (uint32_t level = 0; level < mipLevels; ++level) {
+    WGPUTexelCopyTextureInfo dst{};
+    dst.texture = out.texture;
+    dst.mipLevel = level;
+    dst.origin = {0, 0, 0};
+    dst.aspect = WGPUTextureAspect_All;
 
-  WGPUTexelCopyBufferLayout layout{};
-  layout.offset = 0;
-  layout.bytesPerRow = curW * 4;
-  layout.rowsPerImage = curH;
-  WGPUExtent3D ext{curW, curH, 1};
-  wgpuQueueWriteTexture(ctx.queue(), &dst, srcPtr, static_cast<size_t>(curW) * curH * 4, &layout, &ext);
+    WGPUTexelCopyBufferLayout layout{};
+    layout.offset = 0;
+    layout.bytesPerRow = mipW * 4;
+    layout.rowsPerImage = mipH;
+    WGPUExtent3D ext{mipW, mipH, 1};
+    wgpuQueueWriteTexture(ctx.queue(), &dst, mipPtr, static_cast<size_t>(mipW) * mipH * 4, &layout, &ext);
+
+    if (level + 1 < mipLevels) {
+      const uint32_t nw = std::max(1u, mipW >> 1u);
+      const uint32_t nh = std::max(1u, mipH >> 1u);
+      std::vector<uint8_t> nextMip(static_cast<size_t>(nw) * nh * 4);
+      for (uint32_t y = 0; y < nh; ++y) {
+        const uint32_t y0 = std::min(mipH - 1u, y * 2u);
+        const uint32_t y1 = std::min(mipH - 1u, y * 2u + 1u);
+        for (uint32_t x = 0; x < nw; ++x) {
+          const uint32_t x0 = std::min(mipW - 1u, x * 2u);
+          const uint32_t x1 = std::min(mipW - 1u, x * 2u + 1u);
+          const size_t i00 = (static_cast<size_t>(y0) * mipW + x0) * 4;
+          const size_t i10 = (static_cast<size_t>(y0) * mipW + x1) * 4;
+          const size_t i01 = (static_cast<size_t>(y1) * mipW + x0) * 4;
+          const size_t i11 = (static_cast<size_t>(y1) * mipW + x1) * 4;
+          const size_t di  = (static_cast<size_t>(y) * nw + x) * 4;
+          for (size_t c = 0; c < 4; ++c) {
+            nextMip[di + c] = static_cast<uint8_t>((
+              uint32_t(mipPtr[i00 + c]) + uint32_t(mipPtr[i10 + c]) +
+              uint32_t(mipPtr[i01 + c]) + uint32_t(mipPtr[i11 + c]) + 2u
+            ) >> 2u);
+          }
+        }
+      }
+      mipBuf = std::move(nextMip);
+      mipPtr = mipBuf.data();
+      mipW = nw;
+      mipH = nh;
+    }
+  }
 
   WGPUTextureViewDescriptor tvd = WGPU_TEXTURE_VIEW_DESCRIPTOR_INIT;
   tvd.format = WGPUTextureFormat_RGBA8Unorm;
   tvd.dimension = WGPUTextureViewDimension_2D;
-  tvd.mipLevelCount = 1;
+  tvd.baseMipLevel = 0;
+  tvd.mipLevelCount = mipLevels;
   tvd.arrayLayerCount = 1;
   tvd.aspect = WGPUTextureAspect_All;
   out.view = wgpuTextureCreateView(out.texture, &tvd);
@@ -366,6 +411,7 @@ bool WorldRenderer::init(
     rsd.magFilter = WGPUFilterMode_Linear;
     rsd.minFilter = WGPUFilterMode_Linear;
     rsd.mipmapFilter = WGPUMipmapFilterMode_Linear;
+    rsd.maxAnisotropy = 8;
     repeatSampler_ = wgpuDeviceCreateSampler(ctx.device(), &rsd);
 
     // ClampToEdge sampler for screen-space Post-FX passes (SSAO, Bloom, Composite)

@@ -1368,20 +1368,25 @@ int main() {
       westgate::WeaponSystem3D::generateProceduralTextures(wepTex);
       for (size_t mi = 0; mi < westgate::kWeaponSurfaceMatCount; ++mi) {
         const auto& ts = wepTex[mi];
-        WG_CHECK(ts.width == 256 && ts.height == 256);
-        const size_t expectedBytes = 256u * 256u * 4u;
+        WG_CHECK(ts.width == 512 && ts.height == 512);
+        const size_t expectedBytes = 512u * 512u * 4u;
         WG_CHECK(ts.albedoRgba.size() == expectedBytes);
         WG_CHECK(ts.normalRgba.size() == expectedBytes);
         WG_CHECK(ts.ormRgba.size() == expectedBytes);
 
-        // Verify real tangent-space micro-normal relief (not a flat 128,128,255 sheet)
+        // Verify real tangent-space micro-normal relief & albedo/AO variance (never a flat sheet!)
         uint32_t nonFlatNormals = 0;
-        for (size_t px = 0; px < 256u * 256u; ++px) {
+        uint8_t minLuma = 255, maxLuma = 0;
+        for (size_t px = 0; px < 512u * 512u; ++px) {
           const int nx = static_cast<int>(ts.normalRgba[px * 4 + 0]) - 128;
           const int ny = static_cast<int>(ts.normalRgba[px * 4 + 1]) - 128;
-          if (std::abs(nx) >= 2 || std::abs(ny) >= 2) ++nonFlatNormals;
+          if (std::abs(nx) >= 3 || std::abs(ny) >= 3) ++nonFlatNormals;
+          const uint8_t lum = ts.albedoRgba[px * 4 + 1];
+          minLuma = std::min(minLuma, lum);
+          maxLuma = std::max(maxLuma, lum);
         }
-        WG_CHECK(nonFlatNormals > 1000);
+        WG_CHECK(nonFlatNormals > (mi < 3 ? 80000u : 2000u));
+        WG_CHECK(static_cast<int>(maxLuma) - static_cast<int>(minLuma) >= 16);
       }
 
       std::array<westgate::WeaponPartCpuMesh, westgate::kWeaponMeshPartCount> wepMeshes{};
@@ -1720,16 +1725,28 @@ int main() {
     WG_CHECK(noirModel.materials[0].metallicRoughnessTexIndex >= 0);
     WG_CHECK(noirModel.materials[1].metallicRoughnessTexIndex >= 0);
     WG_CHECK(noirModel.materials[2].doubleSided && noirModel.materials[2].alphaCutoff >= 0.35f);
-    // Verify Ivory suit body texture is tailored appreciably brighter than Signature Noir
+    // Verify 1024x1024 bespoke Savile Row PBR textures (albedo weave, combined lapel+herringbone normal, cavity AO)
     const auto& noirAlb = noirModel.textures[noirModel.materials[0].baseColorTexIndex];
     const auto& ivoryAlb = ivoryModel.textures[ivoryModel.materials[0].baseColorTexIndex];
-    WG_CHECK(noirAlb.width == 512 && ivoryAlb.width == 512);
+    const auto& noirNorm = noirModel.textures[noirModel.materials[0].normalTexIndex];
+    const auto& noirOrm = noirModel.textures[noirModel.materials[0].metallicRoughnessTexIndex];
+    WG_CHECK(noirAlb.width == 1024 && ivoryAlb.width == 1024);
+    WG_CHECK(noirNorm.width == 1024 && noirOrm.width == 1024);
     uint64_t noirSum = 0, ivorySum = 0;
+    uint32_t suitReliefPixels = 0, suitCavityAoPixels = 0;
     for (size_t i = 0; i < noirAlb.rgba8.size(); i += 4) {
       noirSum += noirAlb.rgba8[i] + noirAlb.rgba8[i + 1] + noirAlb.rgba8[i + 2];
       ivorySum += ivoryAlb.rgba8[i] + ivoryAlb.rgba8[i + 1] + ivoryAlb.rgba8[i + 2];
+      if (std::abs(static_cast<int>(noirNorm.rgba8[i]) - 128) >= 4 ||
+          std::abs(static_cast<int>(noirNorm.rgba8[i + 1]) - 128) >= 4) {
+        ++suitReliefPixels;
+      }
+      if (noirOrm.rgba8[i] < 225) {
+        ++suitCavityAoPixels;
+      }
     }
-    WG_CHECK(ivorySum > noirSum * 3);
+    WG_CHECK(ivorySum > noirSum * 2);
+    WG_CHECK(suitReliefPixels > 50000 && suitCavityAoPixels > 20000);
 
     // Verify Two-Bone Weapon IK + Rocketbox finger mapping on Julian Voss
     westgate::CharacterAnimator vossAnim;
