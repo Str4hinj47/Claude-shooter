@@ -98,6 +98,7 @@ struct VSOut {
   @location(6) surfaceKind   : f32,
   @location(7) emissiveBoost : f32,
   @location(8) pbrParams     : vec2<f32>, // x = metallic, y = roughness
+  @location(9) vehDamage     : vec4<f32>, // x = localCrush, y = paintScrape, z = glassBreak, w = frontOrRearOutage
 };
 
 struct SkyVSOut {
@@ -106,6 +107,92 @@ struct SkyVSOut {
 };
 
 const PI : f32 = 3.14159265;
+
+struct VehDeformResult {
+  pos      : vec3<f32>,
+  norm     : vec3<f32>,
+  dmgParam : vec4<f32>,
+};
+
+fn deformVehicleVertex(rawPos : vec3<f32>, rawNorm : vec3<f32>, matOvrd : vec2<f32>) -> VehDeformResult {
+  var res : VehDeformResult;
+  res.pos = rawPos;
+  res.norm = rawNorm;
+  res.dmgParam = vec4<f32>(0.0);
+  if (matOvrd.x > -1.95 || matOvrd.x < -7.5) {
+    return res;
+  }
+
+  let packA = u32(round(max(0.0, (-matOvrd.x - 2.0) * 65536.0)));
+  let packB = u32(round(max(0.0, matOvrd.y * 65536.0)));
+  let frontC = f32(packA & 63u) / 63.0;
+  let rearC  = f32((packA >> 6u) & 63u) / 63.0;
+  let glassC = f32((packA >> 12u) & 63u) / 63.0;
+  let leftC  = f32(packB & 63u) / 63.0;
+  let rightC = f32((packB >> 6u) & 63u) / 63.0;
+  let scrape = f32((packB >> 12u) & 63u) / 63.0;
+
+  var p = rawPos;
+  var n = rawNorm;
+  var localCrush = 0.0;
+
+  // 1. Front bumper & grille inward crumple + hood accordion buckling
+  if (p.z > 0.55 && frontC > 0.01) {
+    let tF = smoothstep(0.55, 2.25, p.z);
+    let ripple = sin(p.x * 9.5 + p.z * 7.2) * 0.038 * frontC * tF;
+    p.z -= (0.46 * tF * tF + ripple) * frontC;
+    p.x *= (1.0 - 0.11 * frontC * tF);
+    if (p.y > 0.48 && p.y < 1.18) {
+      let hoodBuckle = sin(tF * PI) * 0.25 * frontC;
+      p.y += hoodBuckle;
+      n = normalize(n + vec3<f32>(0.0, 0.45 * frontC * cos(tF * PI), 0.35 * frontC * tF));
+    }
+    localCrush = max(localCrush, frontC * tF);
+  }
+
+  // 2. Rear bumper & trunk lid inward crush + upward kick
+  if (p.z < -0.55 && rearC > 0.01) {
+    let tR = smoothstep(0.55, 2.25, -p.z);
+    let ripple = cos(p.x * 8.5 - p.z * 6.8) * 0.034 * rearC * tR;
+    p.z += (0.40 * tR * tR + ripple) * rearC;
+    p.x *= (1.0 - 0.09 * rearC * tR);
+    if (p.y > 0.52 && p.y < 1.22) {
+      p.y += sin(tR * PI) * 0.19 * rearC;
+    }
+    localCrush = max(localCrush, rearC * tR);
+  }
+
+  // 3. Left (+X) & Right (-X) door / quarter-panel T-bone denting
+  let midMask = 1.0 - smoothstep(0.85, 1.65, abs(p.z));
+  if (p.x > 0.34 && leftC > 0.01) {
+    let tL = smoothstep(0.34, 0.96, p.x) * midMask;
+    let crease = sin(p.z * 6.4 + p.y * 8.0) * 0.03 * leftC * tL;
+    p.x -= (0.27 * tL + crease) * leftC;
+    n = normalize(n + vec3<f32>(-0.35 * leftC * tL, 0.12 * crease, 0.0));
+    localCrush = max(localCrush, leftC * tL);
+  }
+  if (p.x < -0.34 && rightC > 0.01) {
+    let tRR = smoothstep(0.34, 0.96, -p.x) * midMask;
+    let crease = cos(p.z * 6.4 - p.y * 8.0) * 0.03 * rightC * tRR;
+    p.x += (0.27 * tRR + crease) * rightC;
+    n = normalize(n + vec3<f32>(0.35 * rightC * tRR, 0.12 * crease, 0.0));
+    localCrush = max(localCrush, rightC * tRR);
+  }
+
+  // 4. Severe rollover / wreck roof pillar sag
+  let severeSag = clamp((frontC + rearC) * 0.36 - 0.18, 0.0, 0.45);
+  if (p.y > 1.06 && severeSag > 0.01) {
+    let tTop = smoothstep(1.06, 1.52, p.y);
+    p.y -= 0.18 * severeSag * tTop;
+    localCrush = max(localCrush, severeSag * tTop);
+  }
+
+  let outage = select(rearC, frontC, rawPos.z >= 0.0);
+  res.pos = p;
+  res.norm = n;
+  res.dmgParam = vec4<f32>(localCrush, scrape, glassC, outage);
+  return res;
+}
 
 fn rotateByQuat(v : vec3<f32>, q : vec4<f32>) -> vec3<f32> {
   let u = q.xyz;
@@ -277,12 +364,14 @@ fn vsShadowCustomInstFar(in : CustomInstVSIn) -> @builtin(position) vec4<f32> {
 
 @vertex
 fn vsShadowInstancedNear(in : InstancedVSIn) -> @builtin(position) vec4<f32> {
-  let worldPos = rotateByQuat(in.pos * in.instScale, in.instQuat) + in.instPos;
+  let def = deformVehicleVertex(in.pos, in.normal, in.instMatOvrd);
+  let worldPos = rotateByQuat(def.pos * in.instScale, in.instQuat) + in.instPos;
   return uFrame.lightViewProjNear * vec4<f32>(worldPos, 1.0);
 }
 @vertex
 fn vsShadowInstancedFar(in : InstancedVSIn) -> @builtin(position) vec4<f32> {
-  let worldPos = rotateByQuat(in.pos * in.instScale, in.instQuat) + in.instPos;
+  let def = deformVehicleVertex(in.pos, in.normal, in.instMatOvrd);
+  let worldPos = rotateByQuat(def.pos * in.instScale, in.instQuat) + in.instPos;
   return uFrame.lightViewProjFar * vec4<f32>(worldPos, 1.0);
 }
 
@@ -327,6 +416,7 @@ fn vsTerrain(in : TerrainVSIn) -> VSOut {
   out.surfaceKind = in.uvKind.z;
   out.emissiveBoost = 0.0;
   out.pbrParams = vec2<f32>(0.0, 0.86);
+  out.vehDamage = vec4<f32>(0.0);
   return out;
 }
 
@@ -354,6 +444,7 @@ fn vsCustomMesh(in : CustomMeshVSIn) -> VSOut {
   out.surfaceKind = 20.0 + fam + select(0.0, 0.35, isRoadRibbon);
   out.emissiveBoost = in.matFlags.z * 4.0;
   out.pbrParams = vec2<f32>(in.matFlags.y, clamp(in.matFlags.x, 0.05, 0.98));
+  out.vehDamage = vec4<f32>(0.0);
   return out;
 }
 
@@ -378,14 +469,16 @@ fn vsCustomInstanced(in : CustomInstVSIn) -> VSOut {
   out.surfaceKind = 20.0 + fam;
   out.emissiveBoost = in.matFlags.z * 4.0 + in.instColEm.w;
   out.pbrParams = vec2<f32>(in.matFlags.y, clamp(in.matFlags.x, 0.05, 0.98));
+  out.vehDamage = vec4<f32>(0.0);
   return out;
 }
 
 @vertex
 fn vsInstanced(in : InstancedVSIn) -> VSOut {
-  let scaled = in.pos * in.instScale;
+  let def = deformVehicleVertex(in.pos, in.normal, in.instMatOvrd);
+  let scaled = def.pos * in.instScale;
   let worldPos = rotateByQuat(scaled, in.instQuat) + in.instPos;
-  let rotNorm = normalize(rotateByQuat(in.normal, in.instQuat));
+  let rotNorm = normalize(rotateByQuat(def.norm, in.instQuat));
 
   var out : VSOut;
   out.clipPos = uFrame.viewProj * vec4<f32>(worldPos, 1.0);
@@ -393,6 +486,7 @@ fn vsInstanced(in : InstancedVSIn) -> VSOut {
   out.shadowPosNear = computeShadowCoord(uFrame.lightViewProjNear, worldPos);
   out.shadowPosFar = computeShadowCoord(uFrame.lightViewProjFar, worldPos);
   out.normal = rotNorm;
+  out.vehDamage = def.dmgParam;
 
   if (in.instMatOvrd.x <= -10.0) {
     // Procedural Textured 3D Firearm / Viewmodel Mesh (4-map PBR + per-instance Roughness & Metallic)
@@ -479,6 +573,7 @@ fn vsSkinned(in : SkinnedVSIn) -> VSOut {
   out.surfaceKind = select(5.0, 6.0, uSkin.tint.a > 1.5);
   out.emissiveBoost = 0.0;
   out.pbrParams = select(vec2<f32>(0.04, 0.64), vec2<f32>(0.0, 0.94), uSkin.tint.a > 1.5);
+  out.vehDamage = vec4<f32>(0.0);
   return out;
 }
 
@@ -741,25 +836,58 @@ fn fsMain(in : VSOut) -> @location(0) vec4<f32> {
     roughness = 0.10;
     emissive = vec3<f32>(0.16, 0.65, 3.10) * pulseBlue;
   } else if (in.surfaceKind > 12.5) {
+    // Vehicle cabin glass: pristine glossy tint -> frosty spiderweb bullet/crash cracks -> shattered aperture
     albedo = mix(vtxLin * texLin, vec3<f32>(0.014, 0.024, 0.042), 0.72);
     metallic = 0.28;
     roughness = 0.05;
+    let gDmg = in.vehDamage.z;
+    if (gDmg > 0.12) {
+      let webA = abs(sin(in.worldPos.x * 34.0 + in.worldPos.y * 29.0 + in.worldPos.z * 23.0));
+      let webB = abs(cos(in.worldPos.x * 21.0 - in.worldPos.y * 37.0 + in.worldPos.z * 31.0));
+      let crackLine = smoothstep(0.92 - 0.16 * gDmg, 0.995, max(webA, webB));
+      if (gDmg > 0.85) {
+        // Shattered open cabin interior with jagged glass rim
+        albedo = mix(vec3<f32>(0.008, 0.010, 0.014), vec3<f32>(0.62, 0.72, 0.82), crackLine * 0.45);
+        metallic = 0.05;
+        roughness = 0.82;
+      } else {
+        albedo = mix(albedo, vec3<f32>(0.68, 0.78, 0.88), crackLine * gDmg * 0.85);
+        roughness = mix(0.05, 0.58, gDmg * 0.75);
+      }
+    }
   } else if (in.surfaceKind > 11.5) {
     let isBraking = (u32(round(max(0.0, in.emissiveBoost))) & 1u) != 0u;
-    albedo = vtxLin * texLin;
+    let lightBroken = in.vehDamage.w > 0.36;
+    albedo = select(vtxLin * texLin, vec3<f32>(0.08, 0.03, 0.03), lightBroken);
     metallic = 0.12;
-    roughness = 0.12;
-    emissive = vec3<f32>(2.45, 0.07, 0.06) * (0.35 + nightFactor * 1.05 + select(0.0, 2.35, isBraking));
+    roughness = select(0.12, 0.65, lightBroken);
+    emissive = select(vec3<f32>(2.45, 0.07, 0.06) * (0.35 + nightFactor * 1.05 + select(0.0, 2.35, isBraking)), vec3<f32>(0.0), lightBroken);
   } else if (in.surfaceKind > 10.5) {
     let lightsOn = (u32(round(max(0.0, in.emissiveBoost))) & 4u) != 0u;
-    albedo = vtxLin * texLin;
+    let lightBroken = in.vehDamage.w > 0.34;
+    albedo = select(vtxLin * texLin, vec3<f32>(0.06, 0.07, 0.08), lightBroken);
     metallic = 0.12;
-    roughness = 0.10;
-    emissive = vec3<f32>(2.25, 2.20, 2.05) * (0.28 + max(nightFactor * 1.35, select(0.0, 0.95, lightsOn)));
+    roughness = select(0.10, 0.68, lightBroken);
+    emissive = select(vec3<f32>(2.25, 2.20, 2.05) * (0.28 + max(nightFactor * 1.35, select(0.0, 0.95, lightsOn))), vec3<f32>(0.0), lightBroken);
   } else if (in.surfaceKind > 9.5) {
     albedo = vtxLin * texLin;
     metallic = clamp(in.pbrParams.x * mrTexSample.b, 0.0, 1.0);
     roughness = mix(clamp(in.pbrParams.y * mrTexSample.g, 0.06, 0.98), 0.06, 0.45 + wetness * 0.35);
+    let crushAmt = in.vehDamage.x;
+    let scrapeAmt = in.vehDamage.y;
+    if (crushAmt > 0.03 || scrapeAmt > 0.04) {
+      let scratchNoise = noise2D(in.worldPos.xz * 18.0 + vec2<f32>(in.worldPos.y * 24.0, in.worldPos.x * 11.0));
+      let bareSteelMask = clamp((crushAmt * 1.15 + scrapeAmt * 0.65) * (0.45 + 0.75 * scratchNoise), 0.0, 0.92);
+      albedo = mix(albedo, vec3<f32>(0.19, 0.20, 0.22), bareSteelMask);
+      metallic = mix(metallic, 0.88, bareSteelMask);
+      roughness = mix(roughness, 0.66, bareSteelMask);
+      if (scrapeAmt > 0.62) {
+        let sootMask = clamp((scrapeAmt - 0.62) * 2.4 * (0.55 + 0.45 * scratchNoise), 0.0, 0.88);
+        albedo = mix(albedo, vec3<f32>(0.024, 0.022, 0.021), sootMask);
+        metallic = mix(metallic, 0.08, sootMask);
+        roughness = mix(roughness, 0.92, sootMask);
+      }
+    }
   } else if (in.surfaceKind > 5.5) {
     albedo = vtxLin * texLin;
     metallic = 0.0;

@@ -42,5 +42,11 @@ and permission notices are included here per the license terms.
 - `quaternius-buildings-3/` (26 GLBs: `1Story_*.glb`, `2Story_*.glb`, `3Story_*.glb`, `4Story_*.glb`, `6Story_Stack_Mat.glb`): Quaternius Buildings Pack 3 via `trebeljahr/quaternius-showcase` (`public/glb/buildings_pack_3`), CC0 1.0 Universal / MIT License.
 - `quaternius-medieval/` (10 GLBs: `House_1.glb`..`House_4.glb`, `Inn.glb`, `Mill.glb`, `Sawmill.glb`, `Stable.glb`, `Blacksmith.glb`, `Bell_Tower.glb`): Quaternius Medieval Village Pack via `trebeljahr/quaternius-showcase` (`public/glb/medieval_village_pack`), CC0 1.0 Universal / MIT License.
 
+## Effekseer Particle Engine & VFX Assets (`public/vfx/`, CMake `effekseer_core`)
+
+- `Effekseer` C++ runtime (`https://github.com/effekseer/Effekseer`, tag `170e`): MIT License — Copyright (c) Effekseer Project.
+- `public/vfx/textures/*.png` & `public/vfx/effects/*.efkefc` (`tx_fire_flipbook01_1024.png`, `tx_smoke01_256.png`, `tx_smoke02_256.png`, `tx_shockring01_256.png`, `tx_shockring02_256.png`, `tx_hit01_256.png`, `tx_glow01_128.png`, `tx_debris01_128.png`, `tx_foam01.png`, `tx_crack01_256.png`, and sample `.efkefc` effects): `effekseer/EffekseerForGodot4` (`Demo/effects/`), MIT License — Copyright (c) 2020 Effekseer.
+
+
 
 

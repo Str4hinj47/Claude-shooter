@@ -128,7 +128,8 @@ public:
     const std::vector<DynamicPropPose>& dynamicProps,
     bool drawUiCallback,
     const std::vector<DynamicGlbPropInstance>& dynGlbProps = {},
-    const std::vector<WeaponPartDrawInstance>& weaponParts = {}
+    const std::vector<WeaponPartDrawInstance>& weaponParts = {},
+    const VfxSystem* vfx = nullptr
   );
 
   const RenderTelemetry& telemetry() const { return telemetry_; }
@@ -305,21 +306,26 @@ private:
   void ensureOffscreenTargets(WgpuContext& ctx);
   void releaseOffscreenTargets();
   WGPUBindGroup createPostBindGroup(WgpuContext& ctx, WGPUTextureView texA, WGPUTextureView texB, WGPUTextureView depthView, WGPUTextureView ssaoView);
+  void initVfxResources(WgpuContext& ctx, const std::string& assetsRoot);
 
   WGPUShaderModule shader_ = nullptr;
   WGPUShaderModule postShader_ = nullptr;
+  WGPUShaderModule vfxShader_ = nullptr;
   WGPUBindGroupLayout frameBgl_ = nullptr;
   WGPUBindGroupLayout skinBgl_ = nullptr;
   WGPUBindGroupLayout matBgl_ = nullptr;
   WGPUBindGroupLayout shadowReadBgl_ = nullptr;
   WGPUBindGroupLayout postBgl_ = nullptr;
+  WGPUBindGroupLayout vfxBgl_ = nullptr;
   WGPUBindGroup frameBg_ = nullptr;
   WGPUBindGroup shadowReadBg_ = nullptr;
+  WGPUBindGroup vfxBg_ = nullptr;
 
   WGPUPipelineLayout shadowStaticPipeLayout_ = nullptr;
   WGPUPipelineLayout shadowSkinnedPipeLayout_ = nullptr;
   WGPUPipelineLayout scenePipeLayout_ = nullptr;
   WGPUPipelineLayout postPipeLayout_ = nullptr;
+  WGPUPipelineLayout vfxPipeLayout_ = nullptr;
 
   WGPURenderPipeline shadowTerrainNearPipeline_ = nullptr;
   WGPURenderPipeline shadowTerrainFarPipeline_ = nullptr;
@@ -411,6 +417,14 @@ private:
   WGPUBuffer dynPropInstVbo_ = nullptr;
   uint32_t dynPropCapacity_ = 0;
   std::vector<InstanceAttrib> dynPropStaging_;
+
+  WGPURenderPipeline vfxAlphaPipeline_ = nullptr;
+  WGPURenderPipeline vfxAdditivePipeline_ = nullptr;
+  WGPUTexture vfxArrayTex_ = nullptr;
+  WGPUTextureView vfxArrayView_ = nullptr;
+  WGPUBuffer vfxInstVbo_ = nullptr;
+  uint32_t vfxInstCapacity_ = 0;
+  std::vector<VfxQuadInstance> vfxStaging_;
 
   std::vector<CustomPropBatch> customPropBatches_;
   std::vector<InstancedGlbBatch> glbPropBatches_;

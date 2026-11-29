@@ -79,7 +79,82 @@ FetchContent_Declare(
   URL https://codeload.github.com/mackron/miniaudio/tar.gz/4a5b74bef029b3592c54b6048650ee5f972c1a48
 )
 
+FetchContent_Declare(
+  effekseer_pkg
+  URL https://codeload.github.com/effekseer/Effekseer/tar.gz/refs/tags/170e
+)
+
 FetchContent_MakeAvailable(JoltPhysics meshoptimizer cgltf glm nlohmann_json stb miniaudio)
+
+# Populate Effekseer C++ runtime source without executing its root CMakeLists (preserves MSVC /MD CRT & C++20 flags)
+FetchContent_GetProperties(effekseer_pkg)
+if(NOT effekseer_pkg_POPULATED)
+  cmake_policy(PUSH)
+  if(POLICY CMP0169)
+    cmake_policy(SET CMP0169 OLD)
+  endif()
+  FetchContent_Populate(effekseer_pkg)
+  cmake_policy(POP)
+endif()
+
+find_package(Threads REQUIRED)
+set(EFK_CPP_ROOT "${effekseer_pkg_SOURCE_DIR}/Dev/Cpp/Effekseer")
+add_library(effekseer_core STATIC
+  "${EFK_CPP_ROOT}/Effekseer/Effekseer.Color.cpp"
+  "${EFK_CPP_ROOT}/Effekseer/Effekseer.CurveLoader.cpp"
+  "${EFK_CPP_ROOT}/Effekseer/Effekseer.DefaultEffectLoader.cpp"
+  "${EFK_CPP_ROOT}/Effekseer/Effekseer.DefaultFile.cpp"
+  "${EFK_CPP_ROOT}/Effekseer/Effekseer.Effect.cpp"
+  "${EFK_CPP_ROOT}/Effekseer/Effekseer.EffectNode.cpp"
+  "${EFK_CPP_ROOT}/Effekseer/Effekseer.EffectNodeModel.cpp"
+  "${EFK_CPP_ROOT}/Effekseer/Effekseer.EffectNodeRibbon.cpp"
+  "${EFK_CPP_ROOT}/Effekseer/Effekseer.EffectNodeRing.cpp"
+  "${EFK_CPP_ROOT}/Effekseer/Effekseer.EffectNodeRoot.cpp"
+  "${EFK_CPP_ROOT}/Effekseer/Effekseer.EffectNodeSprite.cpp"
+  "${EFK_CPP_ROOT}/Effekseer/Effekseer.EffectNodeTrack.cpp"
+  "${EFK_CPP_ROOT}/Effekseer/Effekseer.FCurves.cpp"
+  "${EFK_CPP_ROOT}/Effekseer/Effekseer.Instance.cpp"
+  "${EFK_CPP_ROOT}/Effekseer/Effekseer.InstanceChunk.cpp"
+  "${EFK_CPP_ROOT}/Effekseer/Effekseer.InstanceContainer.cpp"
+  "${EFK_CPP_ROOT}/Effekseer/Effekseer.InstanceGlobal.cpp"
+  "${EFK_CPP_ROOT}/Effekseer/Effekseer.InstanceGroup.cpp"
+  "${EFK_CPP_ROOT}/Effekseer/Effekseer.InternalScript.cpp"
+  "${EFK_CPP_ROOT}/Effekseer/Effekseer.Manager.cpp"
+  "${EFK_CPP_ROOT}/Effekseer/Effekseer.Matrix43.cpp"
+  "${EFK_CPP_ROOT}/Effekseer/Effekseer.Matrix44.cpp"
+  "${EFK_CPP_ROOT}/Effekseer/Effekseer.Random.cpp"
+  "${EFK_CPP_ROOT}/Effekseer/Effekseer.RectF.cpp"
+  "${EFK_CPP_ROOT}/Effekseer/Effekseer.Resource.cpp"
+  "${EFK_CPP_ROOT}/Effekseer/Effekseer.ResourceManager.cpp"
+  "${EFK_CPP_ROOT}/Effekseer/Effekseer.Setting.cpp"
+  "${EFK_CPP_ROOT}/Effekseer/Effekseer.Vector2D.cpp"
+  "${EFK_CPP_ROOT}/Effekseer/Effekseer.Vector3D.cpp"
+  "${EFK_CPP_ROOT}/Effekseer/Effekseer.WorkerThread.cpp"
+  "${EFK_CPP_ROOT}/Effekseer/Material/Effekseer.MaterialFile.cpp"
+  "${EFK_CPP_ROOT}/Effekseer/Material/Effekseer.CompiledMaterial.cpp"
+  "${EFK_CPP_ROOT}/Effekseer/Material/Effekseer.MaterialCompiler.cpp"
+  "${EFK_CPP_ROOT}/Effekseer/IO/Effekseer.EfkEfcFactory.cpp"
+  "${EFK_CPP_ROOT}/Effekseer/Parameter/Easing.cpp"
+  "${EFK_CPP_ROOT}/Effekseer/Parameter/Effekseer.Parameters.cpp"
+  "${EFK_CPP_ROOT}/Effekseer/Parameter/Rotation.cpp"
+  "${EFK_CPP_ROOT}/Effekseer/Utils/Effekseer.CustomAllocator.cpp"
+  "${EFK_CPP_ROOT}/Effekseer/SIMD/Mat43f.cpp"
+  "${EFK_CPP_ROOT}/Effekseer/SIMD/Mat44f.cpp"
+  "${EFK_CPP_ROOT}/Effekseer/SIMD/Utils.cpp"
+  "${EFK_CPP_ROOT}/Effekseer/Noise/CurlNoise.cpp"
+  "${EFK_CPP_ROOT}/Effekseer/ForceField/ForceFields.cpp"
+  "${EFK_CPP_ROOT}/Effekseer/Model/ProceduralModelGenerator.cpp"
+  "${EFK_CPP_ROOT}/Effekseer/Model/Model.cpp"
+  "${EFK_CPP_ROOT}/Effekseer/Model/ModelLoader.cpp"
+  "${EFK_CPP_ROOT}/Effekseer/Model/SplineGenerator.cpp"
+)
+target_include_directories(effekseer_core PUBLIC "${EFK_CPP_ROOT}")
+target_link_libraries(effekseer_core PUBLIC Threads::Threads)
+if(MSVC)
+  target_compile_options(effekseer_core PRIVATE /W0 /MP)
+else()
+  target_compile_options(effekseer_core PRIVATE -w)
+endif()
 
 # ---------------------------------------------------------------------------
 # 2. Core Native Engine Library (westgate_core)
@@ -93,6 +168,8 @@ add_library(westgate_core STATIC
   src/core/CharacterTailor.cpp
   src/core/PhysicsWorld.cpp
   src/core/PlayerController.cpp
+  src/core/VehiclePhysicsReal.cpp
+  src/core/VfxSystem.cpp
   src/core/GameSession.cpp
   src/core/GameSessionCampaign.cpp
   src/core/GameSessionWorld.cpp
@@ -108,6 +185,7 @@ target_include_directories(westgate_core PUBLIC
 
 target_link_libraries(westgate_core PUBLIC
   Jolt::Jolt
+  effekseer_core
   meshoptimizer
   glm::glm
   nlohmann_json::nlohmann_json
@@ -259,6 +337,7 @@ if(WESTGATE_BUILD_DESKTOP)
   # Standalone Shipping AAA Game Client (WestgateBay)
   add_executable(WestgateBay
     src/app/GameHud.cpp
+    src/app/WestgateMapAndOverlays.cpp
     src/app/main.cpp
   )
   target_link_libraries(WestgateBay PRIVATE westgate_runtime)
@@ -342,12 +421,18 @@ if(WESTGATE_BUILD_DESKTOP)
         COMMAND ${CMAKE_COMMAND} -E copy_directory
           "${CMAKE_CURRENT_SOURCE_DIR}/../public/audio"
           "$<TARGET_FILE_DIR:WestgateBay>/assets/audio"
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+          "${CMAKE_CURRENT_SOURCE_DIR}/../public/vfx"
+          "$<TARGET_FILE_DIR:WestgateBay>/assets/vfx"
       )
     else()
       add_custom_command(TARGET WestgateBay POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_directory
           "${CMAKE_CURRENT_SOURCE_DIR}/shaders"
           "$<TARGET_FILE_DIR:WestgateBay>/assets/shaders"
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+          "${CMAKE_CURRENT_SOURCE_DIR}/../public/vfx"
+          "$<TARGET_FILE_DIR:WestgateBay>/assets/vfx"
       )
     endif()
   endif()

@@ -740,6 +740,12 @@ int main(int argc, char** argv) {
     return 1;
   }
 
+  // Clear WestgateLauncher boot-interrupt lock now that WebGPU + WorldRenderer initialized cleanly!
+  {
+    std::error_code lockEc;
+    std::filesystem::remove(assetsRoot.parent_path() / "westgate_boot_in_progress.lock", lockEc);
+  }
+
   // Reclaim ~600 MB of CPU staging RAM now that all 25 civilian PBR variants & NPC meshes are uploaded to GPU!
   // (Keep bizModel + vossModel intact so live Savile Row wardrobe switching on Julian Voss remains instant.)
   civVariantModels.clear(); civVariantModels.shrink_to_fit();
@@ -846,8 +852,11 @@ int main(int argc, char** argv) {
         ImGui_ImplSDL3_ProcessEvent(&ev);
         if (ev.type == SDL_EVENT_QUIT) running = false;
         if (ev.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED && ev.window.windowID == SDL_GetWindowID(window)) running = false;
-        if (ev.type == SDL_EVENT_MOUSE_MOTION && ui.screen == westgate::AppScreen::InGame && !ui.showSettings) {
-          if (session.gunsmithOpen()) {
+        if (ev.type == SDL_EVENT_MOUSE_MOTION && ui.screen == westgate::AppScreen::InGame && !ui.showSettings && !ui.showFullMap) {
+          if (ui.showWeaponWheel) {
+            ui.weaponWheelCursorOffset.x += ev.motion.xrel;
+            ui.weaponWheelCursorOffset.y += ev.motion.yrel;
+          } else if (session.gunsmithOpen()) {
             if (!io.WantCaptureMouse && (ev.motion.state & SDL_BUTTON_LMASK) != 0) {
               session.setGunsmithAutoRotate(false);
               session.orbitGunsmith(-ev.motion.xrel * 0.0085f, ev.motion.yrel * 0.0065f, 0.0f);
@@ -856,14 +865,22 @@ int main(int argc, char** argv) {
             if (!io.WantCaptureMouse && (ev.motion.state & SDL_BUTTON_LMASK) != 0) {
               session.orbitWardrobe(-ev.motion.xrel * 0.0085f, ev.motion.yrel * 0.0065f, 0.0f);
             }
-          } else if (ui.mouseCaptured && !ui.showPhone) {
-            lookDx += ev.motion.xrel;
-            lookDy += ev.motion.yrel;
+          } else if (session.garageOpen()) {
+            if (!io.WantCaptureMouse && (ev.motion.state & SDL_BUTTON_LMASK) != 0) {
+              session.setGarageAutoRotate(false);
+              session.orbitGarage(-ev.motion.xrel * 0.0085f, ev.motion.yrel * 0.0065f, 0.0f);
+            }
+          } else if (session.showcaseOrbitOpen() && ui.mouseCaptured && !ui.showPhone) {
+            session.orbitShowcase(-ev.motion.xrel * 0.0065f, ev.motion.yrel * 0.0055f, 0.0f);
+          } else if (ui.mouseCaptured && !ui.showPhone && !session.bookieOpen()) {
+            const float zoomScale = session.binocularsOpen() ? (2.0f / std::max(2.0f, session.binocularsZoom())) : 1.0f;
+            lookDx += ev.motion.xrel * zoomScale;
+            lookDy += ev.motion.yrel * zoomScale;
           }
         }
         if (ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN &&
-            ui.screen == westgate::AppScreen::InGame && !ui.showSettings &&
-            !session.gunsmithOpen() && !session.wardrobeOpen() && !ui.showPhone) {
+            ui.screen == westgate::AppScreen::InGame && !ui.showSettings && !ui.showFullMap &&
+            !session.anyStudioModalOpen() && !session.isPlayerDead() && !ui.showPhone && !ui.showWeaponWheel) {
           if (!ui.mouseCaptured && !io.WantCaptureMouse && ev.button.button == SDL_BUTTON_LEFT) {
             ui.mouseCaptured = true;
             SDL_SetWindowRelativeMouseMode(window, true);
@@ -871,7 +888,7 @@ int main(int argc, char** argv) {
             gameInput.firePressed = true;
           }
         }
-        if (ev.type == SDL_EVENT_MOUSE_WHEEL && ui.screen == westgate::AppScreen::InGame && !ui.showSettings) {
+        if (ev.type == SDL_EVENT_MOUSE_WHEEL && ui.screen == westgate::AppScreen::InGame && !ui.showSettings && !ui.showFullMap) {
           if (session.gunsmithOpen()) {
             if (!io.WantCaptureMouse) {
               session.orbitGunsmith(0.0f, 0.0f, -ev.wheel.y * 0.055f);
@@ -880,7 +897,15 @@ int main(int argc, char** argv) {
             if (!io.WantCaptureMouse) {
               session.orbitWardrobe(0.0f, 0.0f, -ev.wheel.y * 0.12f);
             }
-          } else if (!ui.showPhone) {
+          } else if (session.garageOpen()) {
+            if (!io.WantCaptureMouse) {
+              session.orbitGarage(0.0f, 0.0f, -ev.wheel.y * 0.42f);
+            }
+          } else if (session.binocularsOpen()) {
+            session.adjustBinocularsZoom(ev.wheel.y * 0.75f);
+          } else if (session.showcaseOrbitOpen()) {
+            session.orbitShowcase(0.0f, 0.0f, -ev.wheel.y * 0.45f);
+          } else if (!ui.showPhone && !session.bookieOpen()) {
             int slot = session.activeWeaponIdx() + (ev.wheel.y > 0 ? -1 : 1);
             const int maxS = static_cast<int>(session.weapons().size()) - 1;
             if (slot < 0) slot = maxS;
@@ -888,10 +913,43 @@ int main(int argc, char** argv) {
             gameInput.selectWeaponSlot = slot;
           }
         }
+        if (ev.type == SDL_EVENT_KEY_UP && ev.key.scancode == SDL_SCANCODE_TAB) {
+          if (ui.showWeaponWheel) {
+            session.selectWeaponSlotDirect(ui.weaponWheelHoverSlot);
+            ui.showWeaponWheel = false;
+          }
+        }
         if (ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat) {
           const SDL_Scancode sc = ev.key.scancode;
-          if (sc == SDL_SCANCODE_ESCAPE) {
-            if (ui.showSettings) {
+          if (sc == SDL_SCANCODE_M && !ui.showSettings) {
+            ui.showFullMap = !ui.showFullMap;
+            ui.showWeaponWheel = false;
+            if (ui.showFullMap) {
+              ui.mapPanWorld = {player.position().x, player.position().z};
+              if (ui.mouseCaptured) {
+                ui.mouseCaptured = false;
+                SDL_SetWindowRelativeMouseMode(window, false);
+              }
+            } else if (ui.screen == westgate::AppScreen::InGame && !session.anyStudioModalOpen() && !ui.showPhone) {
+              ui.mouseCaptured = true;
+              SDL_SetWindowRelativeMouseMode(window, true);
+            }
+          } else if (ui.showFullMap && sc == SDL_SCANCODE_C) {
+            ui.mapPanWorld = {player.position().x, player.position().z};
+            ui.mapZoom = std::max(1.8f, ui.mapZoom);
+          } else if (ui.showFullMap && sc == SDL_SCANCODE_R) {
+            ui.mapPanWorld = {0.0f, 0.0f};
+            ui.mapZoom = 1.0f;
+          } else if (sc == SDL_SCANCODE_ESCAPE) {
+            if (ui.showFullMap) {
+              ui.showFullMap = false;
+              if (ui.screen == westgate::AppScreen::InGame && !session.anyStudioModalOpen() && !ui.showPhone) {
+                ui.mouseCaptured = true;
+                SDL_SetWindowRelativeMouseMode(window, true);
+              }
+            } else if (ui.showWeaponWheel) {
+              ui.showWeaponWheel = false;
+            } else if (ui.showSettings) {
               ui.showSettings = false;
             } else if (session.gunsmithOpen()) {
               session.setGunsmithOpen(false);
@@ -905,6 +963,20 @@ int main(int argc, char** argv) {
               ui.saveFileExists = true;
               ui.mouseCaptured = true;
               SDL_SetWindowRelativeMouseMode(window, true);
+            } else if (session.garageOpen()) {
+              session.setGarageOpen(false);
+              session.saveToFile(ui.savePath);
+              ui.saveFileExists = true;
+              ui.mouseCaptured = true;
+              SDL_SetWindowRelativeMouseMode(window, true);
+            } else if (session.bookieOpen()) {
+              session.setBookieOpen(false);
+              ui.mouseCaptured = true;
+              SDL_SetWindowRelativeMouseMode(window, true);
+            } else if (session.binocularsOpen()) {
+              session.setBinocularsOpen(false);
+            } else if (session.showcaseOrbitOpen()) {
+              session.setShowcaseOrbitOpen(false);
             } else if (ui.showPhone) {
               ui.showPhone = false;
               ui.mouseCaptured = true;
@@ -922,21 +994,28 @@ int main(int argc, char** argv) {
             } else if (ui.screen == westgate::AppScreen::MainMenu) {
               ui.showSettings = true;
             }
-          } else if (sc == SDL_SCANCODE_TAB && ui.screen == westgate::AppScreen::InGame && !ui.showSettings) {
+          } else if (sc == SDL_SCANCODE_F10 && ui.screen == westgate::AppScreen::InGame) {
+            ui.mouseCaptured = !ui.mouseCaptured;
+            SDL_SetWindowRelativeMouseMode(window, ui.mouseCaptured);
+          } else if (sc == SDL_SCANCODE_TAB && ui.screen == westgate::AppScreen::InGame && !ui.showSettings && !ui.showFullMap) {
             if (ui.showPhone) {
               ui.showPhone = false;
               ui.mouseCaptured = true;
               SDL_SetWindowRelativeMouseMode(window, true);
-            } else if (!session.gunsmithOpen() && !session.wardrobeOpen()) {
-              ui.mouseCaptured = !ui.mouseCaptured;
-              SDL_SetWindowRelativeMouseMode(window, ui.mouseCaptured);
+            } else if (!session.anyStudioModalOpen() && !session.inVehicle() && !session.isPlayerDead()) {
+              ui.showWeaponWheel = true;
+              ui.weaponWheelCursorOffset = {0.0f, 0.0f};
+              ui.weaponWheelHoverSlot = session.activeWeaponIdx();
             }
-          } else if (ui.screen == westgate::AppScreen::InGame && !ui.showSettings) {
+          } else if (ui.screen == westgate::AppScreen::InGame && !ui.showSettings && !ui.showFullMap) {
             if (sc == SDL_SCANCODE_F5) {
               session.toggleFirstPersonMode();
+            } else if (sc == SDL_SCANCODE_O && !session.anyStudioModalOpen()) {
+              session.toggleShowcaseOrbit();
             } else if (sc == SDL_SCANCODE_P || sc == SDL_SCANCODE_UP) {
-              if (!session.gunsmithOpen() && !session.wardrobeOpen()) {
+              if (!session.anyStudioModalOpen()) {
                 ui.showPhone = !ui.showPhone;
+                ui.showWeaponWheel = false;
                 if (ui.showPhone && ui.mouseCaptured) {
                   ui.mouseCaptured = false;
                   SDL_SetWindowRelativeMouseMode(window, false);
@@ -955,18 +1034,36 @@ int main(int argc, char** argv) {
               session.cycleWeather();
             } else if (sc == SDL_SCANCODE_SPACE) {
               jumpPressed = true;
-            } else if (sc == SDL_SCANCODE_G) {
+            } else if (sc == SDL_SCANCODE_G || sc == SDL_SCANCODE_F) {
               gameInput.interactPressed = true;
             } else if (sc == SDL_SCANCODE_B) {
-              gameInput.actionPressed = true;
+              if (!session.contextPrompt().empty() || session.inVehicle()) {
+                gameInput.actionPressed = true;
+              } else {
+                session.toggleBinoculars();
+              }
             } else if (sc == SDL_SCANCODE_H) {
-              gameInput.secondaryAction = true;
-            } else if (sc == SDL_SCANCODE_F) {
-              gameInput.firePressed = true;
+              if (session.inVehicle() || !session.contextPrompt().empty()) {
+                gameInput.secondaryAction = true;
+              } else {
+                session.toggleHolster();
+              }
             } else if (sc == SDL_SCANCODE_Q) {
-              gameInput.uppercutPressed = true;
+              if (session.inVehicle()) {
+                session.toggleTurnSignal(-1);
+              } else if (session.isRangedWeapon()) {
+                session.toggleLean(-1);
+              } else {
+                gameInput.uppercutPressed = true;
+              }
             } else if (sc == SDL_SCANCODE_E) {
-              gameInput.kickPressed = true;
+              if (session.inVehicle()) {
+                session.toggleTurnSignal(1);
+              } else if (session.isRangedWeapon()) {
+                session.toggleLean(1);
+              } else {
+                gameInput.kickPressed = true;
+              }
             } else if (sc == SDL_SCANCODE_X) {
               gameInput.dodgePressed = true;
             } else if (sc == SDL_SCANCODE_V) {
@@ -1008,7 +1105,7 @@ int main(int argc, char** argv) {
 
       const bool* keys = SDL_GetKeyboardState(nullptr);
       const SDL_MouseButtonFlags mouseButtons = SDL_GetMouseState(nullptr, nullptr);
-      if (ui.screen == westgate::AppScreen::InGame && !ui.showSettings && !ui.showPhone && !session.gunsmithOpen() && !session.wardrobeOpen()) {
+      if (ui.screen == westgate::AppScreen::InGame && !ui.showSettings && !ui.showFullMap && !ui.showPhone && !session.anyStudioModalOpen()) {
         if (keys[SDL_SCANCODE_W]) gameInput.moveInput.moveForward += 1.0f;
         if (keys[SDL_SCANCODE_S]) gameInput.moveInput.moveForward -= 1.0f;
         if (keys[SDL_SCANCODE_D]) gameInput.moveInput.moveRight += 1.0f;
@@ -1019,29 +1116,35 @@ int main(int argc, char** argv) {
         gameInput.moveInput.lookDeltaX = lookDx;
         gameInput.moveInput.lookDeltaY = lookDy;
         gameInput.moveInput.firstPersonLook = session.firstPersonMode() && !session.inVehicle();
-        gameInput.fireDown = ui.mouseCaptured && ((mouseButtons & SDL_BUTTON_LMASK) != 0);
-        gameInput.aimDown = ui.mouseCaptured && ((mouseButtons & SDL_BUTTON_RMASK) != 0);
+        gameInput.fireDown = ui.mouseCaptured && !ui.showWeaponWheel && !session.binocularsOpen() && ((mouseButtons & SDL_BUTTON_LMASK) != 0);
+        gameInput.aimDown = ui.mouseCaptured && !ui.showWeaponWheel && ((mouseButtons & SDL_BUTTON_RMASK) != 0);
         gameInput.useHeld = keys[SDL_SCANCODE_E] || keys[SDL_SCANCODE_F] || keys[SDL_SCANCODE_B];
       }
     }
 
-    const bool simFrozen = (ui.screen == westgate::AppScreen::Paused) && (!headlessMode || headlessStep > 4);
+    const bool simFrozen = (ui.screen == westgate::AppScreen::Paused || ui.showFullMap) && (!headlessMode || headlessStep > 4);
     if (!headlessMode) {
-      audio.setPaused(ui.screen == westgate::AppScreen::Paused);
+      audio.setPaused(simFrozen);
     }
-    const float simDt = simFrozen ? 0.0f : dt;
+    const float slowMoFactor = ui.showWeaponWheel ? 0.25f : 1.0f;
+    const float simDt = simFrozen ? 0.0f : (dt * slowMoFactor);
     elapsedSec += simDt;
     if (!simFrozen) {
-      session.update(dt, gameInput, player, physics, world, headlessMode ? nullptr : &audio);
-      if (!headlessMode && window && (session.gunsmithOpen() || session.wardrobeOpen())) {
+      const bool wasDead = session.isPlayerDead();
+      session.update(simDt, gameInput, player, physics, world, headlessMode ? nullptr : &audio);
+      if (!headlessMode && window && (session.anyStudioModalOpen() || session.isPlayerDead())) {
         ui.showPhone = false;
+        ui.showWeaponWheel = false;
         if (ui.mouseCaptured) {
           ui.mouseCaptured = false;
           SDL_SetWindowRelativeMouseMode(window, false);
         }
+      } else if (!headlessMode && window && wasDead && !session.isPlayerDead() && !ui.mouseCaptured) {
+        ui.mouseCaptured = true;
+        SDL_SetWindowRelativeMouseMode(window, true);
       }
 
-      physicsAccum += dt;
+      physicsAccum += simDt;
       constexpr float kFixedStep = 1.0f / 60.0f;
       while (physicsAccum >= kFixedStep) {
         physics.step(kFixedStep);
@@ -1137,8 +1240,10 @@ int main(int argc, char** argv) {
 
       const glm::vec4 hitFlashCol(1.55f, 0.42f, 0.42f, 1.0f);
       const bool bareKnuckle = session.shouldUseBareKnuckleRig(world, pPos);
-      const bool hidePlayerBody = !hasCamOverride && !session.wardrobeOpen() && (
+      const bool hidePlayerBody = !hasCamOverride && !session.wardrobeOpen() && !session.showcaseOrbitOpen() && (
         session.gunsmithOpen() ||
+        session.garageOpen() ||
+        session.binocularsOpen() ||
         session.firstPersonMode() ||
         (session.isAiming() && session.isRangedWeapon() &&
          session.activeWeapon().optic == westgate::WeaponOpticKind::SniperScope)
@@ -1629,14 +1734,16 @@ int main(int argc, char** argv) {
       } else {
         camPos = session.cameraPosition(player);
         camTgt = session.cameraTarget(player);
-        focus = session.gunsmithOpen() ? session.gunsmithAnchorPos(player) : pPos;
+        focus = session.gunsmithOpen() ? session.gunsmithAnchorPos(player)
+              : (session.garageOpen() ? camTgt : pPos);
       }
 
-      // Assemble First-Person 3D Viewmodel + Gloves locked to the exact eye camera (unless in MainMenu, Wardrobe, Gunsmith or Sniper 8x glass scope)
+      // Assemble First-Person 3D Viewmodel + Gloves locked to the exact eye camera
       const bool inSniperGlass = session.isAiming() && session.isRangedWeapon() &&
                                  session.activeWeapon().optic == westgate::WeaponOpticKind::SniperScope;
       if (!hasCamOverride && ui.screen != westgate::AppScreen::MainMenu &&
-          !session.gunsmithOpen() && !session.wardrobeOpen() && !session.inVehicle() && session.firstPersonMode() && !inSniperGlass) {
+          !session.anyStudioModalOpen() && !session.binocularsOpen() && !session.showcaseOrbitOpen() &&
+          !session.weaponHolstered() && !session.inVehicle() && session.firstPersonMode() && !inSniperGlass) {
         const bool meleeBlocking = gameInput.aimDown && session.activeWeapon().isMelee;
         westgate::WeaponSystem3D::appendFirstPersonViewmodel(
           camPos,
@@ -1658,6 +1765,12 @@ int main(int argc, char** argv) {
       }
 
       auto worldMarkers = session.gatherWorldMarkers(elapsedSec);
+      auto dynLights = session.gatherDynamicLights(world, player, elapsedSec);
+      if (session.garageOpen()) {
+        dynLights.push_back({camTgt + glm::vec3(0.0f, 4.2f, 0.0f), 15.0f, glm::vec3(1.0f, 0.96f, 0.90f), 3.6f});
+        dynLights.push_back({camTgt + glm::vec3(3.2f, 2.0f, 2.8f), 11.0f, glm::vec3(0.45f, 0.82f, 1.0f), 2.2f});
+      }
+
       renderer.render(
         gpu,
         world,
@@ -1671,11 +1784,12 @@ int main(int argc, char** argv) {
         renderChars,
         session.vehicles(),
         worldMarkers,
-        session.gatherDynamicLights(world, player, elapsedSec),
+        dynLights,
         dynamicProps,
         true,
         session.gatherDynamicGlbProps(elapsedSec),
-        weaponPartInstances
+        weaponPartInstances,
+        &session.vfx()
       );
     }
 
@@ -1707,6 +1821,7 @@ int main(int argc, char** argv) {
   if (!headlessMode) {
     session.saveToFile(ui.savePath);
   }
+  westgate::shutdownWestgateMapAtlas();
   renderer.shutdown();
   ImGui_ImplWGPU_Shutdown();
   if (!headlessMode) ImGui_ImplSDL3_Shutdown();

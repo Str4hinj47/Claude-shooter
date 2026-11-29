@@ -106,14 +106,18 @@ struct CustomPaintPreset {
 };
 
 const std::array<CustomPaintPreset, GameSession::kCustomPaintCount> kCustomPaintPresets = {{
-  {"Pearl Glacier",  {0.93f, 0.95f, 0.98f}},
-  {"Obsidian Black", {0.14f, 0.15f, 0.18f}},
-  {"Crimson Corsa",  {0.86f, 0.14f, 0.17f}},
-  {"Midnight Cobalt",{0.15f, 0.44f, 0.92f}},
-  {"Solar Amber",    {0.96f, 0.72f, 0.14f}},
-  {"Emerald Venom",  {0.12f, 0.74f, 0.44f}},
-  {"Titanium Silver",{0.68f, 0.71f, 0.76f}},
-  {"Violet Dusk",    {0.56f, 0.24f, 0.90f}},
+  {"Pearl Glacier",      {0.93f, 0.95f, 0.98f}},
+  {"Obsidian Black",     {0.11f, 0.12f, 0.15f}},
+  {"Crimson Corsa",      {0.86f, 0.14f, 0.17f}},
+  {"Midnight Cobalt",    {0.15f, 0.44f, 0.92f}},
+  {"Solar Amber",        {0.96f, 0.72f, 0.14f}},
+  {"Emerald Venom",      {0.12f, 0.74f, 0.44f}},
+  {"Titanium Silver",    {0.68f, 0.71f, 0.76f}},
+  {"Violet Dusk",        {0.56f, 0.24f, 0.90f}},
+  {"Westgate Cyan",      {0.14f, 0.78f, 0.96f}},
+  {"Champagne Gold",     {0.84f, 0.69f, 0.30f}},
+  {"Stealth Olive",      {0.25f, 0.34f, 0.22f}},
+  {"Sunset Copper",      {0.84f, 0.40f, 0.18f}},
 }};
 
 } // namespace
@@ -127,6 +131,16 @@ const glm::vec3& GameSession::customPaintColor(int paintIdx, const char** outNam
   const int idx = ((paintIdx % kCustomPaintCount) + kCustomPaintCount) % kCustomPaintCount;
   if (outName) *outName = kCustomPaintPresets[static_cast<size_t>(idx)].name;
   return kCustomPaintPresets[static_cast<size_t>(idx)].rgb;
+}
+
+const char* GameSession::carPaintFinishName(CarPaintFinish finish) {
+  switch (finish) {
+    case CarPaintFinish::Metallic: return "Metallic";
+    case CarPaintFinish::Gloss:    return "Deep Gloss";
+    case CarPaintFinish::Matte:    return "Stealth Matte";
+    case CarPaintFinish::Chrome:   return "Mirror Chrome";
+  }
+  return "Metallic";
 }
 
 bool GameSession::ownsVehicle(VehicleModelKind kind) const {
@@ -764,7 +778,7 @@ void GameSession::appendHeldWeaponMarkers(
   }
 }
 
-void GameSession::init(const WorldData& world, PlayerController* player, PhysicsWorld* /*physics*/) {
+void GameSession::init(const WorldData& world, PlayerController* player, PhysicsWorld* physics) {
   weapons_.clear();
   auto makeWep = [](
     const char* id, const char* name, const char* shortName,
@@ -1291,6 +1305,13 @@ void GameSession::init(const WorldData& world, PlayerController* player, Physics
   hasWaypoint_ = true;
   waypointPos_ = world.fightPitPos;
   waypointLabel_ = "Iron Pit Arena (Tier 1)";
+  physics_ = physics;
+  playerDead_ = false;
+  playerDeathTimer_ = 0.0f;
+  respawnFadeTimer_ = 0.0f;
+  diedDuringMission_ = false;
+  diedChapter_ = -1;
+  vfx_.init(world.assetsRoot);
   initCampaignAndProgression(world);
   initLivingWorld(world);
   pushToast("Welcome to Westgate Bay! Press [P] to open Phone, [G] to Drive, [B] at Shops/Benches.", 5.0f);
@@ -1396,20 +1417,17 @@ bool GameSession::startSpectatorBout(int matchIdx, int pickCorner, int wager, bo
 }
 
 void GameSession::spawnSparks(const glm::vec3& pos, const glm::vec3& normal, const glm::vec3& color, int count) {
-  for (int i = 0; i < count && sparks_.size() < 160; ++i) {
-    rng_ = rng_ * 1664525u + 1013904223u;
-    const float rx = (static_cast<float>((rng_ >> 8) & 0xFFFF) / 32768.0f - 1.0f) * 3.8f;
-    rng_ = rng_ * 1664525u + 1013904223u;
-    const float ry = static_cast<float>((rng_ >> 8) & 0xFFFF) / 65535.0f * 4.2f + 1.2f;
-    rng_ = rng_ * 1664525u + 1013904223u;
-    const float rz = (static_cast<float>((rng_ >> 8) & 0xFFFF) / 32768.0f - 1.0f) * 3.8f;
-    SparkParticle sp;
-    sp.pos = pos;
-    sp.vel = normal * 2.4f + glm::vec3(rx, ry, rz);
-    sp.color = color;
-    sp.ttl = 0.25f + static_cast<float>(i % 4) * 0.07f;
-    sp.size = 0.06f + static_cast<float>(i % 3) * 0.025f;
-    sparks_.push_back(sp);
+  if (count <= 0) return;
+  // Route water splashes (high blue/cyan tint) vs arterial crimson vs metal/stone impacts into textured VfxSystem!
+  if (color.b > 0.88f && color.g > 0.82f) {
+    for (int i = 0; i < std::min(count, 6); ++i) {
+      vfx_.spawnWaterSpray(pos, normal * 3.8f + glm::vec3(0.0f, 2.2f, 0.0f), 0.72f);
+    }
+  } else if (color.r > 0.85f && color.g < 0.36f && color.b < 0.32f) {
+    vfx_.spawnBloodBurst(pos, normal, pos.y - 1.1f, false);
+  } else {
+    const bool hitMetal = (color.r > 0.82f && color.g > 0.55f);
+    vfx_.spawnBulletImpact(pos, normal, hitMetal, false);
   }
 }
 
@@ -1812,7 +1830,7 @@ void GameSession::reportCrime(CrimeKind kind, const glm::vec3& pos, const WorldD
 }
 
 void GameSession::damagePlayer(float amount, const WorldData& world, PlayerController& player, AudioEngine* audio) {
-  if (amount <= 0.0f || playerDodgeTimer_ > 0.14f) return;
+  if (amount <= 0.0f || playerDodgeTimer_ > 0.14f || playerDead_) return;
   addBodyStatXp(BodyStatKind::Toughness, std::min(8.0f, amount * 0.22f));
   float rem = amount * upgradeDamageTakenMult();
   if (playerArmor_ > 0.0f) {
@@ -1820,7 +1838,7 @@ void GameSession::damagePlayer(float amount, const WorldData& world, PlayerContr
     playerArmor_ -= absorbed;
     rem -= absorbed;
   }
-  playerHp_ -= rem;
+  playerHp_ = std::max(0.0f, playerHp_ - rem);
   playerHitFlash_ = 1.0f;
   if (playerAttackClip_.empty() && amount >= 7.0f) {
     playerHitAnimTimer_ = 0.34f;
@@ -1828,16 +1846,88 @@ void GameSession::damagePlayer(float amount, const WorldData& world, PlayerContr
   if (audio) audio->playImpact(0.7f);
 
   if (playerHp_ <= 0.0f) {
-    // Respawn at St. Jude's Medical Center (-146, -206), clear wanted
-    playerHp_ = playerMaxHp_;
-    playerArmor_ = 25.0f;
-    wantedStars_ = 0;
-    wantedHeat_ = 0.0f;
-    playerCash_ = std::max(0, playerCash_ - 100);
-    const float medY = world.heightfield.sampleHeight(-146.0f, -206.0f) + 1.0f;
-    teleportTo({-146.0f, medY, -206.0f}, 180.0f, player);
-    pushToast("Wasted! Treated at St. Jude's Medical Center (-$100)", 4.5f);
+    // Enter dramatic Death Sequence instead of jarring 0-ms instant teleport!
+    playerHp_ = 0.0f;
+    playerDead_ = true;
+    playerDeathTimer_ = 0.0f;
+    diedDuringMission_ = (activeMission_.active || activeSurveillance_.active);
+    diedChapter_ = activeMission_.active ? activeMission_.chapter : (activeSurveillance_.active ? activeSurveillance_.chapter : -1);
+    deathCause_ = (amount >= 48.0f) ? "CATASTROPHIC BLAST TRAUMA"
+                : (wantedStars_ > 0) ? "NEUTRALIZED BY WSPD PURSUIT"
+                : "CRITICAL BALLISTIC TRAUMA";
+
+    if (activeVehicleIdx_ >= 0 && activeVehicleIdx_ < static_cast<int>(vehicles_.size())) {
+      auto& v = vehicles_[static_cast<size_t>(activeVehicleIdx_)];
+      v.occupiedByPlayer = false;
+      activeVehicleIdx_ = -1;
+      const glm::vec3 side(-std::cos(v.yawRad), 0.0f, std::sin(v.yawRad));
+      glm::vec3 dropPos = v.pos + side * 2.4f;
+      dropPos.y = world.heightfield.sampleHeight(dropPos.x, dropPos.z) + 0.35f;
+      player.teleport(dropPos, glm::degrees(v.yawRad));
+    }
+    gunsmithOpen_ = false;
+    wardrobeOpen_ = false;
+    aiming_ = false;
+    inClinch_ = false;
+    playerAttackClip_.clear();
+    const glm::vec3 pPos = player.position();
+    vfx_.spawnBloodBurst(pPos + glm::vec3(0.0f, 0.85f, 0.0f), glm::vec3(0.0f, -0.5f, 0.4f), world.heightfield.sampleHeight(pPos.x, pPos.z), true);
   }
+}
+
+void GameSession::respawnAtHospital(PlayerController& player, const PhysicsWorld& physics, const WorldData& world, AudioEngine* audio) {
+  playerDead_ = false;
+  playerDeathTimer_ = 0.0f;
+  respawnFadeTimer_ = 1.1f;
+  playerHp_ = playerMaxHp_;
+  playerArmor_ = std::max(playerArmor_, 25.0f);
+  playerStamina_ = 100.0f;
+  playerHitFlash_ = 0.0f;
+  wantedStars_ = 0;
+  wantedHeat_ = 0.0f;
+  wantedEvadeTimer_ = 0.0f;
+  if (activeMission_.active || activeSurveillance_.active) {
+    abortActiveMissionOrSurveillance();
+  }
+  npcs_.erase(std::remove_if(npcs_.begin(), npcs_.end(), [](const NpcEntity& n) { return n.isPolice; }), npcs_.end());
+  for (auto& v : vehicles_) {
+    if (v.isPolicePursuit) {
+      v.isPolicePursuit = false;
+      v.sirenActive = false;
+    }
+  }
+  const int fee = std::min(playerCash_, 100);
+  playerCash_ -= fee;
+  if (fee > 0) {
+    recordBankEntry(-fee, "St. Jude's Emergency Trauma Care");
+  }
+  // Spawn cleanly on the walkable sidewalk plaza outside St. Jude's Medical Center
+  const float hx = -146.0f;
+  const float hz = -194.0f;
+  const float baseH = world.heightfield.sampleHeight(hx, hz);
+  const float safeY = physics.groundHeightAt(hx, hz, baseH, 10.0f) + 0.25f;
+  teleportTo({hx, safeY, hz}, 180.0f, player);
+  if (audio) audio->playCashChime();
+  pushToast("Discharged from St. Jude's Medical Center (-$" + std::to_string(fee) + ")", 4.2f);
+}
+
+void GameSession::retryMissionFromDeath(PlayerController& player, const PhysicsWorld& physics, const WorldData& world, AudioEngine* audio) {
+  const int ch = diedChapter_;
+  if (ch < 0 || ch >= static_cast<int>(storyChapters_.size())) {
+    respawnAtHospital(player, physics, world, audio);
+    return;
+  }
+  playerDead_ = false;
+  playerDeathTimer_ = 0.0f;
+  respawnFadeTimer_ = 0.95f;
+  playerHp_ = playerMaxHp_;
+  playerArmor_ = std::max(playerArmor_, 50.0f);
+  playerStamina_ = 100.0f;
+  playerHitFlash_ = 0.0f;
+  wantedStars_ = 0;
+  wantedHeat_ = 0.0f;
+  abortActiveMissionOrSurveillance();
+  startStoryChapter(ch, player, world, audio, true);
 }
 
 bool GameSession::buyDealershipVehicle(VehicleModelKind kind, AudioEngine* audio) {
@@ -2000,9 +2090,481 @@ bool GameSession::upgradeCurrentVehicleStage(AudioEngine* audio) {
   v.accel = sp.accel * (1.0f + 0.12f * static_cast<float>(v.engineStage));
   v.hp = 100.0f;
   v.destroyed = false;
+  v.damage.resetRepair();
   if (audio) audio->playCashChime();
   pushToast("WESTGATE CUSTOMS: Stage " + std::to_string(v.engineStage) + " ECU + Turbo Installed!", 3.2f);
   return true;
+}
+
+bool GameSession::upgradeVehicleTuningStat(int statKind, AudioEngine* audio) {
+  int targetIdx = activeVehicleIdx_;
+  if (targetIdx < 0 && activePersonalVehicleId_ > 0) {
+    for (size_t i = 0; i < vehicles_.size(); ++i) {
+      if (vehicles_[i].id == activePersonalVehicleId_) { targetIdx = static_cast<int>(i); break; }
+    }
+  }
+  if (targetIdx < 0 || targetIdx >= static_cast<int>(vehicles_.size())) return false;
+  auto& v = vehicles_[static_cast<size_t>(targetIdx)];
+  int* stagePtr = (statKind == 1) ? &v.handlingStage : ((statKind == 2) ? &v.brakeStage : &v.engineStage);
+  const char* statLabel = (statKind == 1) ? "Coilover & Tire Grip" : ((statKind == 2) ? "Carbon-Ceramic Brakes" : "ECU & Twin-Turbo");
+  if (*stagePtr >= 3) {
+    pushToast(std::string(statLabel) + " already at Max Stage 3!", 2.4f);
+    return false;
+  }
+  const int cost = 450 + (*stagePtr) * 350;
+  if (playerCash_ < cost) {
+    pushToast("Need $" + std::to_string(cost) + " for Stage " + std::to_string(*stagePtr + 1) + " " + statLabel, 2.5f);
+    return false;
+  }
+  playerCash_ -= cost;
+  (*stagePtr)++;
+  recordBankEntry(-cost, std::string("Westgate Customs: ") + statLabel + " Stage " + std::to_string(*stagePtr));
+
+  const VehicleSpec& sp = vehicleSpec(v.kind);
+  v.maxSpeed = sp.maxSpeed * (1.0f + 0.10f * static_cast<float>(v.engineStage));
+  v.accel = sp.accel * (1.0f + 0.12f * static_cast<float>(v.engineStage));
+  if (audio) audio->playCashChime();
+  pushToast(std::string("INSTALLED: ") + statLabel + " Stage " + std::to_string(*stagePtr) + "!", 2.8f);
+  return true;
+}
+
+bool GameSession::repairCurrentVehicle(AudioEngine* audio) {
+  int targetIdx = activeVehicleIdx_;
+  if (targetIdx < 0 && activePersonalVehicleId_ > 0) {
+    for (size_t i = 0; i < vehicles_.size(); ++i) {
+      if (vehicles_[i].id == activePersonalVehicleId_) { targetIdx = static_cast<int>(i); break; }
+    }
+  }
+  if (targetIdx < 0 || targetIdx >= static_cast<int>(vehicles_.size())) return false;
+  auto& v = vehicles_[static_cast<size_t>(targetIdx)];
+  const bool needsRepair = (v.hp < 99.5f) || v.destroyed || v.damage.hasAnyVisualDamage();
+  if (!needsRepair) {
+    pushToast("Chassis, glass & powertrain already at 100% factory spec.", 2.2f);
+    return false;
+  }
+  const int cost = 150;
+  if (playerCash_ < cost) {
+    pushToast("Need $150 for Full Chassis & Glass Restoration!", 2.4f);
+    return false;
+  }
+  playerCash_ -= cost;
+  recordBankEntry(-cost, "Westgate Customs: Full Body & Glass Restoration");
+  v.hp = 100.0f;
+  v.destroyed = false;
+  v.wreckTimer = 0.0f;
+  v.damage.resetRepair();
+  if (audio) audio->playCashChime();
+  pushToast("WESTGATE CUSTOMS: Bodywork, Glass & Engine Restored to 100%!", 2.8f);
+  return true;
+}
+
+void GameSession::setVehiclePaintAndFinish(int paintIdx, CarPaintFinish finish) {
+  selectedPaintIdx_ = ((paintIdx % kCustomPaintCount) + kCustomPaintCount) % kCustomPaintCount;
+  selectedPaintFinish_ = finish;
+  glm::vec3 baseCol = customPaintColor(selectedPaintIdx_);
+  if (finish == CarPaintFinish::Chrome) {
+    baseCol = glm::mix(baseCol, glm::vec3(0.92f, 0.95f, 0.99f), 0.45f);
+  } else if (finish == CarPaintFinish::Matte) {
+    baseCol *= 0.84f;
+  } else if (finish == CarPaintFinish::Gloss) {
+    baseCol = glm::min(glm::vec3(1.0f), baseCol * 1.06f);
+  }
+  if (activeVehicleIdx_ >= 0 && activeVehicleIdx_ < static_cast<int>(vehicles_.size())) {
+    auto& v = vehicles_[static_cast<size_t>(activeVehicleIdx_)];
+    v.colorTint = baseCol;
+    v.paintFinish = finish;
+  } else if (activePersonalVehicleId_ > 0) {
+    for (auto& v : vehicles_) {
+      if (v.id == activePersonalVehicleId_) {
+        v.colorTint = baseCol;
+        v.paintFinish = finish;
+        break;
+      }
+    }
+  }
+}
+
+void GameSession::setGarageOpen(bool open, PlayerController* player, const WorldData* world, AudioEngine* audio) {
+  if (garageOpen_ == open) return;
+  garageOpen_ = open;
+  if (open) {
+    gunsmithOpen_ = false;
+    wardrobeOpen_ = false;
+    bookieOpen_ = false;
+    binocularsOpen_ = false;
+    showcaseOrbitOpen_ = false;
+    if (!inVehicle() && player && world) {
+      // Ensure an owned personal car is sitting right in front of the bay for 3D turntable customization
+      bool hasActivePersonal = false;
+      for (const auto& v : vehicles_) {
+        if (v.id == activePersonalVehicleId_ && !v.destroyed && glm::distance(v.pos, player->position()) < 22.0f) {
+          hasActivePersonal = true;
+          break;
+        }
+      }
+      if (!hasActivePersonal) {
+        VehicleModelKind firstOwned = VehicleModelKind::Golf;
+        for (size_t ki = 0; ki < kVehicleModelCount; ++ki) {
+          if (ownedVehicles_[ki]) { firstOwned = static_cast<VehicleModelKind>(ki); break; }
+        }
+        spawnPersonalVehicle(firstOwned, selectedPaintIdx_, *player, *world, audio, true);
+      }
+    }
+  }
+}
+
+void GameSession::orbitGarage(float dYawRad, float dPitchRad, float dZoom) {
+  garageYaw_ += dYawRad;
+  garagePitch_ = std::clamp(garagePitch_ + dPitchRad, 0.05f, 0.78f);
+  garageZoom_ = std::clamp(garageZoom_ + dZoom, 3.8f, 10.5f);
+}
+
+void GameSession::setBookieOpen(bool open) {
+  bookieOpen_ = open;
+  if (open) {
+    gunsmithOpen_ = false;
+    wardrobeOpen_ = false;
+    garageOpen_ = false;
+    binocularsOpen_ = false;
+  }
+}
+
+bool GameSession::startSelfCageTier(int tier, int selfWager, const WorldData& world, AudioEngine* audio) {
+  const int clampedTier = std::clamp(tier, 1, 5);
+  spectatorBout_.active = false;
+  spawnIronPitTier(clampedTier, world);
+  if (selfWager > 0) {
+    placeIronPitBet(selfWager);
+  }
+  bookieOpen_ = false;
+  if (audio) audio->playCashChime();
+  pushToast("IRON PIT TIER " + std::to_string(clampedTier) + ": Step into the cage & KO " + ironPit_.opponentName + "!", 3.2f);
+  return true;
+}
+
+void GameSession::toggleHolster() {
+  if (inVehicle()) return;
+  if (activeWeapon_ != 0) {
+    lastHolsteredWeapon_ = activeWeapon_;
+    activeWeapon_ = 0;
+    reloadTimer_ = 0.0f;
+    aiming_ = false;
+    leanSide_ = 0;
+    pushToast("Weapon Holstered  [H to Draw]", 1.6f);
+  } else {
+    int target = std::clamp(lastHolsteredWeapon_, 1, static_cast<int>(weapons_.size()) - 1);
+    if (!weapons_[static_cast<size_t>(target)].unlocked) target = 1;
+    if (weapons_[static_cast<size_t>(target)].unlocked) {
+      activeWeapon_ = target;
+      reloadTimer_ = 0.0f;
+      pushToast("Equipped " + weapons_[static_cast<size_t>(target)].name, 1.6f);
+    }
+  }
+}
+
+void GameSession::selectWeaponSlotDirect(int slotIdx) {
+  if (slotIdx < 0 || slotIdx >= static_cast<int>(weapons_.size())) return;
+  if (weapons_[static_cast<size_t>(slotIdx)].unlocked) {
+    if (slotIdx > 0) lastHolsteredWeapon_ = slotIdx;
+    activeWeapon_ = slotIdx;
+    reloadTimer_ = 0.0f;
+  } else {
+    pushToast(weapons_[static_cast<size_t>(slotIdx)].name + " is locked — unlock at Armory or Gun Runner!", 2.2f);
+  }
+}
+
+void GameSession::toggleLean(int dir) {
+  if (inVehicle() || dir == 0) {
+    leanSide_ = 0;
+    return;
+  }
+  leanSide_ = (leanSide_ == dir) ? 0 : std::clamp(dir, -1, 1);
+}
+
+void GameSession::toggleTurnSignal(int side) {
+  if (side < 0) {
+    leftTurnSignal_ = !leftTurnSignal_;
+    if (leftTurnSignal_) rightTurnSignal_ = false;
+  } else if (side > 0) {
+    rightTurnSignal_ = !rightTurnSignal_;
+    if (rightTurnSignal_) leftTurnSignal_ = false;
+  } else {
+    leftTurnSignal_ = false;
+    rightTurnSignal_ = false;
+  }
+}
+
+void GameSession::setBinocularsOpen(bool open) {
+  if (inVehicle() || anyStudioModalOpen()) {
+    binocularsOpen_ = false;
+    return;
+  }
+  binocularsOpen_ = open;
+  if (open) showcaseOrbitOpen_ = false;
+}
+
+BinocularScanInfo GameSession::sampleBinocularScan(const PlayerController& player, const PhysicsWorld& physics) const {
+  BinocularScanInfo info{};
+  const glm::vec3 eye = cameraPosition(player);
+  const glm::vec3 dir = glm::normalize(cameraTarget(player) - eye);
+  const RaycastHit hit = physics.raycast(eye + dir * 0.35f, dir, 480.0f);
+  info.hasHit = hit.hit;
+  info.distanceM = hit.hit ? hit.distance : 480.0f;
+
+  // Cone-scan live NPCs near optical sight axis
+  float bestScore = 1e9f;
+  for (const auto& n : npcs_) {
+    if (!n.alive) continue;
+    const glm::vec3 chest = n.pos + glm::vec3(0.0f, 1.15f, 0.0f);
+    const glm::vec3 toN = chest - eye;
+    const float dist = glm::length(toN);
+    if (dist < 1.5f || dist > 320.0f) continue;
+    const float cosAng = glm::dot(toN / dist, dir);
+    if (cosAng < 0.992f) continue; // ~7.2 deg optical lock cone
+    if (hit.hit && dist > hit.distance + 2.0f) continue;
+    const float score = (1.0f - cosAng) * 400.0f + dist * 0.05f;
+    if (score < bestScore) {
+      bestScore = score;
+      info.hasHit = true;
+      info.distanceM = dist;
+      info.npcId = n.id;
+      info.hp = n.hp;
+      info.maxHp = n.maxHp;
+      info.alerted = n.alerted;
+      info.hostile = (n.role != EnemyRole::Civilian && n.role != EnemyRole::Ally) || n.isPolice || n.isContractTarget || n.isContractGuard;
+      if (!n.displayName.empty()) {
+        info.name = n.displayName;
+      } else if (n.isContractTarget) {
+        info.name = "HIGH-VALUE CONTRACT TARGET";
+      } else if (n.isPolice) {
+        info.name = "WSPD Patrol Officer";
+      } else if (n.isContractGuard) {
+        info.name = "Syndicate Security Detail";
+      } else {
+        info.name = "Westgate Civilian";
+      }
+      switch (n.role) {
+        case EnemyRole::Boss:     info.roleLabel = "BOSS // HVT"; break;
+        case EnemyRole::Target:   info.roleLabel = "PRIMARY TARGET"; break;
+        case EnemyRole::Sniper:   info.roleLabel = "OVERWATCH SNIPER"; break;
+        case EnemyRole::Heavy:    info.roleLabel = "ARMORED ENFORCER"; break;
+        case EnemyRole::Guard:    info.roleLabel = "ARMED GUARD"; break;
+        case EnemyRole::Police:   info.roleLabel = "WSPD LAW ENFORCEMENT"; break;
+        case EnemyRole::Ally:     info.roleLabel = "FRIENDLY OPERATIVE"; break;
+        case EnemyRole::Civilian: info.roleLabel = "NON-COMBATANT"; break;
+      }
+    }
+  }
+  return info;
+}
+
+void GameSession::setShowcaseOrbitOpen(bool open) {
+  if (anyStudioModalOpen()) {
+    showcaseOrbitOpen_ = false;
+    return;
+  }
+  showcaseOrbitOpen_ = open;
+  if (open) binocularsOpen_ = false;
+}
+
+void GameSession::orbitShowcase(float dYawRad, float dPitchRad, float dZoom) {
+  showcaseYaw_ += dYawRad;
+  showcasePitch_ = std::clamp(showcasePitch_ + dPitchRad, -0.08f, 0.85f);
+  showcaseZoom_ = std::clamp(showcaseZoom_ + dZoom, 1.8f, 11.0f);
+}
+
+void GameSession::computeGpsRouteXZ(
+  const WorldData& world,
+  const glm::vec3& fromPos,
+  std::vector<glm::vec2>& outPoints,
+  float* outTotalDistM
+) const {
+  outPoints.clear();
+  if (outTotalDistM) *outTotalDistM = 0.0f;
+
+  // Determine active navigation target: Active Mission / Surveillance / Custom Waypoint
+  glm::vec2 destXZ(0.0f);
+  bool hasDest = false;
+  if (activeMission_.active) {
+    bool allCoreDone = true;
+    for (const auto& obj : activeMission_.objectives) {
+      if (!obj.isExtraction && !obj.completed()) { allCoreDone = false; break; }
+    }
+    const glm::vec3 tgt = allCoreDone ? activeMission_.extractionPos : activeMission_.siteOrigin;
+    destXZ = {tgt.x, tgt.z};
+    hasDest = true;
+  } else if (activeSurveillance_.active && activeSurveillance_.targetNpcId > 0) {
+    for (const auto& n : npcs_) {
+      if (n.id == activeSurveillance_.targetNpcId && n.alive) {
+        destXZ = {n.pos.x, n.pos.z};
+        hasDest = true;
+        break;
+      }
+    }
+  } else if (hasWaypoint_) {
+    destXZ = {waypointPos_.x, waypointPos_.z};
+    hasDest = true;
+  }
+  if (!hasDest) return;
+
+  const glm::vec2 startXZ(fromPos.x, fromPos.z);
+  if (glm::distance(startXZ, cachedGpsFromXZ_) < 6.5f &&
+      glm::distance(destXZ, cachedGpsToXZ_) < 2.5f &&
+      !cachedGpsRouteXZ_.empty()) {
+    outPoints = cachedGpsRouteXZ_;
+    if (outTotalDistM) *outTotalDistM = cachedGpsDistM_;
+    return;
+  }
+
+  cachedGpsFromXZ_ = startXZ;
+  cachedGpsToXZ_ = destXZ;
+  cachedGpsRouteXZ_.clear();
+  cachedGpsDistM_ = glm::distance(startXZ, destXZ);
+
+  if (world.roads.empty() || cachedGpsDistM_ < 24.0f) {
+    cachedGpsRouteXZ_ = {startXZ, destXZ};
+    outPoints = cachedGpsRouteXZ_;
+    if (outTotalDistM) *outTotalDistM = cachedGpsDistM_;
+    return;
+  }
+
+  // Build coarse road-sample graph (every 4th sample + endpoints) for sub-0.2ms Dijkstra street routing
+  struct RNode {
+    glm::vec2 xz;
+    std::vector<std::pair<int, float>> adj;
+  };
+  std::vector<RNode> nodes;
+  nodes.reserve(world.roads.size() * 8);
+
+  std::vector<int> endpointNodes;
+  for (const auto& road : world.roads) {
+    if (road.samples.size() < 2) continue;
+    int prevIdx = -1;
+    int firstNode = -1;
+    auto pushRoadPt = [&](const glm::vec2& p) {
+      int curIdx = -1;
+      for (size_t ni = 0; ni < nodes.size(); ++ni) {
+        if (glm::distance(nodes[ni].xz, p) < 16.0f) {
+          curIdx = static_cast<int>(ni);
+          break;
+        }
+      }
+      if (curIdx < 0) {
+        curIdx = static_cast<int>(nodes.size());
+        nodes.push_back({p, {}});
+      }
+      if (firstNode < 0) firstNode = curIdx;
+      if (prevIdx >= 0 && prevIdx != curIdx) {
+        const float w = glm::distance(nodes[static_cast<size_t>(prevIdx)].xz, nodes[static_cast<size_t>(curIdx)].xz);
+        nodes[static_cast<size_t>(prevIdx)].adj.push_back({curIdx, w});
+        nodes[static_cast<size_t>(curIdx)].adj.push_back({prevIdx, w});
+      }
+      prevIdx = curIdx;
+    };
+
+    for (size_t si = 0; si + 1 < road.samples.size(); ++si) {
+      const glm::vec2 a(road.samples[si].pos.x, road.samples[si].pos.z);
+      const glm::vec2 b(road.samples[si + 1].pos.x, road.samples[si + 1].pos.z);
+      const float segLen = glm::distance(a, b);
+      const int steps = std::max(1, static_cast<int>(std::ceil(segLen / 24.0f)));
+      if (si == 0) pushRoadPt(a);
+      for (int st = 1; st <= steps; ++st) {
+        pushRoadPt(glm::mix(a, b, static_cast<float>(st) / static_cast<float>(steps)));
+      }
+    }
+    if (firstNode >= 0) endpointNodes.push_back(firstNode);
+    if (prevIdx >= 0 && prevIdx != firstNode) endpointNodes.push_back(prevIdx);
+  }
+
+  // Bridge nearby road intersections (< 38m) + connect bridge/plaza endpoints to nearest avenue node (< 140m)
+  for (size_t i = 0; i < nodes.size(); ++i) {
+    for (size_t j = i + 1; j < nodes.size(); ++j) {
+      const float d = glm::distance(nodes[i].xz, nodes[j].xz);
+      if (d < 38.0f) {
+        nodes[i].adj.push_back({static_cast<int>(j), d * 1.08f});
+        nodes[j].adj.push_back({static_cast<int>(i), d * 1.08f});
+      }
+    }
+  }
+  for (int ep : endpointNodes) {
+    int bestOther = -1;
+    float bestD = 145.0f;
+    for (size_t j = 0; j < nodes.size(); ++j) {
+      if (static_cast<int>(j) == ep) continue;
+      bool alreadyAdj = false;
+      for (const auto& [nb, _] : nodes[static_cast<size_t>(ep)].adj) {
+        if (nb == static_cast<int>(j)) { alreadyAdj = true; break; }
+      }
+      if (alreadyAdj) continue;
+      const float d = glm::distance(nodes[static_cast<size_t>(ep)].xz, nodes[j].xz);
+      if (d < bestD) { bestD = d; bestOther = static_cast<int>(j); }
+    }
+    if (bestOther >= 0) {
+      nodes[static_cast<size_t>(ep)].adj.push_back({bestOther, bestD * 1.32f});
+      nodes[static_cast<size_t>(bestOther)].adj.push_back({ep, bestD * 1.32f});
+    }
+  }
+
+  int sNode = -1, tNode = -1;
+  float bestSD = 1e9f, bestTD = 1e9f;
+  for (size_t i = 0; i < nodes.size(); ++i) {
+    const float ds = glm::distance(nodes[i].xz, startXZ);
+    if (ds < bestSD) { bestSD = ds; sNode = static_cast<int>(i); }
+    const float dt = glm::distance(nodes[i].xz, destXZ);
+    if (dt < bestTD) { bestTD = dt; tNode = static_cast<int>(i); }
+  }
+
+  if (sNode < 0 || tNode < 0 || bestSD > 420.0f || bestTD > 420.0f) {
+    cachedGpsRouteXZ_ = {startXZ, destXZ};
+    outPoints = cachedGpsRouteXZ_;
+    if (outTotalDistM) *outTotalDistM = cachedGpsDistM_;
+    return;
+  }
+
+  const size_t N = nodes.size();
+  std::vector<float> dist(N, 1e18f);
+  std::vector<int> parent(N, -1);
+  std::vector<uint8_t> vis(N, 0);
+  dist[static_cast<size_t>(sNode)] = 0.0f;
+
+  for (size_t iter = 0; iter < N; ++iter) {
+    int u = -1;
+    float best = 1e18f;
+    for (size_t i = 0; i < N; ++i) {
+      if (!vis[i] && dist[i] < best) { best = dist[i]; u = static_cast<int>(i); }
+    }
+    if (u < 0 || u == tNode) break;
+    vis[static_cast<size_t>(u)] = 1;
+    for (const auto& [v, w] : nodes[static_cast<size_t>(u)].adj) {
+      const float nd = best + w;
+      if (nd < dist[static_cast<size_t>(v)]) {
+        dist[static_cast<size_t>(v)] = nd;
+        parent[static_cast<size_t>(v)] = u;
+      }
+    }
+  }
+
+  if (parent[static_cast<size_t>(tNode)] < 0 && sNode != tNode) {
+    cachedGpsRouteXZ_ = {startXZ, destXZ};
+  } else {
+    std::vector<glm::vec2> rev;
+    for (int cur = tNode; cur >= 0; cur = parent[static_cast<size_t>(cur)]) {
+      rev.push_back(nodes[static_cast<size_t>(cur)].xz);
+      if (cur == sNode) break;
+    }
+    std::reverse(rev.begin(), rev.end());
+    cachedGpsRouteXZ_.push_back(startXZ);
+    for (const auto& pt : rev) cachedGpsRouteXZ_.push_back(pt);
+    cachedGpsRouteXZ_.push_back(destXZ);
+
+    float sum = 0.0f;
+    for (size_t i = 0; i + 1 < cachedGpsRouteXZ_.size(); ++i) {
+      sum += glm::distance(cachedGpsRouteXZ_[i], cachedGpsRouteXZ_[i + 1]);
+    }
+    cachedGpsDistM_ = sum;
+  }
+  outPoints = cachedGpsRouteXZ_;
+  if (outTotalDistM) *outTotalDistM = cachedGpsDistM_;
 }
 
 void GameSession::damageVehicle(size_t vehIdx, float amount, const WorldData& world, PlayerController* player, AudioEngine* audio, bool fromPlayer) {
@@ -2011,6 +2573,14 @@ void GameSession::damageVehicle(size_t vehIdx, float amount, const WorldData& wo
   if (v.destroyed) return;
 
   v.hp = std::max(0.0f, v.hp - amount);
+  v.damage.paintScrape = std::min(1.0f, v.damage.paintScrape + amount * 0.008f);
+  if (fromPlayer && !v.damage.windshieldShattered) {
+    v.damage.glassBulletHits = static_cast<uint8_t>(std::min<int>(8, v.damage.glassBulletHits + 1));
+    if (v.damage.glassBulletHits >= 4) {
+      v.damage.windshieldShattered = true;
+      vfx_.spawnGlassShardBurst(v.pos + glm::vec3(0.0f, 1.15f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+    }
+  }
   if (v.hp > 0.0f) {
     if (v.hp < 25.0f && v.occupiedByPlayer) {
       pushToast("WARNING: ENGINE ON FIRE - EXIT VEHICLE [G]!", 1.8f);
@@ -2018,32 +2588,47 @@ void GameSession::damageVehicle(size_t vehIdx, float amount, const WorldData& wo
     return;
   }
 
-  // Detonate vehicle: scorched wreck, upward blast impulse, radial damage & chain-reaction blast!
+  // Detonate vehicle: scorched & buckled wreck, multi-layer Effekseer/Flipbook blast, Jolt 3D shrapnel & chain-reaction!
+  const glm::vec3 origTint = v.colorTint;
   v.destroyed = true;
   v.wreckTimer = 0.0f;
-  v.speed *= 0.2f;
-  v.vxLocal *= 0.2f;
+  v.speed *= 0.18f;
+  v.vxLocal *= 0.18f;
   v.vyLocal = 0.0f;
+  v.realPhys.vx *= 0.15f;
+  v.realPhys.vz *= 0.15f;
   v.braking = false;
   v.sirenActive = false;
   v.headlightsOn = false;
-  v.colorTint = glm::vec3(0.12f, 0.12f, 0.13f);
-  v.suspHeaveVel = 5.8f;
-  v.suspPitchVel = 1.6f;
-  v.suspRollVel = 1.2f;
+  v.colorTint = glm::vec3(0.10f, 0.10f, 0.11f);
+  v.damage.frontCrush = std::max(v.damage.frontCrush, 0.72f);
+  v.damage.rearCrush = std::max(v.damage.rearCrush, 0.56f);
+  v.damage.roofCrush = std::max(v.damage.roofCrush, 0.52f);
+  v.damage.paintScrape = 1.0f;
+  v.damage.windshieldShattered = true;
+  v.damage.headlightBrokenL = true;
+  v.damage.headlightBrokenR = true;
+  v.damage.taillightBrokenL = true;
+  v.damage.taillightBrokenR = true;
+  v.suspHeaveVel = 6.2f;
+  v.suspPitchVel = 1.8f;
+  v.suspRollVel = 1.4f;
 
-  const glm::vec3 blastPos = v.pos + glm::vec3(0.0f, 1.0f, 0.0f);
-  spawnSparks(blastPos, {0.0f, 1.0f, 0.0f}, {1.0f, 0.52f, 0.12f}, 24);
-  spawnSparks(blastPos + glm::vec3(0.0f, 0.6f, 0.0f), {0.0f, 1.0f, 0.0f}, {0.22f, 0.22f, 0.24f}, 14);
+  const glm::vec3 blastPos = v.pos + glm::vec3(0.0f, 0.95f, 0.0f);
+  vfx_.spawnExplosion(blastPos, v.pos.y, 1.30f);
+  if (physics_) {
+    physics_->spawnDebrisBurst(blastPos, 16, 8.5f, 22.0f, glm::vec3(0.24f, 0.07f, 0.34f), origTint * 0.36f + glm::vec3(0.06f), 1.9f);
+    physics_->applyExplosionBlast(blastPos, 14.5f, 540.0f);
+  }
   muzzleFlashPos_ = blastPos + glm::vec3(0.0f, 1.2f, 0.0f);
-  muzzleFlashTimer_ = 0.22f;
+  muzzleFlashTimer_ = 0.28f;
   if (audio) audio->playExplosion(blastPos);
 
   if (v.occupiedByPlayer && player) {
     v.occupiedByPlayer = false;
     activeVehicleIdx_ = -1;
     const glm::vec3 leftDir(-std::cos(v.yawRad), 0.0f, std::sin(v.yawRad));
-    glm::vec3 ejectPos = v.pos + leftDir * 2.8f;
+    glm::vec3 ejectPos = v.pos + leftDir * 3.0f;
     ejectPos.y = world.heightfield.sampleHeight(ejectPos.x, ejectPos.z) + 0.6f;
     player->teleport(ejectPos, glm::degrees(v.yawRad));
     damagePlayer(62.0f, world, *player, audio);
@@ -2066,6 +2651,7 @@ void GameSession::damageVehicle(size_t vehIdx, float amount, const WorldData& wo
         npc.deadTimer = 0.0f;
         npc.animClip = "knockdown";
         npc.animTime = 0.0f;
+        vfx_.spawnBloodBurst(npc.pos + glm::vec3(0.0f, 0.9f, 0.0f), glm::normalize(npc.pos - v.pos + glm::vec3(0.0f, 0.5f, 0.01f)), npc.pos.y, true);
       }
     }
   }
@@ -2111,6 +2697,8 @@ void GameSession::fireActiveWeapon(PlayerController& player, PhysicsWorld& physi
   const glm::vec3 aimDir = glm::normalize(camTgt - camPos);
   const glm::vec3 muzzle = player.position() + glm::vec3(0.0f, 1.42f, 0.0f) + aimDir * 0.65f;
   muzzleFlashPos_ = muzzle;
+  const float calScale = w.suppressed ? 0.58f : ((w.id == "shotgun" || w.id == "sniper") ? 1.38f : 0.96f);
+  vfx_.spawnMuzzleFlash(muzzle, aimDir, calScale);
   float spread = aiming_ ? w.adsSpread : w.spread;
   spread *= (1.0f - 0.24f * (bodyStatValue(BodyStatKind::Marksmanship) / 100.0f));
   if (w.underbarrel == WeaponUnderbarrelKind::VerticalGrip) spread *= 0.80f;
@@ -2188,7 +2776,7 @@ void GameSession::fireActiveWeapon(PlayerController& player, PhysicsWorld& physi
     }
 
     const glm::vec3 endPt = camPos + rayDir * bestT;
-    tracers_.push_back({muzzle, endPt, w.suppressed ? glm::vec3(0.65f, 0.92f, 1.0f) : glm::vec3(1.0f, 0.85f, 0.30f), 0.085f});
+    vfx_.spawnBulletTracer(muzzle, endPt, w.suppressed ? glm::vec3(1.1f, 1.9f, 2.5f) : glm::vec3(3.6f, 2.7f, 0.85f));
     if (damageMissionDestroyablesOnRay(camPos, rayDir, std::max(bestT + 1.6f, 12.0f), w.damage * dmgAttachMul, audio)) {
       hitAnything = true;
       continue;
@@ -2198,13 +2786,13 @@ void GameSession::fireActiveWeapon(PlayerController& player, PhysicsWorld& physi
       continue;
     }
     if (worldHit.hit && hitNpcIdx < 0 && hitVehIdx < 0 && !hitIronOpp) {
-      spawnSparks(worldHit.position, worldHit.normal, {1.0f, 0.78f, 0.32f}, 5);
+      vfx_.spawnBulletImpact(worldHit.position, worldHit.normal, false, true);
       physics.applyImpulseNear(worldHit.position, rayDir * (w.damage * 0.65f), 1.6f);
     }
 
     if (hitVehIdx >= 0) {
       hitAnything = true;
-      spawnSparks(endPt, -rayDir, {1.0f, 0.75f, 0.28f}, 6);
+      vfx_.spawnBulletImpact(endPt, -rayDir, true, false);
       damageVehicle(static_cast<size_t>(hitVehIdx), w.damage * dmgAttachMul * 0.82f, world, &player, audio, true);
     } else if (hitNpcIdx >= 0) {
       hitAnything = true;
@@ -2218,10 +2806,11 @@ void GameSession::fireActiveWeapon(PlayerController& player, PhysicsWorld& physi
       npc.hitFlash = 1.0f;
       npc.suspicion = 1.0f;
       npc.alerted = true;
+      const bool willDie = (npc.hp <= 0.0f && npc.alive);
       if (hitZone == 2) {
         scoredHeadshot = true;
-        spawnSparks(endPt, -rayDir, {1.0f, 0.28f, 0.22f}, 7);
       }
+      vfx_.spawnBloodBurst(endPt, -rayDir, npc.pos.y, willDie);
       if (npc.isPolice) reportCrime(CrimeKind::CopHit, npc.pos, world, audio);
       else if (!npc.isContractTarget && !npc.isContractGuard) reportCrime(CrimeKind::Assault, npc.pos, world, audio);
 
@@ -2520,6 +3109,13 @@ void GameSession::updateTrafficAndVehicles(float dt, const GameInputFrame& input
         v.isAmbientTraffic = false;
         v.isPolicePursuit = false;
         v.occupiedByPlayer = true;
+        if (!v.isAircraft && !v.isBoat) {
+          v.realPhys.initialized = false;
+          initRealVehicleState(v.realPhys, getRealVehicleSpec(v.kind));
+          v.realPhys.vz = v.speed;
+          v.realPhys.vx = 0.0f;
+          v.realPhys.yawRate = v.yawRate;
+        }
         if (v.isAircraft) v.rotorRpm01 = std::max(v.rotorRpm01, 0.58f);
         activeVehicleIdx_ = bestIdx;
         const VehicleSpec& sp = vehicleSpec(v.kind);
@@ -2608,33 +3204,38 @@ void GameSession::updateTrafficAndVehicles(float dt, const GameInputFrame& input
       v.suspHeave = std::max(0.0f, v.suspHeave + v.suspHeaveVel * clampedDt);
       if (v.suspHeave <= 0.0f && v.suspHeaveVel < 0.0f) v.suspHeaveVel *= -0.25f;
       v.smokeEmitAccum += clampedDt;
-      if (v.smokeEmitAccum > 0.14f && glm::distance(v.pos, pPos) < 120.0f) {
+      if (v.smokeEmitAccum > 0.09f && glm::distance(v.pos, pPos) < 135.0f) {
         v.smokeEmitAccum = 0.0f;
-        spawnSparks(v.pos + glm::vec3(0.0f, 1.0f, 0.0f), {0.0f, 0.8f, 0.0f},
-                    (v.wreckTimer < 6.0f) ? glm::vec3(0.95f, 0.42f, 0.12f) : glm::vec3(0.24f, 0.24f, 0.26f), 2);
+        const glm::vec3 fwd(std::sin(v.yawRad), 0.0f, std::cos(v.yawRad));
+        vfx_.spawnVehicleDamagePlume(
+          v.pos + fwd * (sp.length * 0.24f) + glm::vec3(0.0f, sp.height * 0.56f, 0.0f),
+          glm::vec3(0.0f),
+          (v.wreckTimer < 9.5f) ? 0.08f : 0.34f,
+          (v.wreckTimer < 9.5f)
+        );
       }
       if (v.isAmbientTraffic && v.wreckTimer > 22.0f && glm::distance(v.pos, pPos) > 75.0f) {
         v.destroyed = false;
         v.hp = 100.0f;
         v.wreckTimer = 0.0f;
+        v.damage.resetRepair();
         v.colorTint = customPaintColor(v.id);
       }
       continue;
     }
 
-    // Engine smoke & fire DoT when critically damaged
-    if (v.hp < 55.0f) {
+    // Progressive engine radiator steam (<72 HP), dark smoke (<46 HP), & hood flames (<22 HP)
+    if (v.hp < 72.0f) {
       v.smokeEmitAccum += clampedDt;
-      const float interval = (v.hp < 25.0f) ? 0.09f : 0.22f;
-      if (v.smokeEmitAccum >= interval && glm::distance(v.pos, pPos) < 130.0f) {
+      const float interval = (v.hp < 22.0f) ? 0.065f : (v.hp < 46.0f ? 0.11f : 0.18f);
+      if (v.smokeEmitAccum >= interval && glm::distance(v.pos, pPos) < 135.0f) {
         v.smokeEmitAccum = 0.0f;
         const glm::vec3 fwd(std::sin(v.yawRad), 0.0f, std::cos(v.yawRad));
-        const glm::vec3 hood = v.pos + fwd * (sp.length * 0.32f) + glm::vec3(0.0f, sp.height * 0.58f, 0.0f);
-        const glm::vec3 col = (v.hp < 25.0f) ? glm::vec3(1.0f, 0.46f, 0.12f) : glm::vec3(0.45f, 0.47f, 0.50f);
-        spawnSparks(hood, {0.0f, 0.9f, 0.0f}, col, (v.hp < 25.0f) ? 3 : 1);
+        const glm::vec3 hood = v.pos + fwd * (sp.length * 0.34f) + glm::vec3(0.0f, sp.height * 0.58f, 0.0f);
+        vfx_.spawnVehicleDamagePlume(hood, fwd * v.speed, v.hp / 100.0f, v.hp < 22.0f);
       }
-      if (v.hp < 22.0f) {
-        damageVehicle(vi, 5.5f * clampedDt, world, &player, audio, false);
+      if (v.hp < 20.0f) {
+        damageVehicle(vi, 5.2f * clampedDt, world, &player, audio, false);
         if (v.destroyed) continue;
       }
     }
@@ -2755,8 +3356,19 @@ void GameSession::updateTrafficAndVehicles(float dt, const GameInputFrame& input
       }
 
       // -----------------------------------------------------------------------
-      // Player 4-Wheel Combined-Slip Drivetrain, Handbrake Drift & Suspension
+      // Real 960 Hz 4-Wheel Pacejka + Suspension + Jolt OBB Collision & Damage!
       // -----------------------------------------------------------------------
+      const RealVehicleSpec& rSpec = getRealVehicleSpec(v.kind);
+      if (!v.realPhys.initialized) {
+        initRealVehicleState(v.realPhys, rSpec);
+        v.realPhys.vz = v.speed;
+      } else if (std::abs(v.speed - v.realPhys.vz) > 8.0f) {
+        // Sync 960 Hz tire/chassis state if external launch/scripted boost altered v.speed
+        v.realPhys.vz = v.speed;
+        const float wOm = v.speed / std::max(0.2f, rSpec.wheelRadius);
+        for (auto& wh : v.realPhys.wheels) wh.omega = wOm;
+      }
+
       const float cmdInput = input.moveInput.moveForward;
       const float steerInput = -input.moveInput.moveRight; // +1 = left, -1 = right
       v.handbrakeDown = input.moveInput.jump;
@@ -2768,165 +3380,183 @@ void GameSession::updateTrafficAndVehicles(float dt, const GameInputFrame& input
         if (audio) audio->playSirenPulse();
       }
 
-      // Speed-sensitive Ackermann steering rack
-      const float absVx = std::abs(v.vxLocal);
-      const float maxSteerRad = glm::mix(0.58f, 0.22f, std::clamp(absVx / 42.0f, 0.0f, 1.0f));
-      const float desiredSteer = steerInput * maxSteerRad;
-      v.steerAngle += (desiredSteer - v.steerAngle) * std::min(1.0f, clampedDt * 10.5f);
+      // Auto-reverse / service brake split matching src/game/vehicles/physics.ts
+      // Note: stepRealVehiclePhysics handles Reverse gear (-1) when ctrl.brake > 0.15 at low speed!
+      float throttleCmd = 0.0f;
+      float brakeCmd = 0.0f;
+      if (cmdInput > 0.02f) {
+        if (v.realPhys.vz < -1.15f) brakeCmd = cmdInput;
+        else throttleCmd = cmdInput * (1.0f + 0.10f * static_cast<float>(v.engineStage));
+      } else if (cmdInput < -0.02f) {
+        brakeCmd = -cmdInput;
+      }
+      v.braking = (brakeCmd > 0.05f && v.realPhys.vz > -0.2f) || v.handbrakeDown;
 
-      // Throttle vs service brake vs reverse logic
-      const bool wantsReverse = (cmdInput < -0.05f) && (v.vxLocal <= 1.2f);
-      const bool serviceBraking = (cmdInput < -0.05f && v.vxLocal > 1.2f) || (cmdInput > 0.05f && v.vxLocal < -1.2f);
-      v.braking = serviceBraking || v.handbrakeDown;
+      // Sample 4-corner road deck heights via Jolt static surface raycasts
+      const float fx0 = std::sin(v.yawRad);
+      const float fz0 = std::cos(v.yawRad);
+      const float lx0 = std::cos(v.yawRad);
+      const float lz0 = -std::sin(v.yawRad);
+      const float hwW = sp.width * 0.41f;
+      const float hlF = rSpec.cgToFront;
+      const float hlR = rSpec.cgToRear;
+      const std::array<float, 4> wheelRoadH = {
+        sampleDriveSurfaceY(v.pos.x + fx0 * hlF + lx0 * hwW, v.pos.z + fz0 * hlF + lz0 * hwW, v.pos.y),
+        sampleDriveSurfaceY(v.pos.x + fx0 * hlF - lx0 * hwW, v.pos.z + fz0 * hlF - lz0 * hwW, v.pos.y),
+        sampleDriveSurfaceY(v.pos.x - fx0 * hlR + lx0 * hwW, v.pos.z - fz0 * hlR + lz0 * hwW, v.pos.y),
+        sampleDriveSurfaceY(v.pos.x - fx0 * hlR - lx0 * hwW, v.pos.z - fz0 * hlR - lz0 * hwW, v.pos.y),
+      };
 
-      const float prevVx = v.vxLocal;
-      const float effGrip = sp.grip * roadGripWeather;
+      const float avgFrontH = 0.5f * (wheelRoadH[0] + wheelRoadH[1]);
+      const float avgRearH  = 0.5f * (wheelRoadH[2] + wheelRoadH[3]);
+      const float avgLeftH  = 0.5f * (wheelRoadH[0] + wheelRoadH[2]);
+      const float avgRightH = 0.5f * (wheelRoadH[1] + wheelRoadH[3]);
 
-      if (serviceBraking) {
-        const float decel = sp.brakeDecel * effGrip * std::abs(cmdInput);
-        if (v.vxLocal > 0.0f) v.vxLocal = std::max(0.0f, v.vxLocal - decel * clampedDt);
-        else v.vxLocal = std::min(0.0f, v.vxLocal + decel * clampedDt);
-      } else if (v.handbrakeDown) {
-        // Rear wheels lock: moderate longitudinal decel + strong lateral drift kick!
-        const float hbDecel = sp.brakeDecel * 0.58f * effGrip;
-        if (v.vxLocal > 0.0f) v.vxLocal = std::max(0.0f, v.vxLocal - hbDecel * clampedDt);
-        else v.vxLocal = std::min(0.0f, v.vxLocal + hbDecel * clampedDt);
-      } else if (wantsReverse) {
-        v.vxLocal = std::max(-15.5f, v.vxLocal + cmdInput * (v.accel * 0.72f) * clampedDt);
-      } else if (cmdInput > 0.01f) {
-        // Torque curve tapers smoothly near top speed with aero drag
-        const float speedRatio = std::clamp(v.vxLocal / std::max(1.0f, v.maxSpeed), 0.0f, 1.05f);
-        const float torqueEnvelope = 1.0f - 0.52f * speedRatio * speedRatio;
-        const float shiftCut = (v.shiftTimer > 0.0f) ? 0.35f : 1.0f;
-        v.vxLocal = std::min(v.maxSpeed, v.vxLocal + cmdInput * v.accel * torqueEnvelope * shiftCut * clampedDt);
-      } else {
-        // Rolling resistance + aerodynamic drag
-        const float dragDecel = 1.65f + 0.018f * v.vxLocal * std::abs(v.vxLocal);
-        if (std::abs(v.vxLocal) <= dragDecel * clampedDt) v.vxLocal = 0.0f;
-        else v.vxLocal -= (v.vxLocal > 0.0f ? 1.0f : -1.0f) * dragDecel * clampedDt;
+      RealVehicleControlInput ctrl{};
+      ctrl.throttle = std::clamp(throttleCmd, 0.0f, 1.35f);
+      ctrl.brake = std::clamp(brakeCmd, 0.0f, 1.0f);
+      ctrl.steer = steerInput;
+      ctrl.handbrake = v.handbrakeDown ? 1.0f : 0.0f;
+      ctrl.surfaceGrip = roadGripWeather;
+      ctrl.slopePitch = std::clamp(std::atan2(avgFrontH - avgRearH, std::max(1.2f, hlF + hlR)), -0.35f, 0.35f);
+      ctrl.slopeRoll = std::clamp(std::atan2(avgLeftH - avgRightH, std::max(0.9f, 2.0f * hwW)), -0.35f, 0.35f);
+
+      RealVehicleSpec tunedSpec = rSpec;
+      if (v.engineStage > 0 || v.handlingStage > 0 || v.brakeStage > 0) {
+        tunedSpec.peakPowerKw *= (1.0f + 0.16f * static_cast<float>(v.engineStage));
+        tunedSpec.peakTorqueNm *= (1.0f + 0.14f * static_cast<float>(v.engineStage));
+        tunedSpec.tireFrictionFront *= (1.0f + 0.085f * static_cast<float>(v.handlingStage));
+        tunedSpec.tireFrictionRear *= (1.0f + 0.085f * static_cast<float>(v.handlingStage));
+        tunedSpec.corneringStiffnessFront *= (1.0f + 0.09f * static_cast<float>(v.handlingStage));
+        tunedSpec.corneringStiffnessRear *= (1.0f + 0.09f * static_cast<float>(v.handlingStage));
+        tunedSpec.brakeTorqueFront *= (1.0f + 0.15f * static_cast<float>(v.brakeStage));
+        tunedSpec.brakeTorqueRear *= (1.0f + 0.15f * static_cast<float>(v.brakeStage));
       }
 
-      // Automatic multi-speed gearbox & RPM synthesis
-      v.shiftTimer = std::max(0.0f, v.shiftTimer - clampedDt);
-      if (v.vxLocal < -0.4f) {
-        v.gear = -1;
-        v.rpm = sp.idleRpm + (sp.redlineRpm - sp.idleRpm) * std::clamp(-v.vxLocal / 15.5f, 0.0f, 0.92f);
-      } else {
-        const int numGears = std::max(1, sp.gears);
-        const float normSpd = std::clamp(v.vxLocal / std::max(1.0f, v.maxSpeed), 0.0f, 0.999f);
-        const int targetGear = std::clamp(1 + static_cast<int>(normSpd * static_cast<float>(numGears)), 1, numGears);
-        if (targetGear != v.gear && v.shiftTimer <= 0.0f) {
-          v.gear = targetGear;
-          v.shiftTimer = 0.11f;
-        }
-        const float gearLo = static_cast<float>(v.gear - 1) / static_cast<float>(numGears);
-        const float gearHi = static_cast<float>(v.gear) / static_cast<float>(numGears);
-        const float inGear = std::clamp((normSpd - gearLo) / std::max(0.08f, gearHi - gearLo), 0.0f, 1.0f);
-        const float targetRpm = sp.idleRpm + (sp.redlineRpm - sp.idleRpm) * (0.24f + 0.74f * inGear);
-        v.rpm += (targetRpm - v.rpm) * std::min(1.0f, clampedDt * 14.0f);
-      }
+      glm::vec3 simPos = v.pos;
+      float simYaw = v.yawRad;
+      stepRealVehiclePhysics(tunedSpec, v.realPhys, v.damage, ctrl, clampedDt, simPos, simYaw);
 
-      // Planar bicycle + lateral slip / handbrake drift solver
-      const float moveSign = (v.vxLocal >= -0.05f) ? 1.0f : -1.0f;
-      const float steerAuthority = std::clamp(std::abs(v.vxLocal) / 3.4f, 0.0f, 1.0f);
-      const float kinematicYawRate = (std::abs(v.vxLocal) / std::max(1.8f, sp.wheelbase)) * std::tan(v.steerAngle) * moveSign * steerAuthority;
-      const float driftBoost = (v.handbrakeDown && absVx > 6.5f) ? (1.45f + 0.55f * sp.driftFactor) : 1.0f;
-      const float targetYawRate = std::clamp(kinematicYawRate * driftBoost, -3.4f, 3.4f);
-      v.yawRate += (targetYawRate - v.yawRate) * std::min(1.0f, clampedDt * (v.handbrakeDown ? 7.5f : 11.5f));
       if (!v.airborne) {
-        v.yawRad = wrapAnglePi(v.yawRad + v.yawRate * clampedDt);
+        v.yawRad = wrapAnglePi(simYaw);
       }
+      v.steerAngle = v.realPhys.steerAngle;
+      v.yawRate = v.realPhys.yawRate;
+      v.vxLocal = v.realPhys.vz;
+      v.vyLocal = v.realPhys.vx;
+      v.speed = v.realPhys.vz;
+      v.gear = v.realPhys.gear;
+      v.rpm = v.realPhys.rpm;
+      const float avgWheelOmega = 0.5f * (v.realPhys.wheels[2].omega + v.realPhys.wheels[3].omega);
+      v.wheelSpinRad = std::fmod(v.wheelSpinRad + avgWheelOmega * clampedDt, 6283.185f);
+      const float maxRearSlip = std::max(v.realPhys.wheels[2].combinedSlip, v.realPhys.wheels[3].combinedSlip);
+      v.slipIntensity = std::clamp(maxRearSlip * 0.55f, 0.0f, 1.0f);
 
-      // Lateral velocity vyLocal: builds up during high-G cornering & handbrake slides, damped by rear tire cornering stiffness
-      const float centrifugalKick = -v.yawRate * v.vxLocal * (v.handbrakeDown ? 0.34f : (0.07f + 0.09f * sp.driftFactor));
-      const float lateralDamp = (v.handbrakeDown ? 2.4f : (8.8f * effGrip));
-      v.vyLocal += (centrifugalKick - v.vyLocal * lateralDamp) * clampedDt;
-      v.vyLocal = std::clamp(v.vyLocal, -14.0f, 14.0f);
-
-      v.speed = v.vxLocal;
-      const float wheelRadius = std::clamp(sp.height * 0.23f, 0.31f, 0.54f);
-      v.wheelSpinRad = std::fmod(v.wheelSpinRad + (v.handbrakeDown ? v.vxLocal * 0.35f : v.vxLocal) / wheelRadius * clampedDt, 6283.185f);
-
-      const float lonAccel = (v.vxLocal - prevVx) / clampedDt;
-      const float latAccel = v.yawRate * v.vxLocal;
-      v.slipIntensity = std::clamp((std::abs(v.vyLocal) / 6.5f) + (v.handbrakeDown && absVx > 5.0f ? 0.65f : 0.0f), 0.0f, 1.0f);
-
-      // Emit tire smoke / hot sparks during hard drift or burnout
-      if (!v.airborne && v.slipIntensity > 0.48f && absVx > 6.0f && static_cast<int>(animClock_ * 30.0f) % 2 == 0) {
-        const glm::vec3 fwd0(std::sin(v.yawRad), 0.0f, std::cos(v.yawRad));
-        const glm::vec3 left0(std::cos(v.yawRad), 0.0f, -std::sin(v.yawRad));
-        const glm::vec3 rearAxle = v.pos - fwd0 * (sp.length * 0.33f) + glm::vec3(0.0f, 0.16f, 0.0f);
-        spawnSparks(rearAxle + left0 * (sp.width * 0.42f), {0.0f, 0.45f, 0.0f}, {0.82f, 0.84f, 0.88f}, 1);
-        spawnSparks(rearAxle - left0 * (sp.width * 0.42f), {0.0f, 0.45f, 0.0f}, {0.82f, 0.84f, 0.88f}, 1);
-      }
+      v.pos.x = std::clamp(simPos.x, world.worldMin + 15.0f, world.worldMax - 15.0f);
+      v.pos.z = std::clamp(simPos.z, world.worldMin + 15.0f, world.worldMax - 15.0f);
 
       const glm::vec3 fwd(std::sin(v.yawRad), 0.0f, std::cos(v.yawRad));
       const glm::vec3 left(std::cos(v.yawRad), 0.0f, -std::sin(v.yawRad));
-      const glm::vec3 worldVelXZ = fwd * v.vxLocal + left * v.vyLocal;
-      const glm::vec3 nextXZ = v.pos + worldVelXZ * clampedDt;
 
-      // Jolt building/wall collision resolution + impact damage
-      if (glm::length(glm::vec2(worldVelXZ.x, worldVelXZ.z)) > 0.25f) {
-        glm::vec3 pushXZ(0.0f);
-        float impactScale = 1.0f;
-        const float colRad = std::clamp(sp.width * 0.98f, 1.85f, 2.55f);
-        if (physics.resolveVehicleCollision(nextXZ, colRad, pushXZ, impactScale)) {
-          v.pos.x = std::clamp(nextXZ.x + pushXZ.x, world.worldMin + 15.0f, world.worldMax - 15.0f);
-          v.pos.z = std::clamp(nextXZ.z + pushXZ.z, world.worldMin + 15.0f, world.worldMax - 15.0f);
-          const float impactSpd = std::abs(v.vxLocal);
-          if (impactSpd > 7.5f) {
-            spawnSparks(v.pos + fwd * (sp.length * 0.42f) + glm::vec3(0.0f, 0.65f, 0.0f), -fwd, {1.0f, 0.72f, 0.25f}, 8);
-            if (audio) audio->playVehicleCrash(std::min(1.15f, impactSpd / 28.0f));
-            damageVehicle(vi, (impactSpd - 6.5f) * 0.85f, world, &player, audio, false);
-            if (v.destroyed) continue;
-          }
-          // Slide glancing blows along walls instead of dead-stopping on slight scrapes
-          const float nLen = glm::length(glm::vec2(pushXZ.x, pushXZ.z));
-          if (nLen > 1e-4f) {
-            const glm::vec2 nDir = glm::vec2(pushXZ.x, pushXZ.z) / nLen;
-            const float headOn = std::abs(glm::dot(glm::vec2(fwd.x, fwd.z), nDir));
-            v.vxLocal *= (headOn > 0.65f) ? -0.28f : (1.0f - headOn * 0.55f);
-            v.speed = v.vxLocal;
-          }
-        } else {
-          v.pos.x = std::clamp(nextXZ.x, world.worldMin + 15.0f, world.worldMax - 15.0f);
-          v.pos.z = std::clamp(nextXZ.z, world.worldMin + 15.0f, world.worldMax - 15.0f);
-        }
-        if (absVx > 2.5f) {
-          physics.applyImpulseNear(v.pos + fwd * (sp.length * 0.35f), fwd * (v.vxLocal * 1.4f), 2.8f);
-        }
+      // Emit billowing tire smoke + persistent asphalt skidmark pairs on drift/burnout/lockup!
+      if (!v.airborne && (v.realPhys.wheels[2].skidding || v.realPhys.wheels[3].skidding || v.slipIntensity > 0.34f)) {
+        const glm::vec3 rearL = glm::vec3(v.pos.x, wheelRoadH[2], v.pos.z) - fwd * hlR + left * hwW;
+        const glm::vec3 rearR = glm::vec3(v.pos.x, wheelRoadH[3], v.pos.z) - fwd * hlR - left * hwW;
+        const float smokeAmt = std::max(0.35f, v.slipIntensity);
+        vfx_.spawnTireSmokeAndSkid(rearL, fwd, -left, smokeAmt, true);
+        vfx_.spawnTireSmokeAndSkid(rearR, fwd, -left, smokeAmt, true);
       }
 
-      // Vehicle-to-vehicle collision impulse & damage
+      // Real Jolt 3D NarrowPhase Oriented-Box (OBB) Collision + 3D Lever-Arm Impulse + 5-Zone Crumple!
+      const glm::vec3 obHalf(sp.width * 0.46f, std::max(0.42f, sp.height * 0.34f), sp.length * 0.47f);
+      const glm::quat qVeh = glm::angleAxis(v.yawRad, glm::vec3(0.0f, 1.0f, 0.0f)) *
+                             glm::angleAxis(v.pitchRad, glm::vec3(1.0f, 0.0f, 0.0f)) *
+                             glm::angleAxis(v.rollRad, glm::vec3(0.0f, 0.0f, 1.0f));
+      const glm::vec3 obCenter = v.pos + glm::vec3(0.0f, 0.42f + obHalf.y, 0.0f);
+      const glm::vec3 vehLinVel = fwd * v.realPhys.vz - left * v.realPhys.vx;
+      const VehicleCollisionContact obHit = physics.collideVehicleBox(obCenter, qVeh, obHalf, vehLinVel, rSpec.massKg);
+      if (obHit.hit && obHit.contactNormal.y < 0.58f) {
+        glm::vec2 pushXZ(obHit.contactNormal.x, obHit.contactNormal.z);
+        const float nLen = glm::length(pushXZ);
+        if (nLen > 1e-3f) {
+          pushXZ /= nLen;
+          v.pos.x = std::clamp(v.pos.x + pushXZ.x * (obHit.penetrationDepth + 0.02f), world.worldMin + 15.0f, world.worldMax - 15.0f);
+          v.pos.z = std::clamp(v.pos.z + pushXZ.y * (obHit.penetrationDepth + 0.02f), world.worldMin + 15.0f, world.worldMax - 15.0f);
+
+          const glm::vec3 bodyCenter = v.pos + glm::vec3(0.0f, sp.height * 0.45f, 0.0f);
+          const CrashImpactOutcome crash = applyVehicleCrashImpact(
+            rSpec, v.realPhys, v.damage, bodyCenter, v.yawRad,
+            obHit.contactPoint, glm::vec3(pushXZ.x, 0.0f, pushXZ.y)
+          );
+          v.vxLocal = v.realPhys.vz;
+          v.vyLocal = v.realPhys.vx;
+          v.yawRate = v.realPhys.yawRate;
+          v.speed = v.realPhys.vz;
+
+          if (crash.normalImpactSpeed > 2.2f) {
+            vfx_.spawnBulletImpact(obHit.contactPoint, glm::vec3(pushXZ.x, 0.25f, pushXZ.y), true, false);
+            if (audio && crash.normalImpactSpeed > 4.2f) {
+              audio->playVehicleCrash(std::min(1.15f, crash.normalImpactSpeed / 22.0f));
+            }
+          }
+          if (crash.shatteredGlassNow) {
+            vfx_.spawnGlassShardBurst(v.pos + glm::vec3(0.0f, sp.height * 0.72f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+          }
+          if (crash.detachedDoorNow) {
+            physics.spawnDebrisBurst(crash.detachedDoorWorldPos, 1, 3.5f, 7.5f, glm::vec3(0.06f, 0.28f, 0.46f), v.colorTint, 1.0f);
+          }
+          if (crash.hpLoss > 0.25f) {
+            damageVehicle(vi, crash.hpLoss, world, &player, audio, false);
+            if (v.destroyed) continue;
+          }
+        }
+      }
+      if (std::abs(v.speed) > 2.2f) {
+        physics.applyImpulseNear(v.pos + fwd * (sp.length * 0.40f), fwd * (v.speed * 1.6f), 2.9f);
+      }
+
+      // Vehicle-to-vehicle 3D Crash Impulse & 5-Zone Deformation
       for (size_t oj = 0; oj < vehicles_.size(); ++oj) {
         if (oj == vi) continue;
         auto& other = vehicles_[oj];
         if (other.isAircraft || other.isBoat) continue;
+        const VehicleSpec& osp = vehicleSpec(other.kind);
         const glm::vec2 diff(v.pos.x - other.pos.x, v.pos.z - other.pos.z);
         const float dist = glm::length(diff);
-        const float minSep = 0.46f * (sp.width + vehicleSpec(other.kind).width) + 0.85f;
+        const float minSep = 0.46f * (sp.width + osp.width) + 0.82f;
         if (dist > 0.05f && dist < minSep && std::abs(v.pos.y - other.pos.y) < 2.4f) {
           const glm::vec2 n = diff / dist;
           const float overlap = minSep - dist;
-          v.pos.x += n.x * overlap * 0.55f;
-          v.pos.z += n.y * overlap * 0.55f;
-          other.pos.x -= n.x * overlap * 0.45f;
-          other.pos.z -= n.y * overlap * 0.45f;
-          const float relImpact = std::abs(v.vxLocal - other.speed);
-          if (relImpact > 6.5f) {
-            spawnSparks(0.5f * (v.pos + other.pos) + glm::vec3(0.0f, 0.7f, 0.0f), {0.0f, 1.0f, 0.0f}, {1.0f, 0.76f, 0.30f}, 6);
-            if (audio) audio->playVehicleCrash(std::min(1.0f, relImpact / 26.0f));
-            damageVehicle(oj, relImpact * 0.75f, world, &player, audio, true);
-            damageVehicle(vi, relImpact * 0.38f, world, &player, audio, false);
+          v.pos.x += n.x * overlap * 0.52f;
+          v.pos.z += n.y * overlap * 0.52f;
+          other.pos.x -= n.x * overlap * 0.48f;
+          other.pos.z -= n.y * overlap * 0.48f;
+          const glm::vec3 contactPt = 0.5f * (v.pos + other.pos) + glm::vec3(0.0f, 0.65f, 0.0f);
+          const CrashImpactOutcome vCrash = applyVehicleCrashImpact(
+            rSpec, v.realPhys, v.damage, v.pos + glm::vec3(0.0f, sp.height * 0.45f, 0.0f), v.yawRad,
+            contactPt, glm::vec3(n.x, 0.0f, n.y), 0.22f, 0.30f
+          );
+          // Deform & shove the struck vehicle as well!
+          other.damage.paintScrape = std::min(1.0f, other.damage.paintScrape + vCrash.normalImpactSpeed * 0.03f);
+          other.damage.frontCrush = std::min(1.0f, other.damage.frontCrush + vCrash.normalImpactSpeed * 0.022f);
+          other.damage.rearCrush = std::min(1.0f, other.damage.rearCrush + vCrash.normalImpactSpeed * 0.018f);
+          other.speed *= 0.45f;
+          v.vxLocal = v.realPhys.vz;
+          v.vyLocal = v.realPhys.vx;
+          v.yawRate = v.realPhys.yawRate;
+          v.speed = v.realPhys.vz;
+          if (vCrash.normalImpactSpeed > 3.2f) {
+            vfx_.spawnBulletImpact(contactPt, glm::vec3(0.0f, 1.0f, 0.0f), true, false);
+            if (audio) audio->playVehicleCrash(std::min(1.1f, vCrash.normalImpactSpeed / 22.0f));
+            damageVehicle(oj, vCrash.hpLoss * 1.15f + vCrash.normalImpactSpeed * 0.55f, world, &player, audio, true);
+            damageVehicle(vi, vCrash.hpLoss * 0.65f, world, &player, audio, false);
             if (v.destroyed) break;
           }
-          v.vxLocal *= 0.62f;
-          v.speed = v.vxLocal;
         }
       }
       if (v.destroyed) continue;
 
-      const float groundY = stepFourCornerSuspension(v, sp, lonAccel, latAccel, true);
+      const float groundY = stepFourCornerSuspension(v, sp, v.realPhys.axFiltered, v.realPhys.ayFiltered, true);
 
       // Stunt jump ramp check & ballistic flight
       if (!v.airborne) {
@@ -2949,7 +3579,10 @@ void GameSession::updateTrafficAndVehicles(float dt, const GameInputFrame& input
         if (v.pos.y <= groundY + 0.05f) {
           v.pos.y = groundY + 0.03f;
           v.airborne = false;
-          v.suspHeaveVel = -std::clamp( std::abs(v.verticalVel) * 0.25f, 0.5f, 2.8f);
+          v.suspHeaveVel = -std::clamp(std::abs(v.verticalVel) * 0.25f, 0.5f, 2.8f);
+          if (v.verticalVel < -11.5f) {
+            v.damage.roofCrush = std::min(1.0f, v.damage.roofCrush + (-v.verticalVel - 11.5f) * 0.025f);
+          }
           v.verticalVel = 0.0f;
           const float dist = glm::distance(glm::vec2(v.airStartPos.x, v.airStartPos.z), glm::vec2(v.pos.x, v.pos.z));
           if (dist > 14.0f) {
@@ -2965,23 +3598,76 @@ void GameSession::updateTrafficAndVehicles(float dt, const GameInputFrame& input
 
       player.teleport(v.pos + glm::vec3(0.0f, 0.55f, 0.0f), glm::degrees(v.yawRad));
     } else if (v.isPolicePursuit) {
-      // Pursuing police cruiser with active red/blue strobes
+      // Pursuing WSPD / SWAT cruiser driving in from out-of-sight roads with obstacle-avoidance steering!
       v.sirenActive = true;
       v.headlightsOn = true;
       const glm::vec3 toP = pPos - v.pos;
       const float dist = glm::length(glm::vec2(toP.x, toP.z));
-      if (dist > 9.5f) {
-        const float targetYaw = std::atan2(toP.x, toP.z);
+      const float stopDist = inVehicle() ? 8.5f : 16.5f;
+      if (dist > stopDist) {
+        float targetYaw = std::atan2(toP.x, toP.z);
+        // Whisker Jolt static raycasts so pursuing cruisers steer around building corners cleanly
+        const glm::vec3 rayOrig = v.pos + glm::vec3(0.0f, 0.85f, 0.0f);
+        const glm::vec3 fwdC(std::sin(v.yawRad), 0.0f, std::cos(v.yawRad));
+        const glm::vec3 fwdL(std::sin(v.yawRad + 0.46f), 0.0f, std::cos(v.yawRad + 0.46f));
+        const glm::vec3 fwdR(std::sin(v.yawRad - 0.46f), 0.0f, std::cos(v.yawRad - 0.46f));
+        const RaycastHit hC = physics.raycastStatic(rayOrig, fwdC, 14.0f);
+        if (hC.hit && hC.normal.y < 0.5f) {
+          const RaycastHit hL = physics.raycastStatic(rayOrig, fwdL, 16.0f);
+          const RaycastHit hR = physics.raycastStatic(rayOrig, fwdR, 16.0f);
+          const float clearL = hL.hit ? hL.distance : 16.0f;
+          const float clearR = hR.hit ? hR.distance : 16.0f;
+          targetYaw = v.yawRad + ((clearL >= clearR) ? 0.95f : -0.95f);
+        }
         const float prevYaw = v.yawRad;
-        v.yawRad = moveTowardAngle(v.yawRad, targetYaw, 2.45f * clampedDt);
-        v.steerAngle = std::clamp(wrapAnglePi(v.yawRad - prevYaw) / clampedDt * 0.22f, -0.45f, 0.45f);
-        v.speed = std::min(v.maxSpeed, 24.0f + static_cast<float>(wantedStars_) * 2.6f);
+        v.yawRad = moveTowardAngle(v.yawRad, targetYaw, 2.65f * clampedDt);
+        v.steerAngle = std::clamp(wrapAnglePi(v.yawRad - prevYaw) / clampedDt * 0.22f, -0.48f, 0.48f);
+        const float desiredSpd = std::min(v.maxSpeed, 21.0f + static_cast<float>(wantedStars_) * 2.8f);
+        v.speed += (desiredSpd - v.speed) * std::min(1.0f, clampedDt * 3.2f);
         v.braking = false;
         const glm::vec3 fwd(std::sin(v.yawRad), 0.0f, std::cos(v.yawRad));
-        v.pos += fwd * (v.speed * clampedDt);
+        const glm::vec3 nextP = v.pos + fwd * (v.speed * clampedDt);
+        glm::vec3 pushXZ(0.0f);
+        float impScale = 1.0f;
+        if (physics.resolveVehicleCollision(nextP, sp.width * 0.85f, pushXZ, impScale)) {
+          v.pos.x = nextP.x + pushXZ.x;
+          v.pos.z = nextP.z + pushXZ.z;
+          v.speed *= 0.65f;
+          v.policePursuitStuckTimer += clampedDt;
+        } else {
+          v.pos.x = nextP.x;
+          v.pos.z = nextP.z;
+          v.policePursuitStuckTimer = std::max(0.0f, v.policePursuitStuckTimer - clampedDt * 0.5f);
+        }
       } else {
-        v.speed *= 0.84f;
+        v.speed *= (1.0f - std::min(1.0f, 5.5f * clampedDt));
         v.braking = true;
+        // Dismount 2 armed WSPD/SWAT officers out the cruiser doors when arriving on scene!
+        if (!v.policeOfficersDismounted && !inVehicle() && v.speed < 3.2f) {
+          v.policeOfficersDismounted = true;
+          v.damage.doorAjarFL = true;
+          v.damage.doorAjarFR = true;
+          v.damage.doorSwingFL = 0.72f;
+          v.damage.doorSwingFR = 0.68f;
+          const glm::vec3 leftD(std::cos(v.yawRad), 0.0f, -std::sin(v.yawRad));
+          for (int side = -1; side <= 1; side += 2) {
+            NpcEntity cop;
+            cop.id = nextNpcId_++;
+            const bool isSwat = (v.kind == VehicleModelKind::RangeRover || wantedStars_ >= 3);
+            cop.kind = isSwat ? NpcModelKind::Military : NpcModelKind::Police;
+            cop.role = isSwat ? EnemyRole::Heavy : EnemyRole::Police;
+            cop.isPolice = true;
+            cop.alerted = true;
+            cop.suspicion = 1.0f;
+            const glm::vec3 outDoor = v.pos + leftD * (static_cast<float>(side) * (sp.width * 0.62f + 0.85f));
+            cop.pos = glm::vec3(outDoor.x, world.heightfield.sampleHeight(outDoor.x, outDoor.z) + 0.05f, outDoor.z);
+            cop.homePos = cop.pos;
+            cop.yawRad = std::atan2(pPos.x - cop.pos.x, pPos.z - cop.pos.z);
+            cop.hp = (isSwat ? 180.0f : 105.0f) + static_cast<float>(wantedStars_) * 15.0f;
+            cop.maxHp = cop.hp;
+            npcs_.push_back(cop);
+          }
+        }
       }
       v.vxLocal = v.speed;
       const float wRad = std::clamp(sp.height * 0.23f, 0.31f, 0.52f);
@@ -3173,36 +3859,157 @@ void GameSession::updateTrafficAndVehicles(float dt, const GameInputFrame& input
 void GameSession::updateNpcsAndPolice(float dt, PlayerController& player, PhysicsWorld& physics, const WorldData& world, AudioEngine* audio) {
   const glm::vec3 pPos = player.position();
 
-  // Wanted spawn & evade logic
+  // Wanted spawn & evade logic (Out-of-Sight Road Cruiser Dispatch + Occluded Tactical Backup!)
   if (wantedStars_ > 0) {
     policeSpawnCooldown_ -= dt;
-    int activeCops = 0;
+    const glm::vec3 camEye = cameraPosition(player);
+    glm::vec2 camFwdXZ(cameraTarget(player).x - camEye.x, cameraTarget(player).z - camEye.z);
+    const float cfLen = glm::length(camFwdXZ);
+    camFwdXZ = (cfLen > 1e-3f) ? (camFwdXZ / cfLen) : glm::vec2(std::sin(player.yaw()), std::cos(player.yaw()));
+
+    auto isOutOfPlayerSight = [&](const glm::vec3& cand, float minDist) -> bool {
+      const glm::vec2 dXZ(cand.x - camEye.x, cand.z - camEye.z);
+      const float distXZ = glm::length(dXZ);
+      if (distXZ < minDist) return false;
+      const float cosCam = glm::dot(camFwdXZ, dXZ / distXZ);
+      // Strictly behind 110-deg forward view cone AND >= minDist away
+      if (cosCam < -0.18f) return true;
+      // Otherwise require a solid building/terrain wall occluding camera -> spawn chest!
+      const glm::vec3 targetChest = cand + glm::vec3(0.0f, 1.35f, 0.0f);
+      const glm::vec3 delta = targetChest - camEye;
+      const float rayLen = glm::length(delta);
+      if (rayLen < minDist) return false;
+      const RaycastHit occ = physics.raycastStatic(camEye, delta / rayLen, rayLen - 2.5f);
+      return occ.hit && occ.distance < rayLen * 0.84f && occ.normal.y < 0.65f;
+    };
+
+    // Recycle pursuit cruisers that fell >185m behind or got wedged out of sight
+    int activeCruisers = 0;
     bool copClose = false;
+    for (size_t vi = 0; vi < vehicles_.size(); ++vi) {
+      auto& pv = vehicles_[vi];
+      if (!pv.isPolicePursuit) continue;
+      const float d = glm::distance(pv.pos, pPos);
+      if (pv.destroyed || d > 185.0f || (pv.policePursuitStuckTimer > 4.5f && isOutOfPlayerSight(pv.pos, 28.0f))) {
+        if (!pv.occupiedByPlayer && pv.id >= 90000) {
+          vehicles_.erase(vehicles_.begin() + static_cast<std::ptrdiff_t>(vi));
+          if (activeVehicleIdx_ > static_cast<int>(vi)) --activeVehicleIdx_;
+          --vi;
+          continue;
+        }
+        pv.isPolicePursuit = false;
+        pv.sirenActive = false;
+        continue;
+      }
+      ++activeCruisers;
+      if (d < 52.0f) copClose = true;
+    }
+
+    int activeCops = 0;
     for (const auto& n : npcs_) {
       if (n.alive && n.isPolice) {
         ++activeCops;
-        if (glm::distance(n.pos, pPos) < 42.0f) copClose = true;
+        if (glm::distance(n.pos, pPos) < 46.0f) copClose = true;
       }
     }
-    const int desiredCops = std::min(6, wantedStars_ * 2);
-    if (activeCops < desiredCops && policeSpawnCooldown_ <= 0.0f) {
-      policeSpawnCooldown_ = 4.0f;
-      rng_ = rng_ * 1664525u + 1013904223u;
-      const float ang = static_cast<float>(rng_ & 0xFFFF) / 65535.0f * 6.28318f;
-      const float sx = std::clamp(pPos.x + std::cos(ang) * 34.0f, world.worldMin + 20.0f, world.worldMax - 20.0f);
-      const float sz = std::clamp(pPos.z + std::sin(ang) * 34.0f, world.worldMin + 20.0f, world.worldMax - 20.0f);
-      NpcEntity cop;
-      cop.id = nextNpcId_++;
-      cop.kind = (wantedStars_ >= 3 && (activeCops % 2 == 1)) ? NpcModelKind::Military : NpcModelKind::Police;
-      cop.role = (cop.kind == NpcModelKind::Military) ? EnemyRole::Heavy : EnemyRole::Police;
-      cop.isPolice = true;
-      cop.alerted = true;
-      cop.suspicion = 1.0f;
-      cop.pos = glm::vec3(sx, world.heightfield.sampleHeight(sx, sz) + 0.05f, sz);
-      cop.homePos = cop.pos;
-      cop.hp = (cop.role == EnemyRole::Heavy ? 175.0f : 100.0f) + static_cast<float>(wantedStars_) * 15.0f;
-      cop.maxHp = cop.hp;
-      npcs_.push_back(cop);
+
+    const int desiredCruisers = std::min(3, 1 + wantedStars_ / 2);
+    const int desiredCops = std::min(7, wantedStars_ * 2);
+    if (policeSpawnCooldown_ <= 0.0f) {
+      bool spawnedUnit = false;
+
+      // 1. Primary Dispatch: Spawn WSPD Cruiser / SWAT SUV down an out-of-sight road lane (64m..145m) so it drives in!
+      if (activeCruisers < desiredCruisers && !world.roads.empty()) {
+        rng_ = rng_ * 1664525u + 1013904223u;
+        const size_t startR = rng_ % world.roads.size();
+        for (size_t ro = 0; ro < world.roads.size() && !spawnedUnit; ++ro) {
+          const auto& road = world.roads[(startR + ro) % world.roads.size()];
+          if (road.samples.size() < 2) continue;
+          rng_ = rng_ * 1664525u + 1013904223u;
+          const size_t startS = rng_ % (road.samples.size() - 1);
+          for (size_t so = 0; so < road.samples.size() - 1; ++so) {
+            const size_t sIdx = (startS + so) % (road.samples.size() - 1);
+            const glm::vec3 sA = road.samples[sIdx].pos;
+            const glm::vec3 sB = road.samples[sIdx + 1].pos;
+            const float dXZ = glm::distance(glm::vec2(sA.x, sA.z), glm::vec2(pPos.x, pPos.z));
+            if (dXZ < 64.0f || dXZ > 145.0f) continue;
+            if (!isOutOfPlayerSight(sA, 64.0f)) continue;
+
+            // Ensure clear of existing vehicles
+            bool clearLane = true;
+            for (const auto& ov : vehicles_) {
+              if (glm::distance(glm::vec2(ov.pos.x, ov.pos.z), glm::vec2(sA.x, sA.z)) < 9.0f) {
+                clearLane = false;
+                break;
+              }
+            }
+            if (!clearLane) continue;
+
+            glm::vec2 tang(sB.x - sA.x, sB.z - sA.z);
+            const float tLen = glm::length(tang);
+            tang = (tLen > 1e-3f) ? (tang / tLen) : glm::vec2(0.0f, 1.0f);
+            if (glm::dot(tang, glm::vec2(pPos.x - sA.x, pPos.z - sA.z)) < 0.0f) {
+              tang = -tang;
+            }
+
+            const bool swatSuv = (wantedStars_ >= 4 && (activeCruisers % 2 == 1));
+            const VehicleModelKind cKind = swatSuv ? VehicleModelKind::RangeRover : VehicleModelKind::PoliceCruiser;
+            const VehicleSpec& csp = vehicleSpec(cKind);
+            VehicleEntity cruiser;
+            cruiser.id = 90000 + nextNpcId_++;
+            cruiser.kind = cKind;
+            cruiser.pos = glm::vec3(sA.x, std::max(sA.y, world.heightfield.sampleHeight(sA.x, sA.z)) + 0.06f, sA.z);
+            cruiser.yawRad = std::atan2(tang.x, tang.y);
+            cruiser.speed = 19.5f;
+            cruiser.vxLocal = 19.5f;
+            cruiser.maxSpeed = csp.maxSpeed;
+            cruiser.accel = csp.accel;
+            cruiser.colorTint = swatSuv ? glm::vec3(0.09f, 0.11f, 0.14f) : glm::vec3(1.0f);
+            cruiser.isPolicePursuit = true;
+            cruiser.sirenActive = true;
+            cruiser.headlightsOn = true;
+            vehicles_.push_back(cruiser);
+            spawnedUnit = true;
+            break;
+          }
+        }
+      }
+
+      // 2. Occluded Foot Patrol Backup (>= 72m away & strictly behind camera or behind building wall!)
+      if (!spawnedUnit && activeCops < desiredCops) {
+        for (int attempt = 0; attempt < 16; ++attempt) {
+          rng_ = rng_ * 1664525u + 1013904223u;
+          const float ang = static_cast<float>(rng_ & 0xFFFF) / 65535.0f * 6.28318f;
+          rng_ = rng_ * 1664525u + 1013904223u;
+          const float rad = 72.0f + static_cast<float>(rng_ & 0xFF) / 255.0f * 36.0f;
+          const float sx = std::clamp(pPos.x + std::cos(ang) * rad, world.worldMin + 24.0f, world.worldMax - 24.0f);
+          const float sz = std::clamp(pPos.z + std::sin(ang) * rad, world.worldMin + 24.0f, world.worldMax - 24.0f);
+          const float terrH = world.heightfield.sampleHeight(sx, sz);
+          if (terrH < 0.35f) continue; // never spawn cops in ocean water
+          const float physG = physics.groundHeightAt(sx, sz, terrH, 12.0f);
+          if (physG > terrH + 2.2f) continue; // skip building rooftops
+          const glm::vec3 cand(sx, physG + 0.05f, sz);
+          if (!isOutOfPlayerSight(cand, 70.0f)) continue;
+
+          NpcEntity cop;
+          cop.id = nextNpcId_++;
+          cop.kind = (wantedStars_ >= 3 && (activeCops % 2 == 1)) ? NpcModelKind::Military : NpcModelKind::Police;
+          cop.role = (cop.kind == NpcModelKind::Military) ? EnemyRole::Heavy : EnemyRole::Police;
+          cop.isPolice = true;
+          cop.alerted = true;
+          cop.suspicion = 1.0f;
+          cop.pos = cand;
+          cop.homePos = cand;
+          cop.yawRad = std::atan2(pPos.x - sx, pPos.z - sz);
+          cop.hp = (cop.role == EnemyRole::Heavy ? 175.0f : 100.0f) + static_cast<float>(wantedStars_) * 15.0f;
+          cop.maxHp = cop.hp;
+          npcs_.push_back(cop);
+          spawnedUnit = true;
+          break;
+        }
+      }
+
+      policeSpawnCooldown_ = spawnedUnit ? 4.4f : 0.75f;
     }
 
     if (!copClose) {
@@ -3217,6 +4024,12 @@ void GameSession::updateNpcsAndPolice(float dt, PlayerController& player, Physic
         pushToast("WANTED EVADED! +$" + std::to_string(bonus), 3.5f);
         triggerCommsLine("WGPD DISPATCH", "Suspect visual lost. All units return to sector patrol.", "audio/comms/comms_clear.mp3", audio, nullptr);
         npcs_.erase(std::remove_if(npcs_.begin(), npcs_.end(), [](const NpcEntity& n) { return n.isPolice; }), npcs_.end());
+        for (auto& v : vehicles_) {
+          if (v.isPolicePursuit) {
+            v.isPolicePursuit = false;
+            v.sirenActive = false;
+          }
+        }
       }
     } else {
       wantedEvadeTimer_ = std::max(0.0f, wantedEvadeTimer_ - dt * 0.5f);
@@ -3923,7 +4736,7 @@ void GameSession::updateActivitiesAndShops(float dt, const GameInputFrame& input
   if (!inVehicle()) {
     for (const auto& v : vehicles_) {
       if (!v.isRacer && !v.destroyed && glm::distance(pPos, v.pos) < 4.5f) {
-        contextPrompt_ = std::string("[G] Enter ") + vehicleSpec(v.kind).displayName;
+        contextPrompt_ = std::string("[F / G] Enter ") + vehicleSpec(v.kind).displayName;
         break;
       }
     }
@@ -3940,7 +4753,7 @@ void GameSession::updateActivitiesAndShops(float dt, const GameInputFrame& input
   // Shops, Westgate Customs Garages, Open-World Armories & Clothing Boutiques
   for (auto& s : shops_) {
     s.robCooldown = std::max(0.0f, s.robCooldown - dt);
-    const float interactDist = (s.kind == ShopKind::Armory || s.kind == ShopKind::Boutique) ? 4.4f : 8.0f;
+    const float interactDist = (s.kind == ShopKind::Armory || s.kind == ShopKind::Boutique) ? 4.4f : 8.5f;
     if (glm::distance(glm::vec2(pPos.x, pPos.z), glm::vec2(s.pos.x, s.pos.z)) < interactDist) {
       if (s.kind == ShopKind::Armory) {
         if (!inVehicle()) {
@@ -3961,24 +4774,12 @@ void GameSession::updateActivitiesAndShops(float dt, const GameInputFrame& input
           }
           break;
         }
-      } else if (s.isGarage && inVehicle() && activeVehicleIdx_ >= 0) {
-        auto& v = vehicles_[static_cast<size_t>(activeVehicleIdx_)];
-        const int nextCost = 400 + v.engineStage * 300;
-        if (v.engineStage < 3) {
-          contextPrompt_ = "[B] Repair & Respray (Free)  |  [H] Stage " + std::to_string(v.engineStage + 1) + " Turbo ($" + std::to_string(nextCost) + ")";
-        } else {
-          contextPrompt_ = "[B] Repair & Respray (Free)  |  [MAX STAGE 3 TWIN-TURBO]";
-        }
+      } else if (s.isGarage) {
+        contextPrompt_ = "[B] Enter Westgate Customs 3D Studio (Repair, Paint, Chrome & Stage Tuning)  |  [H] Quick Tune";
         if (input.actionPressed) {
-          v.hp = 100.0f;
-          v.destroyed = false;
-          selectedPaintIdx_ = (selectedPaintIdx_ + 1) % kCustomPaintCount;
-          v.colorTint = customPaintColor(selectedPaintIdx_);
+          setGarageOpen(true, &player, &world, audio);
           if (audio) audio->playCashChime();
-          const char* pName = nullptr;
-          customPaintColor(selectedPaintIdx_, &pName);
-          pushToast(std::string("Westgate Customs: Repaired + Resprayed (") + (pName ? pName : "Custom") + ")!", 3.0f);
-        } else if (input.secondaryAction) {
+        } else if (input.secondaryAction && inVehicle()) {
           upgradeCurrentVehicleStage(audio);
         }
         break;
@@ -3999,14 +4800,46 @@ void GameSession::updateActivitiesAndShops(float dt, const GameInputFrame& input
     }
   }
 
-  if (contextPrompt_.empty() && glm::distance(glm::vec2(pPos.x, pPos.z), glm::vec2(722.0f, 115.0f)) < 12.0f) {
-    contextPrompt_ = inClinch_
-      ? "[Z] Body Slam | [U] Guillotine Choke | [LMB] Clinch Knee | [X] Break"
-      : "[LMB/F] Punch | [Z] Clinch/Slam | [U] Double-Leg | [Q] Uppercut | [E] Kick | [X] Dodge | [RMB/V] Block";
+  const float pitCenterDist = glm::distance(glm::vec2(pPos.x, pPos.z), glm::vec2(world.fightPitPos.x, world.fightPitPos.z));
+  if (pitCenterDist < 16.0f && !inVehicle()) {
+    if (input.actionPressed && contextPrompt_.empty()) {
+      setBookieOpen(true);
+    }
+    if (contextPrompt_.empty()) {
+      contextPrompt_ = inClinch_
+        ? "[Z] Body Slam | [U] Guillotine Choke | [LMB] Clinch Knee | [X] Break"
+        : "[B] Viktor's Bookie & Fight Card | [LMB] Punch | [Z] Clinch | [U] Takedown | [Q/E] Uppercut/Kick | [X] Dodge";
+    }
   }
 }
 
 void GameSession::update(float dt, const GameInputFrame& input, PlayerController& player, PhysicsWorld& physics, const WorldData& world, AudioEngine* audio) {
+  physics_ = &physics;
+  respawnFadeTimer_ = std::max(0.0f, respawnFadeTimer_ - dt);
+
+  // Dramatic Death Sequence (`K.I.A.` / `WASTED`): slow-motion world + low orbit camera until respawn/retry!
+  if (playerDead_) {
+    playerDeathTimer_ += dt;
+    const float slowDt = dt * 0.25f;
+    animClock_ += slowDt;
+    toastTimer_ = std::max(0.0f, toastTimer_ - dt);
+    commsTimer_ = std::max(0.0f, commsTimer_ - dt);
+    muzzleFlashTimer_ = std::max(0.0f, muzzleFlashTimer_ - dt);
+    lastCamFocus_ = cameraPosition(player);
+    vfx_.update(slowDt);
+    GameInputFrame zeroIn{};
+    updateTrafficAndVehicles(slowDt, zeroIn, player, physics, world, nullptr);
+    if (audio) audio->setEngineState(false, 0.0f);
+    if (playerDeathTimer_ >= 0.85f) {
+      if (diedDuringMission_ && input.reloadPressed) {
+        retryMissionFromDeath(player, physics, world, audio);
+      } else if (input.moveInput.jump || input.actionPressed || input.interactPressed) {
+        respawnAtHospital(player, physics, world, audio);
+      }
+    }
+    return;
+  }
+
   animClock_ += dt;
   sirenCooldown_ = std::max(0.0f, sirenCooldown_ - dt);
   playerHitFlash_ = std::max(0.0f, playerHitFlash_ - dt * 4.0f);
@@ -4090,11 +4923,22 @@ void GameSession::update(float dt, const GameInputFrame& input, PlayerController
     }
   }
 
-  aiming_ = input.aimDown && !inVehicle() && !gunsmithOpen_;
+  aiming_ = input.aimDown && !inVehicle() && !anyStudioModalOpen() && !binocularsOpen_;
   const float targetAds = (aiming_ && reloadTimer_ <= 0.0f && !weapons_[static_cast<size_t>(activeWeapon_)].isMelee) ? 1.0f : 0.0f;
   adsBlend_ += (targetAds - adsBlend_) * std::min(1.0f, dt * 13.5f);
   if (gunsmithOpen_ && gunsmithAutoRotate_) {
     gunsmithYaw_ += dt * 0.55f;
+  }
+  if (garageOpen_ && garageAutoRotate_) {
+    garageYaw_ += dt * 0.38f;
+  }
+  if (inVehicle() || player.sprinting() || anyStudioModalOpen()) {
+    leanSide_ = 0;
+  }
+  leanAmount_ += (static_cast<float>(leanSide_) - leanAmount_) * std::min(1.0f, dt * 11.0f);
+  if (!inVehicle()) {
+    leftTurnSignal_ = false;
+    rightTurnSignal_ = false;
   }
 
   // Reloading
@@ -4113,9 +4957,9 @@ void GameSession::update(float dt, const GameInputFrame& input, PlayerController
     }
   }
 
-  // Movement: on foot vs inside vehicle (freeze movement while at Open-World Gunsmith Bench or Wardrobe)
+  // Movement: on foot vs inside vehicle (freeze movement while at Open-World Gunsmith, Wardrobe, Garage or Bookie)
   if (!inVehicle()) {
-    PlayerInputState footMove = (gunsmithOpen_ || wardrobeOpen_) ? PlayerInputState{} : input.moveInput;
+    PlayerInputState footMove = anyStudioModalOpen() ? PlayerInputState{} : input.moveInput;
     if (isCarryingBody()) {
       footMove.moveForward *= 0.78f;
       footMove.moveRight *= 0.78f;
@@ -4182,6 +5026,7 @@ void GameSession::update(float dt, const GameInputFrame& input, PlayerController
   updateActivitiesAndShops(dt, input, player, world, audio);
   updateCampaignAndSurveillance(dt, input, player, physics, world, audio);
   updateLivingWorld(dt, input, player, physics, world, audio);
+  vfx_.update(dt);
   takedownReady_ = !isCarryingBody() && (takedownCooldown_ <= 0.0f) && (findTakedownNpcIndex(player.position()) >= 0);
   if (isCarryingBody()) {
     contextPrompt_ = "[J/E] Drop Body  (Carry to Dumpster, Car Trunk, or Ocean Water to Dispose!)";
@@ -4193,6 +5038,12 @@ void GameSession::update(float dt, const GameInputFrame& input, PlayerController
 }
 
 glm::vec3 GameSession::cameraPosition(const PlayerController& player) const {
+  if (playerDead_) {
+    const float orbitAng = player.yaw() + 0.35f + playerDeathTimer_ * 0.28f;
+    const float pullDist = 2.9f + std::min(1.6f, playerDeathTimer_ * 0.45f);
+    const float liftY = 1.45f + std::min(1.1f, playerDeathTimer_ * 0.32f);
+    return player.position() + glm::vec3(std::sin(orbitAng) * pullDist, liftY, std::cos(orbitAng) * pullDist);
+  }
   if (gunsmithOpen_) {
     const glm::vec3 anchor = gunsmithAnchorPos(player) + gunsmithTargetOffset_;
     const glm::vec3 orbitDir(
@@ -4215,6 +5066,39 @@ glm::vec3 GameSession::cameraPosition(const PlayerController& player) const {
     const glm::vec3 focus = player.position() + glm::vec3(0.0f, 0.94f, 0.0f);
     return focus + orbitDir * wardrobeZoom_ + right * (wardrobeZoom_ * 0.24f);
   }
+  if (garageOpen_) {
+    glm::vec3 anchor = player.position() + glm::vec3(0.0f, 0.78f, 0.0f);
+    float baseYaw = player.yaw();
+    if (activeVehicleIdx_ >= 0 && activeVehicleIdx_ < static_cast<int>(vehicles_.size())) {
+      const auto& v = vehicles_[static_cast<size_t>(activeVehicleIdx_)];
+      anchor = v.pos + glm::vec3(0.0f, vehicleSpec(v.kind).height * 0.52f, 0.0f);
+      baseYaw = v.yawRad;
+    }
+    const float ang = baseYaw + garageYaw_;
+    const glm::vec3 orbitDir(
+      std::sin(ang) * std::cos(garagePitch_),
+      std::sin(garagePitch_),
+      std::cos(ang) * std::cos(garagePitch_)
+    );
+    const glm::vec3 right = glm::normalize(glm::cross(-orbitDir, glm::vec3(0.0f, 1.0f, 0.0f)));
+    return anchor + orbitDir * garageZoom_ + right * (garageZoom_ * 0.20f);
+  }
+  if (showcaseOrbitOpen_) {
+    glm::vec3 anchor = player.position() + glm::vec3(0.0f, 0.95f, 0.0f);
+    float baseYaw = player.yaw();
+    if (activeVehicleIdx_ >= 0 && activeVehicleIdx_ < static_cast<int>(vehicles_.size())) {
+      const auto& v = vehicles_[static_cast<size_t>(activeVehicleIdx_)];
+      anchor = v.pos + glm::vec3(0.0f, vehicleSpec(v.kind).height * 0.55f, 0.0f);
+      baseYaw = v.yawRad;
+    }
+    const float ang = baseYaw + showcaseYaw_;
+    const glm::vec3 orbitDir(
+      std::sin(ang) * std::cos(showcasePitch_),
+      std::sin(showcasePitch_),
+      std::cos(ang) * std::cos(showcasePitch_)
+    );
+    return anchor + orbitDir * showcaseZoom_;
+  }
   if (activeVehicleIdx_ >= 0 && activeVehicleIdx_ < static_cast<int>(vehicles_.size())) {
     const auto& v = vehicles_[static_cast<size_t>(activeVehicleIdx_)];
     const VehicleSpec& sp = vehicleSpec(v.kind);
@@ -4230,6 +5114,14 @@ glm::vec3 GameSession::cameraPosition(const PlayerController& player) const {
     const float upH = v.isAircraft ? 3.2f : (driveCamMode_ == 1 ? (2.35f + sp.height * 0.35f) : (1.65f + sp.height * 0.28f));
     return v.pos + glm::vec3(0.0f, upH + v.suspHeave * 0.45f, 0.0f) - fwd * dist;
   }
+  const glm::vec3 leanRight(-std::cos(player.yaw()), 0.0f, std::sin(player.yaw()));
+  const glm::vec3 leanOffset = leanRight * (leanAmount_ * 0.44f);
+  if (binocularsOpen_) {
+    const float yaw = player.yaw();
+    const glm::vec3 fwdXZ(std::sin(yaw), 0.0f, std::cos(yaw));
+    const float eyeH = player.crouching() ? 1.08f : 1.64f;
+    return player.position() + glm::vec3(0.0f, eyeH, 0.0f) + fwdXZ * 0.16f + leanOffset;
+  }
   if (firstPersonMode_) {
     const float yaw = player.yaw();
     const float pitch = player.pitch();
@@ -4238,7 +5130,7 @@ glm::vec3 GameSession::cameraPosition(const PlayerController& player) const {
     const float bobY = std::sin(playerLocomotionClock_ * (player.sprinting() ? 14.5f : 10.5f)) * 0.016f * spd01;
     const float eyeH = (player.crouching() ? 1.06f : 1.62f) + bobY;
     const float pitchLean = std::sin(pitch) * 0.04f;
-    return player.position() + glm::vec3(0.0f, eyeH + pitchLean, 0.0f) + fwdXZ * 0.09f;
+    return player.position() + glm::vec3(0.0f, eyeH + pitchLean, 0.0f) + fwdXZ * 0.09f + leanOffset;
   }
   if (aiming_ && !weapons_[static_cast<size_t>(activeWeapon_)].isMelee) {
     const auto& w = weapons_[static_cast<size_t>(activeWeapon_)];
@@ -4247,15 +5139,18 @@ glm::vec3 GameSession::cameraPosition(const PlayerController& player) const {
     const glm::vec3 shoulderPivot = tgt - dir * 10.0f;
     if (w.optic == WeaponOpticKind::SniperScope) {
       // First-person 8x scope lens position (ahead of helmet visor so own shoulder never occludes narrow 18-deg FOV)
-      return shoulderPivot + dir * 0.42f;
+      return shoulderPivot + dir * 0.42f + leanOffset;
     }
     const glm::vec3 right(-std::cos(player.yaw()), 0.0f, std::sin(player.yaw()));
-    return shoulderPivot + right * 0.16f - dir * 1.45f;
+    return shoulderPivot + right * 0.16f - dir * 1.45f + leanOffset;
   }
-  return player.cameraPosition();
+  return player.cameraPosition() + leanOffset;
 }
 
 glm::vec3 GameSession::cameraTarget(const PlayerController& player) const {
+  if (playerDead_) {
+    return player.position() + glm::vec3(0.0f, 0.48f, 0.0f);
+  }
   if (gunsmithOpen_) {
     const glm::vec3 anchor = gunsmithAnchorPos(player) + gunsmithTargetOffset_;
     const glm::vec3 orbitDir(
@@ -4276,6 +5171,30 @@ glm::vec3 GameSession::cameraTarget(const PlayerController& player) const {
     const glm::vec3 right = glm::normalize(glm::cross(-orbitDir, glm::vec3(0.0f, 1.0f, 0.0f)));
     return player.position() + glm::vec3(0.0f, 0.94f, 0.0f) + right * (wardrobeZoom_ * 0.24f);
   }
+  if (garageOpen_) {
+    glm::vec3 anchor = player.position() + glm::vec3(0.0f, 0.78f, 0.0f);
+    float baseYaw = player.yaw();
+    if (activeVehicleIdx_ >= 0 && activeVehicleIdx_ < static_cast<int>(vehicles_.size())) {
+      const auto& v = vehicles_[static_cast<size_t>(activeVehicleIdx_)];
+      anchor = v.pos + glm::vec3(0.0f, vehicleSpec(v.kind).height * 0.52f, 0.0f);
+      baseYaw = v.yawRad;
+    }
+    const float ang = baseYaw + garageYaw_;
+    const glm::vec3 orbitDir(
+      std::sin(ang) * std::cos(garagePitch_),
+      std::sin(garagePitch_),
+      std::cos(ang) * std::cos(garagePitch_)
+    );
+    const glm::vec3 right = glm::normalize(glm::cross(-orbitDir, glm::vec3(0.0f, 1.0f, 0.0f)));
+    return anchor + right * (garageZoom_ * 0.20f);
+  }
+  if (showcaseOrbitOpen_) {
+    if (activeVehicleIdx_ >= 0 && activeVehicleIdx_ < static_cast<int>(vehicles_.size())) {
+      const auto& v = vehicles_[static_cast<size_t>(activeVehicleIdx_)];
+      return v.pos + glm::vec3(0.0f, vehicleSpec(v.kind).height * 0.55f, 0.0f);
+    }
+    return player.position() + glm::vec3(0.0f, 0.95f, 0.0f);
+  }
   if (activeVehicleIdx_ >= 0 && activeVehicleIdx_ < static_cast<int>(vehicles_.size())) {
     const auto& v = vehicles_[static_cast<size_t>(activeVehicleIdx_)];
     const VehicleSpec& sp = vehicleSpec(v.kind);
@@ -4285,21 +5204,26 @@ glm::vec3 GameSession::cameraTarget(const PlayerController& player) const {
     }
     return v.pos + glm::vec3(0.0f, sp.height * 0.72f + 0.35f + v.suspHeave * 0.35f, 0.0f);
   }
-  if (firstPersonMode_) {
+  const glm::vec3 leanRight(-std::cos(player.yaw()), 0.0f, std::sin(player.yaw()));
+  const glm::vec3 leanOffset = leanRight * (leanAmount_ * 0.44f);
+  if (binocularsOpen_ || firstPersonMode_) {
     const float yaw = player.yaw();
     const float pitch = player.pitch();
     const glm::vec3 fwd(std::sin(yaw) * std::cos(pitch), std::sin(pitch), std::cos(yaw) * std::cos(pitch));
     return cameraPosition(player) + fwd * 14.0f;
   }
-  return player.cameraTarget();
+  return player.cameraTarget() + leanOffset;
 }
 
 float GameSession::cameraFovDeg(bool aiming) const {
   if (gunsmithOpen_) {
     return 40.0f;
   }
-  if (wardrobeOpen_) {
+  if (wardrobeOpen_ || garageOpen_) {
     return 46.0f;
+  }
+  if (binocularsOpen_) {
+    return std::clamp(64.0f / std::max(1.5f, binocularsZoom_), 7.5f, 40.0f);
   }
   const float fovScale = baseFovDeg_ / 75.0f;
   if (inVehicle()) {
@@ -4325,6 +5249,7 @@ float GameSession::cameraFovDeg(bool aiming) const {
 }
 
 std::string GameSession::playerAnimClip(const PlayerController& player, bool blocking) const {
+  if (playerDead_) return "knockdown";
   if (playerHitAnimTimer_ > 0.0f && playerAttackClip_.empty()) return "hit";
   if (blocking && weapons_[static_cast<size_t>(activeWeapon_)].isMelee) return "block";
   if (player.speed() > 0.35f) return player.sprinting() ? "Run" : "Walk";
@@ -4515,22 +5440,7 @@ std::vector<WorldMarkerBox> GameSession::gatherWorldMarkers(float elapsedSec) co
     out.push_back({{s.pos.x, s.pos.y + 0.20f, s.pos.z}, sscale, 0.0f, scol});
   }
 
-  // Bullet tracers rendered as glowing 3D streaks (yaw + pitch oriented!)
-  for (const auto& tr : tracers_) {
-    const glm::vec3 delta = tr.end - tr.start;
-    const float len = glm::length(delta);
-    if (len < 0.05f) continue;
-    const glm::vec3 mid = (tr.start + tr.end) * 0.5f;
-    const float yaw = std::atan2(delta.x, delta.z);
-    const float horiz = std::hypot(delta.x, delta.z);
-    const float pitch = -std::atan2(delta.y, std::max(1e-4f, horiz));
-    out.push_back({mid, {0.06f, 0.06f, len}, yaw, tr.color, pitch});
-  }
-
-  // Dynamic spark particles (muzzle/bullet/vehicle/boxing impacts)
-  for (const auto& sp : sparks_) {
-    out.push_back({sp.pos, {sp.size, sp.size, sp.size * 2.2f}, 0.0f, sp.color, 0.0f});
-  }
+  // Note: Jolt 3D Rigid-Body Explosion & Torn-Panel Shrapnel Debris are gathered directly via PhysicsWorld::gatherDynamicProps()!
 
   // Player Tactical Green Laser Sight Beam + Pinpoint Dot from 3D underbarrel emitter
   if (hasAimLaserDot_) {
@@ -4578,6 +5488,29 @@ std::vector<WorldMarkerBox> GameSession::gatherWorldMarkers(float elapsedSec) co
       const float rz = lastCamFocus_.z + (h2 - 0.5f) * 34.0f;
       const float ry = lastCamFocus_.y + 14.0f - h3 * 22.0f;
       out.push_back({{rx, ry, rz}, {0.025f, 0.55f, 0.025f}, 0.0f, {0.68f, 0.80f, 0.96f}, 0.14f});
+    }
+  }
+
+  if (inVehicle() && (leftTurnSignal_ || rightTurnSignal_)) {
+    if (const auto* cv = currentVehicle()) {
+      const bool blinkOn = std::fmod(elapsedSec * 1.9f, 1.0f) < 0.52f;
+      if (blinkOn && !cv->isAircraft) {
+        const auto& sp = vehicleSpec(cv->kind);
+        const glm::vec3 fwd(std::sin(cv->yawRad), 0.0f, std::cos(cv->yawRad));
+        const glm::vec3 right(fwd.z, 0.0f, -fwd.x);
+        const float sideSign = leftTurnSignal_ ? -1.0f : 1.0f;
+        const glm::vec3 sideVec = right * (sideSign * sp.width * 0.44f);
+        const glm::vec3 upVec(0.0f, sp.height * 0.42f + cv->suspHeave, 0.0f);
+        WorldMarkerBox sig{};
+        sig.scale = {0.14f, 0.07f, 0.10f};
+        sig.yawRad = cv->yawRad;
+        sig.color = {1.0f, 0.64f, 0.08f};
+        sig.emissive = 4.2f;
+        sig.pos = cv->pos + upVec + sideVec + fwd * (sp.length * 0.46f);
+        out.push_back(sig);
+        sig.pos = cv->pos + upVec + sideVec - fwd * (sp.length * 0.46f);
+        out.push_back(sig);
+      }
     }
   }
 
@@ -4679,9 +5612,13 @@ std::vector<DynamicPointLight> GameSession::gatherDynamicLights(const WorldData&
   lights.push_back({{world.fightPitPos.x + 6.8f, pitY + 1.45f, world.fightPitPos.z + 6.8f}, 14.0f, {1.0f, 0.48f, 0.14f}, 2.1f * flickerB});
   lights.push_back({{world.fightPitPos.x + 9.2f, pitY + 1.85f, world.fightPitPos.z - 2.6f}, 9.5f, {0.22f, 0.96f, 0.50f}, 1.55f});
 
-  // 3. Muzzle flash point light
+  // 3. Muzzle flash + HDR Explosion/Blast dynamic point lights
   if (muzzleFlashTimer_ > 0.0f) {
     lights.push_back({muzzleFlashPos_, 16.0f, {1.0f, 0.78f, 0.35f}, 4.5f});
+  }
+  for (const auto& vl : vfx_.activeLights()) {
+    if (lights.size() >= 22) break;
+    lights.push_back({vl.position, vl.radius, vl.color, vl.intensity});
   }
 
   // 4. Active vehicle headlights & police cruiser red/blue strobe lights

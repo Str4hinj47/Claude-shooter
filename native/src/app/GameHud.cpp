@@ -280,21 +280,23 @@ void drawSettingsModal(
     ImGui::TextColored({0.96f, 0.82f, 0.34f, 1.0f}, "OPERATIVE KEYBOARD & MOUSE BINDINGS");
     struct KeyRow { const char* action; const char* key; };
     static const KeyRow kRows[] = {
-      {"Move / Strafe",                "W / A / S / D"},
+      {"Move / Strafe / Drive",        "W / A / S / D"},
       {"Sprint / Tactical Crouch",     "Left Shift  /  C or Left Ctrl"},
       {"Jump / Vehicle Handbrake",     "Spacebar"},
       {"Fire Weapon / Jab-Combo",      "Left Mouse Button"},
       {"Aim Down Sights (3D Optic)",   "Right Mouse Button (Hold)"},
+      {"Radial Tactical Weapon Wheel", "TAB (Hold + Mouse Direction)  or  1 - 6"},
+      {"Holster Weapon / Vehicle Horn","H"},
       {"Reload Firearm",               "R"},
-      {"Select Weapon Slot",           "1 - 6  or  Mouse Wheel"},
-      {"Toggle 1st / 3rd Person View", "V  (On Foot)  or  F5"},
-      {"Silent Takedown (Behind NPC)", "V  (When Prompted)  /  U (Shoot)"},
-      {"Carry / Conceal Body",         "J"},
-      {"Enter / Exit Vehicle",         "G"},
-      {"Interact / Armory / Boutique", "B  (At Open-World Shops & Benches)"},
-      {"Iron Pit Uppercut / Kick / Dodge", "Q  /  E  /  X  (Z = Grapple)"},
+      {"Tactical Lean / Turn Signals", "Q (Left)  /  E (Right)"},
+      {"Toggle 1st / 3rd Person View", "V  (On Foot / Driving)  or  F5"},
+      {"Silent Takedown / Carry Body", "V (Takedown)  /  J (Carry & Dispose Body)"},
+      {"Enter / Exit Vehicle or Door", "F  or  G"},
+      {"Shops, Customs & Binoculars",  "B  (World Shops / 2x-8x Recon Binoculars)"},
+      {"Full Satellite Map & GPS",     "M"},
+      {"360 Showcase Orbit Camera",    "O"},
       {"Open iFruit 15iX Phone",       "P  or  Up Arrow"},
-      {"Pause Game / Options",         "ESC"},
+      {"Pause Game / Dossier Hub",     "ESC"},
     };
     if (ImGui::BeginTable("##KeybindTable", 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH)) {
       ImGui::TableSetupColumn("Action", ImGuiTableColumnFlags_WidthStretch);
@@ -422,6 +424,11 @@ void drawMainMenuScreen(
     ui.requestEngageMouseCapture = true;
   }
 
+  if (drawAaaMenuBlade("mm_map", "WESTGATE SATELLITE MAP", "[M] ATLAS",
+                       ui.fonts.heading, ui.fonts.mono, bladeW)) {
+    ui.showFullMap = true;
+  }
+
   if (drawAaaMenuBlade("mm_settings", "SETTINGS & CONTROLS", "DISPLAY / AUDIO",
                        ui.fonts.heading, ui.fonts.mono, bladeW)) {
     ui.showSettings = true;
@@ -433,17 +440,19 @@ void drawMainMenuScreen(
     ui.requestQuitApp = true;
   }
 
-  (void)audio;
   ImGui::End();
+  drawMenuDossierPanel(ui, session, player, world, audio, false);
 }
 
 void drawPauseScreen(
   HudUiState& ui,
   GameSettings& settings,
   GameSession& session,
+  PlayerController& player,
   const WorldData& world,
   const glm::vec3& pPos,
-  const WgpuContext& gpu
+  const WgpuContext& gpu,
+  AudioEngine* audio
 ) {
   const ImGuiViewport* vp = ImGui::GetMainViewport();
   const ImVec2 disp = vp->Size;
@@ -493,6 +502,9 @@ void drawPauseScreen(
     ui.screen = AppScreen::InGame;
     ui.requestEngageMouseCapture = true;
   }
+  if (drawAaaMenuBlade("p_map", "WESTGATE SATELLITE MAP", "[M] GPS", ui.fonts.heading, ui.fonts.mono, bladeW)) {
+    ui.showFullMap = true;
+  }
   if (drawAaaMenuBlade("p_phone", "iFRUIT 15iX PHONE", "[P]", ui.fonts.heading, ui.fonts.mono, bladeW)) {
     ui.screen = AppScreen::InGame;
     ui.showPhone = true;
@@ -518,6 +530,8 @@ void drawPauseScreen(
     ui.showPhone = false;
     session.setGunsmithOpen(false);
     session.setWardrobeOpen(false);
+    session.setGarageOpen(false);
+    session.setBookieOpen(false);
     ui.screen = AppScreen::MainMenu;
   }
   if (drawAaaMenuBlade("p_quit", "QUIT TO DESKTOP", "EXIT", ui.fonts.heading, ui.fonts.mono, bladeW)) {
@@ -526,6 +540,7 @@ void drawPauseScreen(
   }
 
   ImGui::End();
+  drawMenuDossierPanel(ui, session, player, world, audio, true);
 }
 
 } // namespace
@@ -557,13 +572,110 @@ void drawWestgateHud(
     bgDraw->AddText(fMono, fMono->LegacySize, {20.0f, 13.0f}, IM_COL32(110, 242, 162, 240), fpsTxt);
   }
 
+  // Full-Screen Topographic & Bathymetric Satellite Map [M] (accessible from In-Game, Pause & Main Menu!)
+  if (ui.showFullMap) {
+    drawWestgateFullMapModal(ui, session, player, world, gpu, audio, elapsedSec);
+    return;
+  }
+
   // Live 3D Cinematic Main Menu & Simulation-Frozen [ESC] Pause Menu
   if (ui.screen == AppScreen::MainMenu) {
     drawMainMenuScreen(ui, settings, session, player, world, gpu, audio);
     return;
   }
   if (ui.screen == AppScreen::Paused) {
-    drawPauseScreen(ui, settings, session, world, pPos, gpu);
+    drawPauseScreen(ui, settings, session, player, world, pPos, gpu, audio);
+    return;
+  }
+
+  // Smooth post-respawn / retry black fade-in transition
+  if (session.respawnFadeAlpha() > 0.01f) {
+    const int fadeA = static_cast<int>(std::round(std::clamp(session.respawnFadeAlpha(), 0.0f, 1.0f) * 235.0f));
+    bgDraw->AddRectFilled({0.0f, 0.0f}, disp, IM_COL32(4, 6, 10, fadeA));
+  }
+
+  // =========================================================================
+  // 00. Dramatic `K.I.A.` / `WASTED` Death Screen Overlay (src/components/PauseAndEndOverlays.tsx parity)
+  // =========================================================================
+  if (session.isPlayerDead()) {
+    const float dtFade = std::clamp(session.playerDeathTimer() / 0.65f, 0.0f, 1.0f);
+    const int vigAlpha = static_cast<int>(std::round(dtFade * 212.0f));
+    const int redEdge  = static_cast<int>(std::round(dtFade * 118.0f));
+    bgDraw->AddRectFilled({0.0f, 0.0f}, disp, IM_COL32(6, 7, 11, vigAlpha));
+    bgDraw->AddRectFilledMultiColor(
+      {0.0f, 0.0f}, {disp.x, disp.y * 0.34f},
+      IM_COL32(95, 10, 14, redEdge), IM_COL32(95, 10, 14, redEdge),
+      IM_COL32(8, 8, 12, 0),         IM_COL32(8, 8, 12, 0)
+    );
+    bgDraw->AddRectFilledMultiColor(
+      {0.0f, disp.y * 0.66f}, disp,
+      IM_COL32(8, 8, 12, 0),         IM_COL32(8, 8, 12, 0),
+      IM_COL32(85, 8, 12, redEdge),  IM_COL32(85, 8, 12, redEdge)
+    );
+
+    const float panelW = std::min(560.0f, disp.x - 48.0f);
+    const float panelH = session.diedDuringMission() ? 316.0f : 268.0f;
+    const ImVec2 pTl((disp.x - panelW) * 0.5f, (disp.y - panelH) * 0.5f);
+    const ImVec2 pBr(pTl.x + panelW, pTl.y + panelH);
+    drawChamferPlate(bgDraw, pTl, pBr, 14.0f, IM_COL32(10, 11, 16, static_cast<int>(238 * dtFade)),
+                     IM_COL32(239, 68, 68, static_cast<int>(195 * dtFade)), 1.8f);
+    // Top crimson hazard bar
+    bgDraw->AddRectFilled({pTl.x + 16.0f, pTl.y + 3.0f}, {pBr.x - 16.0f, pTl.y + 6.5f},
+                          IM_COL32(239, 68, 68, static_cast<int>(245 * dtFade)), 2.0f);
+
+    ImFont* fTitle = ui.fonts.title ? ui.fonts.title : ImGui::GetFont();
+    ImFont* fHead  = ui.fonts.heading ? ui.fonts.heading : ImGui::GetFont();
+    ImFont* fMono  = ui.fonts.mono ? ui.fonts.mono : ImGui::GetFont();
+
+    const char* banner = session.diedDuringMission() ? "K . I . A ." : "W A S T E D";
+    const float titleSz = fTitle->LegacySize * 1.48f;
+    const ImVec2 tSz = fTitle->CalcTextSizeA(titleSz, panelW, 0.0f, banner);
+    bgDraw->AddText(fTitle, titleSz, {pTl.x + (panelW - tSz.x) * 0.5f, pTl.y + 26.0f},
+                    IM_COL32(248, 72, 72, static_cast<int>(255 * dtFade)), banner);
+
+    const char* subLine = session.diedDuringMission()
+      ? "MISSION FAILED // BIOMETRIC VITAL SIGNS FLATLINED"
+      : "CRITICAL TRAUMA // EMERGENCY EXTRACTION TO ST. JUDE'S MEDICAL";
+    const ImVec2 sSz = fMono->CalcTextSizeA(fMono->LegacySize, panelW, 0.0f, subLine);
+    bgDraw->AddText(fMono, fMono->LegacySize, {pTl.x + (panelW - sSz.x) * 0.5f, pTl.y + 84.0f},
+                    IM_COL32(226, 178, 182, static_cast<int>(230 * dtFade)), subLine);
+
+    // Animated flatline ECG trace across panel
+    const float ecgY = pTl.y + 118.0f;
+    const float ecgX0 = pTl.x + 42.0f;
+    const float ecgX1 = pBr.x - 42.0f;
+    bgDraw->AddLine({ecgX0, ecgY}, {ecgX1, ecgY}, IM_COL32(239, 68, 68, static_cast<int>(95 * dtFade)), 1.2f);
+    const float sweepT = std::fmod(elapsedSec * 0.85f, 1.0f);
+    const float dotX = ecgX0 + (ecgX1 - ecgX0) * sweepT;
+    bgDraw->AddCircleFilled({dotX, ecgY}, 3.5f, IM_COL32(255, 110, 110, static_cast<int>(245 * dtFade)));
+
+    char causeBuf[128];
+    std::snprintf(causeBuf, sizeof(causeBuf), "CAUSE: %s   •   MEDICAL FEE: -$%d",
+                  session.deathCause().c_str(), std::min(session.playerCash(), 100));
+    const ImVec2 cSz = fMono->CalcTextSizeA(fMono->LegacySize * 0.92f, panelW, 0.0f, causeBuf);
+    bgDraw->AddText(fMono, fMono->LegacySize * 0.92f, {pTl.x + (panelW - cSz.x) * 0.5f, pTl.y + 132.0f},
+                    IM_COL32(168, 182, 202, static_cast<int>(220 * dtFade)), causeBuf);
+
+    if (session.playerDeathTimer() >= 0.75f) {
+      const float btnW = panelW - 84.0f;
+      ImGui::SetNextWindowPos({pTl.x + 42.0f, pTl.y + 166.0f}, ImGuiCond_Always);
+      ImGui::SetNextWindowSize({btnW, panelH - 176.0f}, ImGuiCond_Always);
+      ImGui::Begin("##DeathActions", nullptr,
+                   ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
+                   ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
+      if (session.diedDuringMission()) {
+        if (drawAaaMenuBlade("death_retry", "RETRY MISSION CHECKPOINT", "[R]", fHead, fMono, btnW, true)) {
+          session.retryMissionFromDeath(player, physics, world, audio);
+          ui.requestEngageMouseCapture = true;
+        }
+        ImGui::Dummy({0.0f, 6.0f});
+      }
+      if (drawAaaMenuBlade("death_hosp", "DISCHARGE AT ST. JUDE'S MEDICAL", "[SPACE] -$100", fHead, fMono, btnW, !session.diedDuringMission())) {
+        session.respawnAtHospital(player, physics, world, audio);
+        ui.requestEngageMouseCapture = true;
+      }
+      ImGui::End();
+    }
     return;
   }
 
@@ -957,10 +1069,25 @@ void drawWestgateHud(
     return;
   }
 
+  // =========================================================================
+  // 0C. Physical Open-World Westgate Customs 3D Garage Studio & Viktor's Bookie
+  // =========================================================================
+  if (session.garageOpen()) {
+    drawGarageStudioOverlay(ui, session, player, world, audio);
+    return;
+  }
+  if (session.bookieOpen()) {
+    drawFightPitBookieOverlay(ui, session, world, audio);
+    return;
+  }
+  if (session.binocularsOpen()) {
+    drawBinocularsHudOverlay(ui, session, player, physics);
+  }
+
   // -------------------------------------------------------------------------
   // 1. Center Crosshair, Sniper Scope Overlay & Hitmarker
   // -------------------------------------------------------------------------
-  if ((ui.mouseCaptured || session.isAiming()) && !ui.showPhone) {
+  if ((ui.mouseCaptured || session.isAiming()) && !ui.showPhone && !session.binocularsOpen() && !ui.showWeaponWheel) {
     const ImVec2 c(disp.x * 0.5f, disp.y * 0.5f);
     const auto& actW = session.activeWeapon();
     const bool armed = !actW.isMelee && !session.inVehicle();
@@ -1016,147 +1143,10 @@ void drawWestgateHud(
   }
 
   // -------------------------------------------------------------------------
-  // 2. Top-Right GTA-Style Minimap + Wanted Stars (Fades cleanly while right-hand iFruit Phone is raised)
+  // 2. Top-Right Rotating Heading-Up Radar + Road-Snapped Cyan GPS Route
   // -------------------------------------------------------------------------
   if (!ui.showPhone && ui.phoneOs.slideProgress < 0.15f) {
-    const float mapSize = 176.0f;
-    const ImVec2 tl(disp.x - mapSize - 16.0f, 16.0f);
-    const ImVec2 br(tl.x + mapSize, tl.y + mapSize);
-    const ImVec2 center((tl.x + br.x) * 0.5f, (tl.y + br.y) * 0.5f);
-    constexpr float kScale = 0.42f; // pixels per meter
-
-    bgDraw->PushClipRect(tl, br, true);
-    bgDraw->AddRectFilled(tl, br, IM_COL32(16, 28, 44, 225), 10.0f);
-
-    auto worldToMap = [&](float wx, float wz) -> ImVec2 {
-      return {center.x + (wx - pPos.x) * kScale, center.y + (wz - pPos.z) * kScale};
-    };
-
-    // Draw nearby roads onto minimap
-    for (const auto& road : world.roads) {
-      if (road.samples.size() < 2) continue;
-      for (size_t i = 0; i + 1 < road.samples.size(); ++i) {
-        const ImVec2 a = worldToMap(road.samples[i].pos.x, road.samples[i].pos.z);
-        const ImVec2 b = worldToMap(road.samples[i + 1].pos.x, road.samples[i + 1].pos.z);
-        if ((a.x < tl.x - 20 && b.x < tl.x - 20) || (a.x > br.x + 20 && b.x > br.x + 20)) continue;
-        bgDraw->AddLine(a, b, IM_COL32(88, 102, 122, 220), std::max(1.5f, road.width * kScale * 0.35f));
-      }
-    }
-
-    // Shops, Garages, Open-World Armories (amber), Clothing Boutiques (pink) & Luxury Auto Dealership
-    for (const auto& s : session.shops()) {
-      const ImVec2 sp = worldToMap(s.pos.x, s.pos.z);
-      if (s.kind == ShopKind::Armory) {
-        bgDraw->AddCircleFilled(sp, 3.8f, IM_COL32(252, 178, 42, 245));
-        bgDraw->AddCircle(sp, 5.6f, IM_COL32(255, 232, 160, 195), 10, 1.1f);
-      } else if (s.kind == ShopKind::Boutique) {
-        bgDraw->AddCircleFilled(sp, 3.8f, IM_COL32(242, 92, 204, 245));
-        bgDraw->AddCircle(sp, 5.6f, IM_COL32(255, 200, 245, 195), 10, 1.1f);
-      } else {
-        bgDraw->AddCircleFilled(sp, 3.5f, s.isGarage ? IM_COL32(175, 95, 255, 235) : IM_COL32(45, 215, 115, 235));
-      }
-    }
-    {
-      const ImVec2 dp = worldToMap(56.0f, -118.0f);
-      bgDraw->AddCircleFilled(dp, 4.2f, IM_COL32(255, 198, 52, 245));
-      bgDraw->AddCircle(dp, 6.2f, IM_COL32(255, 245, 190, 210), 12, 1.3f);
-    }
-
-    // Personal Vehicle & Active Police Pursuit Cruisers on Minimap
-    for (const auto& v : session.vehicles()) {
-      if (v.destroyed) continue;
-      if (v.id == session.activePersonalVehicleId() && !v.occupiedByPlayer) {
-        const ImVec2 vp = worldToMap(v.pos.x, v.pos.z);
-        bgDraw->AddCircleFilled(vp, 4.4f, IM_COL32(72, 215, 255, 250));
-        bgDraw->AddCircle(vp, 6.4f, IM_COL32(255, 255, 255, 215), 12, 1.3f);
-      } else if (v.isPolicePursuit) {
-        const ImVec2 vp = worldToMap(v.pos.x, v.pos.z);
-        const bool flash = std::fmod(elapsedSec * 6.0f, 1.0f) < 0.5f;
-        bgDraw->AddCircleFilled(vp, 4.0f, flash ? IM_COL32(255, 50, 50, 255) : IM_COL32(55, 145, 255, 255));
-      }
-    }
-
-    // NPCs / Police / Contract Target
-    for (const auto& n : session.npcs()) {
-      if (!n.alive) continue;
-      const ImVec2 np = worldToMap(n.pos.x, n.pos.z);
-      if (n.isContractTarget) {
-        bgDraw->AddCircleFilled(np, 5.2f, IM_COL32(255, 60, 60, 255));
-        bgDraw->AddCircle(np, 7.5f, IM_COL32(255, 220, 90, 230), 12, 1.5f);
-      } else if (n.isPolice) {
-        const bool flash = std::fmod(elapsedSec * 5.0f, 1.0f) < 0.5f;
-        bgDraw->AddCircleFilled(np, 3.8f, flash ? IM_COL32(245, 55, 55, 255) : IM_COL32(60, 145, 255, 255));
-      }
-    }
-
-    // Luxury Apartments, Nearby Unfound Stashes & Active Street Random Event
-    for (const auto& apt : session.apartments()) {
-      const ImVec2 ap = worldToMap(apt.doorPos.x, apt.doorPos.z);
-      bgDraw->AddRectFilled({ap.x - 3.6f, ap.y - 3.6f}, {ap.x + 3.6f, ap.y + 3.6f},
-                            apt.owned ? IM_COL32(55, 235, 145, 240) : IM_COL32(245, 185, 55, 215), 1.5f);
-    }
-    for (const auto& cp : session.collectibles()) {
-      if (cp.collected || cp.kind != CollectibleKind::Stash) continue;
-      if (glm::distance(glm::vec2(pPos.x, pPos.z), glm::vec2(cp.pos.x, cp.pos.z)) < 110.0f) {
-        const ImVec2 sp = worldToMap(cp.pos.x, cp.pos.z);
-        bgDraw->AddCircleFilled(sp, 3.4f, IM_COL32(250, 195, 45, 240));
-      }
-    }
-    if (session.activeRandomEvent().active) {
-      const ImVec2 ep = worldToMap(session.activeRandomEvent().origin.x, session.activeRandomEvent().origin.z);
-      bgDraw->AddCircleFilled(ep, 4.8f, IM_COL32(255, 105, 55, 245));
-      bgDraw->AddCircle(ep, 7.6f, IM_COL32(255, 225, 120, 220), 12, 1.5f);
-    }
-
-    // GPS Waypoint
-    if (session.hasGpsWaypoint()) {
-      const glm::vec3 wp = session.gpsWaypoint();
-      ImVec2 mp = worldToMap(wp.x, wp.z);
-      mp.x = std::clamp(mp.x, tl.x + 8.0f, br.x - 8.0f);
-      mp.y = std::clamp(mp.y, tl.y + 8.0f, br.y - 8.0f);
-      bgDraw->AddCircleFilled(mp, 5.0f, IM_COL32(50, 220, 255, 255));
-      bgDraw->AddCircle(mp, 7.2f, IM_COL32(255, 255, 255, 200), 12, 1.5f);
-    }
-
-    // Player heading triangle
-    const float yaw = player.yaw();
-    const ImVec2 fwd(std::sin(yaw), std::cos(yaw));
-    const ImVec2 right(fwd.y, -fwd.x);
-    bgDraw->AddTriangleFilled(
-      {center.x + fwd.x * 7.5f, center.y + fwd.y * 7.5f},
-      {center.x - fwd.x * 5.0f + right.x * 5.0f, center.y - fwd.y * 5.0f + right.y * 5.0f},
-      {center.x - fwd.x * 5.0f - right.x * 5.0f, center.y - fwd.y * 5.0f - right.y * 5.0f},
-      IM_COL32(255, 235, 80, 255)
-    );
-    bgDraw->PopClipRect();
-    bgDraw->AddRect(tl, br, IM_COL32(110, 155, 205, 190), 10.0f, 0, 2.0f);
-
-    // Wanted Stars row under minimap
-    if (session.wantedStars() > 0) {
-      const bool sirenPhase = std::fmod(elapsedSec * 4.0f, 1.0f) < 0.5f;
-      char starsBuf[64];
-      std::snprintf(starsBuf, sizeof(starsBuf), "WANTED  %.*s%.*s",
-                    session.wantedStars(), "*****",
-                    5 - session.wantedStars(), ".....");
-      bgDraw->AddRectFilled({tl.x, br.y + 6.0f}, {br.x, br.y + 30.0f},
-                            sirenPhase ? IM_COL32(150, 24, 34, 215) : IM_COL32(24, 52, 145, 215), 4.0f);
-      bgDraw->AddText({tl.x + 12.0f, br.y + 11.0f}, IM_COL32(255, 255, 255, 255), starsBuf);
-    }
-
-    // Crisp Radar North Badge & District/Clock/Cash Pill
-    ImFont* fMono = ui.fonts.mono ? ui.fonts.mono : ImGui::GetFont();
-    bgDraw->AddRectFilled({center.x - 10.0f, tl.y + 3.0f}, {center.x + 10.0f, tl.y + 18.0f}, IM_COL32(8, 14, 22, 220), 3.0f);
-    bgDraw->AddText(fMono, fMono->LegacySize, {center.x - 4.0f, tl.y + 3.0f}, IM_COL32(248, 198, 72, 255), "N");
-
-    const float infoY = br.y + (session.wantedStars() > 0 ? 34.0f : 6.0f);
-    drawChamferPlate(bgDraw, {tl.x, infoY}, {br.x, infoY + 24.0f}, 5.0f,
-                     IM_COL32(9, 15, 24, 215), IM_COL32(58, 128, 178, 130), 1.0f);
-    char clkBuf[48];
-    std::snprintf(clkBuf, sizeof(clkBuf), "%02d:%02d   $%d",
-                  static_cast<int>(session.timeOfDayHours()) % 24,
-                  static_cast<int>((session.timeOfDayHours() - std::floor(session.timeOfDayHours())) * 60.0f),
-                  session.playerCash());
-    bgDraw->AddText(fMono, fMono->LegacySize, {tl.x + 10.0f, infoY + 4.0f}, IM_COL32(182, 224, 252, 245), clkBuf);
+    drawRotatingRadarMinimap(ui, session, player, world, gpu, elapsedSec);
   }
 
   // -------------------------------------------------------------------------
@@ -1173,9 +1163,13 @@ void drawWestgateHud(
     drawChamferPlate(bgDraw, vTl, vBr, 8.0f, IM_COL32(8, 13, 21, 212), IM_COL32(54, 118, 168, 135), 1.2f);
     bgDraw->AddRectFilled({vTl.x, vTl.y + 6.0f}, {vTl.x + 4.0f, vBr.y - 6.0f}, IM_COL32(64, 212, 255, 245), 1.5f);
 
-    const char* camModeLbl = session.inVehicle()
-      ? (session.driveCameraMode() == 2 ? "HOOD CAM" : "CHASE CAM")
-      : (session.firstPersonMode() ? "1ST PERSON" : "3RD PERSON");
+    const char* camModeLbl = session.showcaseOrbitOpen()
+      ? "360 ORBIT [O]"
+      : (session.inVehicle()
+          ? (session.driveCameraMode() == 2 ? "HOOD CAM" : "CHASE CAM")
+          : (session.leanSide() < 0 ? "LEAN LEFT [Q]"
+              : (session.leanSide() > 0 ? "LEAN RIGHT [E]"
+                  : (session.firstPersonMode() ? "1ST PERSON" : "3RD PERSON"))));
     char stanceHdr[96];
     std::snprintf(stanceHdr, sizeof(stanceHdr), "%s  •  %s",
                   districtLabelForPos(pPos, world), camModeLbl);
@@ -1249,6 +1243,13 @@ void drawWestgateHud(
                         {std::max(wTl.x + 150.0f, wBr.x - nameSz.x - 14.0f), wTl.y + 12.0f},
                         IM_COL32(218, 236, 255, 245), sp.displayName);
 
+        if ((session.leftTurnSignal() || session.rightTurnSignal()) && std::fmod(elapsedSec * 1.9f, 1.0f) < 0.52f) {
+          bgDraw->AddText(fHead, fHead->LegacySize * 0.86f,
+                          {wBr.x - 76.0f, wTl.y + 29.0f},
+                          IM_COL32(74, 246, 134, 255),
+                          session.leftTurnSignal() ? "<< L" : "R >>");
+        }
+
         const float rpmNorm = cv->isAircraft
           ? std::clamp(kmh / 180.0f, 0.1f, 1.0f)
           : std::clamp((cv->rpm - sp.idleRpm) / std::max(500.0f, sp.redlineRpm - sp.idleRpm), 0.0f, 1.0f);
@@ -1258,9 +1259,15 @@ void drawWestgateHud(
         const ImU32 tachCol = (rpmNorm > 0.84f) ? IM_COL32(252, 74, 68, 250) : IM_COL32(248, 196, 68, 245);
         bgDraw->AddRectFilled(t0, {t0.x + (t1.x - t0.x) * rpmNorm, t1.y}, tachCol, 2.0f);
 
-        char chasSub[80];
-        std::snprintf(chasSub, sizeof(chasSub), "CHASSIS %.0f%%   •   [V] CAM   [G] EXIT", std::clamp(cv->hp, 0.0f, 100.0f));
-        bgDraw->AddText(fMono, fMono->LegacySize * 0.90f, {wTl.x + 16.0f, wTl.y + 66.0f}, IM_COL32(168, 188, 210, 215), chasSub);
+        char chasSub[96];
+        const char* aidsTag = cv->realPhys.absActive ? " [ABS]"
+                            : (cv->realPhys.tcsActive ? " [TCS]"
+                            : (cv->realPhys.escActive ? " [ESC]"
+                            : (cv->hp < 25.0f ? " [FIRE!]" : "")));
+        std::snprintf(chasSub, sizeof(chasSub), "BODY %.0f%%%s   •   [V] CAM  [G] EXIT",
+                      std::clamp(cv->hp, 0.0f, 100.0f), aidsTag);
+        const ImU32 chasCol = (cv->hp < 30.0f) ? IM_COL32(252, 88, 78, 245) : IM_COL32(168, 188, 210, 215);
+        bgDraw->AddText(fMono, fMono->LegacySize * 0.90f, {wTl.x + 16.0f, wTl.y + 66.0f}, chasCol, chasSub);
       } else {
         const auto& w = session.activeWeapon();
         bgDraw->AddText(fHead, fHead->LegacySize * 0.88f, {wTl.x + 16.0f, wTl.y + 8.0f}, IM_COL32(242, 248, 255, 250), w.name.c_str());
@@ -1529,6 +1536,10 @@ void drawWestgateHud(
     elapsedSec,
     ui.instantPhoneSlide
   );
+
+  if (ui.showWeaponWheel) {
+    drawWeaponWheelOverlay(ui, session);
+  }
 }
 
 } // namespace westgate

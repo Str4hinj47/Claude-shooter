@@ -1,6 +1,7 @@
 #include "westgate/WorldRenderer.hpp"
 #include "imgui.h"
 #include "imgui_impl_wgpu.h"
+#include <stb_image.h>
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -22,6 +23,151 @@ namespace westgate {
 namespace {
 
 constexpr uint32_t kShadowMapSize = 2048;
+
+constexpr const char* kVfxShaderWgsl = R"WGSL(
+struct PointLight {
+  posAndRadius      : vec4<f32>,
+  colorAndIntensity : vec4<f32>,
+};
+
+struct FrameUniforms {
+  viewProj          : mat4x4<f32>,
+  invViewProj       : mat4x4<f32>,
+  lightViewProjNear : mat4x4<f32>,
+  lightViewProjFar  : mat4x4<f32>,
+  camPos            : vec4<f32>,
+  sunDir            : vec4<f32>,
+  sunColor          : vec4<f32>,
+  fogColor          : vec4<f32>,
+  weatherParams     : vec4<f32>,
+  pointLights       : array<PointLight, 24>,
+};
+
+@group(0) @binding(0) var<uniform> uFrame : FrameUniforms;
+@group(1) @binding(0) var vfxTexArray : texture_2d_array<f32>;
+@group(1) @binding(1) var vfxSampler  : sampler;
+
+struct VfxVSIn {
+  @builtin(vertex_index) vid : u32,
+  @location(0) posAndMode : vec4<f32>,
+  @location(1) axisU      : vec4<f32>,
+  @location(2) axisV      : vec4<f32>,
+  @location(3) color      : vec4<f32>,
+  @location(4) params     : vec4<f32>,
+};
+
+struct VfxVSOut {
+  @builtin(position) clipPos : vec4<f32>,
+  @location(0) uv     : vec2<f32>,
+  @location(1) color  : vec4<f32>,
+  @location(2) params : vec4<f32>,
+};
+
+@vertex
+fn vsVfx(in : VfxVSIn) -> VfxVSOut {
+  var corners = array<vec2<f32>, 6>(
+    vec2<f32>(-1.0, -1.0),
+    vec2<f32>( 1.0, -1.0),
+    vec2<f32>( 1.0,  1.0),
+    vec2<f32>(-1.0, -1.0),
+    vec2<f32>( 1.0,  1.0),
+    vec2<f32>(-1.0,  1.0)
+  );
+  let c = corners[in.vid % 6u];
+  let uv = vec2<f32>(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5);
+
+  let center = in.posAndMode.xyz;
+  let mode = u32(round(in.posAndMode.w));
+  var worldPos = center;
+
+  if (mode == 0u) {
+    // Camera-facing billboard with per-particle roll
+    let toCam = uFrame.camPos.xyz - center;
+    let d = length(toCam);
+    let viewFwd = select(vec3<f32>(0.0, 0.0, 1.0), toCam / d, d > 0.001);
+    let upRef = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), abs(viewFwd.y) > 0.97);
+    let camRight = normalize(cross(upRef, viewFwd));
+    let camUp = cross(viewFwd, camRight);
+    let cosR = in.axisU.z;
+    let sinR = in.axisU.w;
+    let rotX = (c.x * cosR - c.y * sinR) * in.axisU.x;
+    let rotY = (c.x * sinR + c.y * cosR) * in.axisU.y;
+    worldPos = center + camRight * rotX + camUp * rotY;
+  } else if (mode == 1u) {
+    // Velocity-aligned tracer / spark / spray ribbon
+    let halfAxis = in.axisU.xyz;
+    let halfLen = length(halfAxis);
+    let axisDir = select(vec3<f32>(0.0, 1.0, 0.0), halfAxis / halfLen, halfLen > 0.0001);
+    let toCam = normalize(uFrame.camPos.xyz - center + vec3<f32>(0.0001));
+    let sideRaw = cross(axisDir, toCam);
+    let sLen = length(sideRaw);
+    let sideDir = select(vec3<f32>(1.0, 0.0, 0.0), sideRaw / sLen, sLen > 0.0001);
+    worldPos = center + sideDir * (c.x * in.axisU.w) + halfAxis * c.y;
+  } else {
+    // World-oriented shockwave ring / scorch crater / blood pool / tire skidmark
+    worldPos = center + in.axisU.xyz * c.x + in.axisV.xyz * c.y;
+  }
+
+  var out : VfxVSOut;
+  out.clipPos = uFrame.viewProj * vec4<f32>(worldPos, 1.0);
+  out.uv = uv;
+  out.color = in.color;
+  out.params = in.params;
+  return out;
+}
+
+fn sampleVfxLayer(uv : vec2<f32>, params : vec4<f32>, inCol : vec4<f32>) -> vec4<f32> {
+  let layer = clamp(i32(round(params.x)), 0, 7);
+  var outRgb = inCol.rgb;
+  var outA = inCol.a;
+
+  if (layer == 0) {
+    // 4x4 Animated Fireball Flipbook (`tx_fire_flipbook01_1024.png`) with smooth cross-frame blend & blackbody temperature ramp!
+    let f = clamp(params.y, 0.0, 15.99);
+    let idx0 = u32(floor(f));
+    let idx1 = min(15u, idx0 + 1u);
+    let blendT = fract(f);
+    let uv0 = (vec2<f32>(f32(idx0 & 3u), f32(idx0 >> 2u)) + clamp(uv, vec2<f32>(0.02), vec2<f32>(0.98))) * 0.25;
+    let uv1 = (vec2<f32>(f32(idx1 & 3u), f32(idx1 >> 2u)) + clamp(uv, vec2<f32>(0.02), vec2<f32>(0.98))) * 0.25;
+    let s0 = textureSampleLevel(vfxTexArray, vfxSampler, uv0, 0, 0.0);
+    let s1 = textureSampleLevel(vfxTexArray, vfxSampler, uv1, 0, 0.0);
+    let s = mix(s0, s1, blendT);
+    let lum = s.r;
+    let bbCool = vec3<f32>(0.18, 0.03, 0.01);
+    let bbMid  = vec3<f32>(1.45, 0.34, 0.04);
+    let bbHot  = vec3<f32>(4.20, 3.10, 1.45);
+    let bbRamp = mix(bbCool, mix(bbMid, bbHot, smoothstep(0.46, 0.90, lum)), smoothstep(0.08, 0.52, lum));
+    outRgb = mix(inCol.rgb * lum, bbRamp * (0.45 + 0.55 * inCol.rgb), clamp(params.z, 0.0, 1.0));
+    outA = inCol.a * s.a;
+  } else {
+    var sampleUv = uv;
+    if (layer == 7) {
+      // BloodAndSkid atlas: params.y == 2.0 -> right half [0.5..1.0] (skidmark), else left half [0.0..0.5] (blood pool)
+      let rightHalf = params.y > 1.5;
+      sampleUv.x = select(uv.x * 0.48 + 0.01, uv.x * 0.48 + 0.51, rightHalf);
+    }
+    let s = textureSampleLevel(vfxTexArray, vfxSampler, sampleUv, layer, 0.0);
+    outRgb = inCol.rgb * s.rgb;
+    outA = inCol.a * s.a;
+  }
+
+  return vec4<f32>(outRgb, clamp(outA, 0.0, 1.0));
+}
+
+@fragment
+fn fsVfxAlpha(in : VfxVSOut) -> @location(0) vec4<f32> {
+  let c = sampleVfxLayer(in.uv, in.params, in.color);
+  if (c.a < 0.008) { discard; }
+  return c;
+}
+
+@fragment
+fn fsVfxAdditive(in : VfxVSOut) -> @location(0) vec4<f32> {
+  let c = sampleVfxLayer(in.uv, in.params, in.color);
+  if (c.a < 0.004) { discard; }
+  return vec4<f32>(c.rgb * c.a, c.a);
+}
+)WGSL";
 
 InstanceAttrib makeInst(
   float x, float y, float z,
@@ -889,6 +1035,7 @@ bool WorldRenderer::init(
   }
 
   ensureOffscreenTargets(ctx);
+  initVfxResources(ctx, assets.assetsRoot);
 
   buildTerrainAndOceanBuffers(ctx, world);
   buildCustomWorldMeshBuffers(ctx, world);
@@ -2321,13 +2468,312 @@ void WorldRenderer::addSkinnedMeshVariant(WgpuContext& ctx, const GltfModel& var
   }
 }
 
+void WorldRenderer::initVfxResources(WgpuContext& ctx, const std::string& assetsRoot) {
+  WGPUShaderSourceWGSL vfxSrc = WGPU_SHADER_SOURCE_WGSL_INIT;
+  vfxSrc.code = {kVfxShaderWgsl, std::strlen(kVfxShaderWgsl)};
+  WGPUShaderModuleDescriptor smDesc = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
+  smDesc.nextInChain = &vfxSrc.chain;
+  vfxShader_ = wgpuDeviceCreateShaderModule(ctx.device(), &smDesc);
+  if (!vfxShader_) return;
+
+  // Create 512x512x8 RGBA8 2D Texture Array (`FireFlipbook4x4` .. `BloodAndSkid`)
+  constexpr uint32_t kAtlasSz = 512;
+  constexpr uint32_t kLayerCount = 8;
+
+  WGPUTextureDescriptor td = WGPU_TEXTURE_DESCRIPTOR_INIT;
+  td.usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst;
+  td.dimension = WGPUTextureDimension_2D;
+  td.size = {kAtlasSz, kAtlasSz, kLayerCount};
+  td.format = WGPUTextureFormat_RGBA8Unorm;
+  td.mipLevelCount = 1;
+  td.sampleCount = 1;
+  vfxArrayTex_ = wgpuDeviceCreateTexture(ctx.device(), &td);
+
+  WGPUTextureViewDescriptor vd = WGPU_TEXTURE_VIEW_DESCRIPTOR_INIT;
+  vd.format = WGPUTextureFormat_RGBA8Unorm;
+  vd.dimension = WGPUTextureViewDimension_2DArray;
+  vd.baseMipLevel = 0;
+  vd.mipLevelCount = 1;
+  vd.baseArrayLayer = 0;
+  vd.arrayLayerCount = kLayerCount;
+  vfxArrayView_ = wgpuTextureCreateView(vfxArrayTex_, &vd);
+
+  // Load official Effekseer MIT PNGs from assetsRoot/vfx/textures/ (with clean procedural fallback if headless)
+  static const char* kLayerFiles[7] = {
+    "vfx/textures/tx_fire_flipbook01_1024.png", // 0: FireFlipbook4x4
+    "vfx/textures/tx_smoke01_256.png",          // 1: SmokeVolumetric
+    "vfx/textures/tx_shockring01_256.png",      // 2: ShockwaveRing
+    "vfx/textures/tx_hit01_256.png",            // 3: StarburstHit
+    "vfx/textures/tx_glow01_128.png",           // 4: SoftGlowStreak
+    "vfx/textures/tx_foam01.png",               // 5: FoamSpray
+    "vfx/textures/tx_crack01_256.png",          // 6: ScorchCrack
+  };
+
+  std::vector<uint8_t> slice(kAtlasSz * kAtlasSz * 4u, 0u);
+  auto uploadSlice = [&](uint32_t layerIdx) {
+    WGPUTexelCopyTextureInfo dst = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+    dst.texture = vfxArrayTex_;
+    dst.mipLevel = 0;
+    dst.origin = {0, 0, layerIdx};
+    dst.aspect = WGPUTextureAspect_All;
+    WGPUTexelCopyBufferLayout layout = WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;
+    layout.offset = 0;
+    layout.bytesPerRow = kAtlasSz * 4u;
+    layout.rowsPerImage = kAtlasSz;
+    WGPUExtent3D ext = {kAtlasSz, kAtlasSz, 1};
+    wgpuQueueWriteTexture(ctx.queue(), &dst, slice.data(), slice.size(), &layout, &ext);
+  };
+
+  for (uint32_t li = 0; li < 7; ++li) {
+    std::string fullPath;
+    if (!assetsRoot.empty()) {
+      const auto p1 = std::filesystem::path(assetsRoot) / kLayerFiles[li];
+      const auto p2 = std::filesystem::path("public") / kLayerFiles[li];
+      if (std::filesystem::exists(p1)) fullPath = p1.string();
+      else if (std::filesystem::exists(p2)) fullPath = p2.string();
+    } else if (std::filesystem::exists(std::filesystem::path("public") / kLayerFiles[li])) {
+      fullPath = (std::filesystem::path("public") / kLayerFiles[li]).string();
+    }
+
+    int sw = 0, sh = 0, comp = 0;
+    uint8_t* raw = !fullPath.empty() ? stbi_load(fullPath.c_str(), &sw, &sh, &comp, 4) : nullptr;
+    if (raw && sw > 0 && sh > 0) {
+      uint8_t minSrcA = 255u;
+      for (int i = 0; i < sw * sh; ++i) {
+        minSrcA = std::min(minSrcA, raw[i * 4 + 3]);
+      }
+      const bool lumAsAlpha = (minSrcA >= 245u);
+      for (uint32_t y = 0; y < kAtlasSz; ++y) {
+        const float fy = (static_cast<float>(y) + 0.5f) / static_cast<float>(kAtlasSz) * static_cast<float>(sh) - 0.5f;
+        const int y0 = std::clamp(static_cast<int>(std::floor(fy)), 0, sh - 1);
+        const int y1 = std::clamp(y0 + 1, 0, sh - 1);
+        const float ty = fy - std::floor(fy);
+        for (uint32_t x = 0; x < kAtlasSz; ++x) {
+          const float fx = (static_cast<float>(x) + 0.5f) / static_cast<float>(kAtlasSz) * static_cast<float>(sw) - 0.5f;
+          const int x0 = std::clamp(static_cast<int>(std::floor(fx)), 0, sw - 1);
+          const int x1 = std::clamp(x0 + 1, 0, sw - 1);
+          const float tx = fx - std::floor(fx);
+
+          const auto px = [&](int pxX, int pxY, int c) -> float {
+            return static_cast<float>(raw[(pxY * sw + pxX) * 4 + c]);
+          };
+          const auto bilerp = [&](int c) -> float {
+            const float r0 = px(x0, y0, c) * (1.0f - tx) + px(x1, y0, c) * tx;
+            const float r1 = px(x0, y1, c) * (1.0f - tx) + px(x1, y1, c) * tx;
+            return r0 * (1.0f - ty) + r1 * ty;
+          };
+          const float r = bilerp(0);
+          const float g = bilerp(1);
+          const float b = bilerp(2);
+          const float a = bilerp(3);
+          const float lum = std::max(r, std::max(g, b)) / 255.0f;
+
+          // Edge feather inside each cell (4x4 cells for layer 0, single cell for layers 1..6) so zero square borders ever appear!
+          float cellUx = (static_cast<float>(x) + 0.5f) / static_cast<float>(kAtlasSz);
+          float cellUy = (static_cast<float>(y) + 0.5f) / static_cast<float>(kAtlasSz);
+          if (li == 0u) {
+            cellUx = std::fmod(cellUx * 4.0f, 1.0f);
+            cellUy = std::fmod(cellUy * 4.0f, 1.0f);
+          }
+          const float dx = (cellUx - 0.5f) * 2.0f;
+          const float dy = (cellUy - 0.5f) * 2.0f;
+          const float radial = std::sqrt(dx * dx + dy * dy);
+          const float edgeFade = 1.0f - std::clamp((radial - 0.78f) / 0.22f, 0.0f, 1.0f);
+
+          const size_t o = (static_cast<size_t>(y) * kAtlasSz + x) * 4u;
+          if (li == 0u) {
+            // FireFlipbook4x4: store clean luminance in RGB and smooth luminance*edgeFade in Alpha!
+            const float cleanLum = std::clamp((lum - 0.03f) / 0.97f, 0.0f, 1.0f) * edgeFade;
+            const uint8_t uL = static_cast<uint8_t>(std::round(cleanLum * 255.0f));
+            const uint8_t uA = static_cast<uint8_t>(std::round(std::pow(cleanLum, 0.75f) * 255.0f));
+            slice[o + 0] = uL;
+            slice[o + 1] = uL;
+            slice[o + 2] = uL;
+            slice[o + 3] = uA;
+          } else {
+            // Monochrome mask layers (Smoke, Shockring, Hit, Glow, Foam, Crack): pure white RGB so instance color tints cleanly, luminance/alpha in A!
+            const float rawMask = lumAsAlpha ? std::clamp((lum - 0.025f) / 0.975f, 0.0f, 1.0f) : (a / 255.0f);
+            const float maskA = std::clamp(rawMask * edgeFade, 0.0f, 1.0f);
+            const float shade = 0.78f + 0.22f * lum;
+            const uint8_t uC = static_cast<uint8_t>(std::round(shade * 255.0f));
+            slice[o + 0] = uC;
+            slice[o + 1] = uC;
+            slice[o + 2] = uC;
+            slice[o + 3] = static_cast<uint8_t>(std::round(maskA * 255.0f));
+          }
+        }
+      }
+      stbi_image_free(raw);
+    } else {
+      // Procedural high-contrast fallback when running unit tests without public/vfx on disk
+      for (uint32_t y = 0; y < kAtlasSz; ++y) {
+        for (uint32_t x = 0; x < kAtlasSz; ++x) {
+          float ux = (static_cast<float>(x) + 0.5f) / static_cast<float>(kAtlasSz);
+          float uy = (static_cast<float>(y) + 0.5f) / static_cast<float>(kAtlasSz);
+          if (li == 0u) { ux = std::fmod(ux * 4.0f, 1.0f); uy = std::fmod(uy * 4.0f, 1.0f); }
+          const float dx = (ux - 0.5f) * 2.0f;
+          const float dy = (uy - 0.5f) * 2.0f;
+          const float r = std::sqrt(dx * dx + dy * dy);
+          float a = (li == 2u)
+            ? std::exp(-std::pow((r - 0.72f) / 0.14f, 2.0f))
+            : std::clamp(1.0f - r, 0.0f, 1.0f);
+          a = a * a;
+          const size_t o = (static_cast<size_t>(y) * kAtlasSz + x) * 4u;
+          const uint8_t uA = static_cast<uint8_t>(std::round(a * 255.0f));
+          slice[o + 0] = (li == 0u) ? uA : 255u;
+          slice[o + 1] = (li == 0u) ? uA : 255u;
+          slice[o + 2] = (li == 0u) ? uA : 255u;
+          slice[o + 3] = uA;
+        }
+      }
+    }
+    uploadSlice(li);
+  }
+
+  // Layer 7 (`BloodAndSkid`): Left half [0..255] = organic multi-lobe arterial blood splatter/pool; Right half [256..511] = twin ribbed tire skidmark!
+  for (uint32_t y = 0; y < kAtlasSz; ++y) {
+    const float v = (static_cast<float>(y) + 0.5f) / static_cast<float>(kAtlasSz);
+    for (uint32_t x = 0; x < kAtlasSz; ++x) {
+      const size_t o = (static_cast<size_t>(y) * kAtlasSz + x) * 4u;
+      if (x < kAtlasSz / 2u) {
+        const float u = (static_cast<float>(x) + 0.5f) / static_cast<float>(kAtlasSz / 2u);
+        const float dx = (u - 0.5f) * 2.0f;
+        const float dy = (v - 0.5f) * 2.0f;
+        const float r = std::sqrt(dx * dx + dy * dy);
+        const float ang = std::atan2(dy, dx);
+        const float lobes = 0.74f + 0.14f * std::sin(ang * 5.0f + 0.7f) + 0.09f * std::cos(ang * 11.0f - 1.3f) + 0.05f * std::sin(ang * 19.0f);
+        const float poolA = 1.0f - std::clamp((r - lobes * 0.72f) / std::max(0.08f, lobes * 0.24f), 0.0f, 1.0f);
+        const float shade = 0.65f + 0.35f * (1.0f - std::min(1.0f, r));
+        const uint8_t uC = static_cast<uint8_t>(std::round(shade * 255.0f));
+        slice[o + 0] = uC;
+        slice[o + 1] = uC;
+        slice[o + 2] = uC;
+        slice[o + 3] = static_cast<uint8_t>(std::round(poolA * poolA * 255.0f));
+      } else {
+        const float u = (static_cast<float>(x - kAtlasSz / 2u) + 0.5f) / static_cast<float>(kAtlasSz / 2u);
+        const float edgeX = std::sin(std::clamp(u, 0.0f, 1.0f) * 3.14159265f);
+        const float endFade = std::sin(std::clamp(v, 0.0f, 1.0f) * 3.14159265f);
+        const float groove = (std::abs(u - 0.36f) < 0.045f || std::abs(u - 0.64f) < 0.045f) ? 0.38f : 1.0f;
+        const float skidA = std::clamp(std::pow(edgeX, 0.55f) * std::pow(endFade, 0.35f) * groove, 0.0f, 1.0f);
+        slice[o + 0] = 255u;
+        slice[o + 1] = 255u;
+        slice[o + 2] = 255u;
+        slice[o + 3] = static_cast<uint8_t>(std::round(skidA * 255.0f));
+      }
+    }
+  }
+  uploadSlice(7u);
+
+  // Bind group layout & bind group for VFX texture array + linear sampler
+  WGPUBindGroupLayoutEntry vfxBglEntries[2]{};
+  vfxBglEntries[0] = WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
+  vfxBglEntries[0].binding = 0;
+  vfxBglEntries[0].visibility = WGPUShaderStage_Fragment;
+  vfxBglEntries[0].texture.sampleType = WGPUTextureSampleType_Float;
+  vfxBglEntries[0].texture.viewDimension = WGPUTextureViewDimension_2DArray;
+
+  vfxBglEntries[1] = WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
+  vfxBglEntries[1].binding = 1;
+  vfxBglEntries[1].visibility = WGPUShaderStage_Fragment;
+  vfxBglEntries[1].sampler.type = WGPUSamplerBindingType_Filtering;
+
+  WGPUBindGroupLayoutDescriptor bglDesc = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+  bglDesc.entryCount = 2;
+  bglDesc.entries = vfxBglEntries;
+  vfxBgl_ = wgpuDeviceCreateBindGroupLayout(ctx.device(), &bglDesc);
+
+  WGPUBindGroupEntry bgEntries[2]{};
+  bgEntries[0] = WGPU_BIND_GROUP_ENTRY_INIT;
+  bgEntries[0].binding = 0;
+  bgEntries[0].textureView = vfxArrayView_;
+  bgEntries[1] = WGPU_BIND_GROUP_ENTRY_INIT;
+  bgEntries[1].binding = 1;
+  bgEntries[1].sampler = linearSampler_;
+
+  WGPUBindGroupDescriptor bgDesc = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+  bgDesc.layout = vfxBgl_;
+  bgDesc.entryCount = 2;
+  bgDesc.entries = bgEntries;
+  vfxBg_ = wgpuDeviceCreateBindGroup(ctx.device(), &bgDesc);
+
+  WGPUBindGroupLayout pipeBgls[2] = {frameBgl_, vfxBgl_};
+  WGPUPipelineLayoutDescriptor plDesc = WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
+  plDesc.bindGroupLayoutCount = 2;
+  plDesc.bindGroupLayouts = pipeBgls;
+  vfxPipeLayout_ = wgpuDeviceCreatePipelineLayout(ctx.device(), &plDesc);
+
+  // Dynamic instanced quad VBO (4096 instances = 320 KB)
+  vfxInstCapacity_ = 4096;
+  vfxStaging_.reserve(vfxInstCapacity_);
+  vfxInstVbo_ = createBufferWithData(
+    ctx.device(), ctx.queue(), WGPUBufferUsage_Vertex,
+    nullptr, vfxInstCapacity_ * sizeof(VfxQuadInstance)
+  );
+
+  WGPUVertexAttribute vfxAttrs[5]{};
+  vfxAttrs[0] = {nullptr, WGPUVertexFormat_Float32x4, offsetof(VfxQuadInstance, posAndMode), 0};
+  vfxAttrs[1] = {nullptr, WGPUVertexFormat_Float32x4, offsetof(VfxQuadInstance, axisU), 1};
+  vfxAttrs[2] = {nullptr, WGPUVertexFormat_Float32x4, offsetof(VfxQuadInstance, axisV), 2};
+  vfxAttrs[3] = {nullptr, WGPUVertexFormat_Float32x4, offsetof(VfxQuadInstance, color), 3};
+  vfxAttrs[4] = {nullptr, WGPUVertexFormat_Float32x4, offsetof(VfxQuadInstance, params), 4};
+  WGPUVertexBufferLayout vfxVbl = WGPU_VERTEX_BUFFER_LAYOUT_INIT;
+  vfxVbl.stepMode = WGPUVertexStepMode_Instance;
+  vfxVbl.arrayStride = sizeof(VfxQuadInstance);
+  vfxVbl.attributeCount = 5;
+  vfxVbl.attributes = vfxAttrs;
+
+  WGPUDepthStencilState vfxDepth = WGPU_DEPTH_STENCIL_STATE_INIT;
+  vfxDepth.format = ctx.depthFormat();
+  vfxDepth.depthWriteEnabled = WGPUOptionalBool_False;
+  vfxDepth.depthCompare = WGPUCompareFunction_LessEqual;
+
+  auto buildVfxPipe = [&](const char* fragEntry, WGPUBlendFactor dstRgbFactor) {
+    WGPUBlendState blend = WGPU_BLEND_STATE_INIT;
+    blend.color.operation = WGPUBlendOperation_Add;
+    blend.color.srcFactor = WGPUBlendFactor_SrcAlpha;
+    blend.color.dstFactor = dstRgbFactor;
+    blend.alpha.operation = WGPUBlendOperation_Add;
+    blend.alpha.srcFactor = WGPUBlendFactor_One;
+    blend.alpha.dstFactor = WGPUBlendFactor_OneMinusSrcAlpha;
+
+    WGPUColorTargetState ct = WGPU_COLOR_TARGET_STATE_INIT;
+    ct.format = WGPUTextureFormat_RGBA16Float;
+    ct.blend = &blend;
+    ct.writeMask = WGPUColorWriteMask_All;
+
+    WGPUFragmentState fs = WGPU_FRAGMENT_STATE_INIT;
+    fs.module = vfxShader_;
+    fs.entryPoint = {fragEntry, std::strlen(fragEntry)};
+    fs.targetCount = 1;
+    fs.targets = &ct;
+
+    WGPURenderPipelineDescriptor rp = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
+    rp.layout = vfxPipeLayout_;
+    rp.vertex.module = vfxShader_;
+    rp.vertex.entryPoint = {"vsVfx", 5};
+    rp.vertex.bufferCount = 1;
+    rp.vertex.buffers = &vfxVbl;
+    rp.fragment = &fs;
+    rp.depthStencil = &vfxDepth;
+    rp.primitive.topology = WGPUPrimitiveTopology_TriangleList;
+    rp.primitive.cullMode = WGPUCullMode_None;
+    rp.primitive.frontFace = WGPUFrontFace_CCW;
+    rp.multisample.count = 1;
+    rp.multisample.mask = 0xFFFFFFFFu;
+    return wgpuDeviceCreateRenderPipeline(ctx.device(), &rp);
+  };
+
+  vfxAlphaPipeline_ = buildVfxPipe("fsVfxAlpha", WGPUBlendFactor_OneMinusSrcAlpha);
+  vfxAdditivePipeline_ = buildVfxPipe("fsVfxAdditive", WGPUBlendFactor_One);
+}
+
 void WorldRenderer::render(
   WgpuContext& ctx,
   const WorldData& world,
   ChunkStreamer& streamer,
-  const glm::vec3& camPos,
-  const glm::vec3& camTarget,
-  const glm::vec3& focusPos,
+  const glm::vec3& rawCamPos,
+  const glm::vec3& rawCamTarget,
+  const glm::vec3& rawFocusPos,
   float fovDeg,
   float timeSec,
   const SkyLightingState& sky,
@@ -2338,11 +2784,24 @@ void WorldRenderer::render(
   const std::vector<DynamicPropPose>& dynamicProps,
   bool drawUiCallback,
   const std::vector<DynamicGlbPropInstance>& dynGlbProps,
-  const std::vector<WeaponPartDrawInstance>& weaponParts
+  const std::vector<WeaponPartDrawInstance>& weaponParts,
+  const VfxSystem* vfx
 ) {
+  // Bulletproof finite camera & focus guards so degenerate inputs can NEVER corrupt viewProj or cull the city!
+  const auto finiteVec3 = [](const glm::vec3& v, const glm::vec3& fallback) -> glm::vec3 {
+    return (std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z)) ? v : fallback;
+  };
+  const glm::vec3 camPos = finiteVec3(rawCamPos, glm::vec3(0.0f, 12.0f, 12.0f));
+  glm::vec3 camTarget = finiteVec3(rawCamTarget, camPos + glm::vec3(0.0f, 0.0f, -1.0f));
+  if (glm::length(camTarget - camPos) < 1e-3f) {
+    camTarget = camPos + glm::vec3(0.0f, 0.0f, -1.0f);
+  }
+  const glm::vec3 focusPos = finiteVec3(rawFocusPos, camPos);
+  const float safeFov = std::isfinite(fovDeg) ? std::clamp(fovDeg, 12.0f, 125.0f) : 65.0f;
+
   const float aspect = static_cast<float>(ctx.width()) / static_cast<float>(std::max(1u, ctx.height()));
   constexpr float kCameraZNear = 0.045f;
-  const glm::mat4 proj = glm::perspectiveZO(glm::radians(fovDeg), aspect, kCameraZNear, 2800.0f);
+  const glm::mat4 proj = glm::perspectiveZO(glm::radians(safeFov), aspect, kCameraZNear, 2800.0f);
   const glm::mat4 view = glm::lookAt(camPos, camTarget, glm::vec3(0.0f, 1.0f, 0.0f));
   const glm::mat4 vp = proj * view;
 
@@ -2669,12 +3128,30 @@ void WorldRenderer::render(
       : 0u;
     const float lightMaskFloat = static_cast<float>(lightBits);
 
+    float dmgOvrdRough = -1.0f;
+    float dmgFamMetal = 0.0f;
+    packVehicleDamageShaderAttribs(v.damage, v.destroyed, dmgOvrdRough, dmgFamMetal);
+    if (!v.destroyed && dmgOvrdRough < 0.0f) {
+      if (v.paintFinish == CarPaintFinish::Matte) {
+        dmgOvrdRough = 0.76f;
+        dmgFamMetal = 5.0f + 0.14f;
+      } else if (v.paintFinish == CarPaintFinish::Gloss) {
+        dmgOvrdRough = 0.09f;
+        dmgFamMetal = 5.0f + 0.30f;
+      } else if (v.paintFinish == CarPaintFinish::Chrome) {
+        dmgOvrdRough = 0.06f;
+        dmgFamMetal = 5.0f + 0.96f;
+      }
+    }
+
     va.chassisStaging.push_back(makeInst(
       bodyOrigin.x, bodyOrigin.y, bodyOrigin.z,
       1.0f, 1.0f, 1.0f,
       qChassis,
       bodyTint.r, bodyTint.g, bodyTint.b,
-      lightMaskFloat
+      lightMaskFloat,
+      dmgOvrdRough,
+      dmgFamMetal
     ));
 
     // Articulated multi-axle wheels (front steer + rolling tire spin + per-corner suspension travel)
@@ -2730,6 +3207,30 @@ void WorldRenderer::render(
 
   const uint32_t lightCount = static_cast<uint32_t>(std::min<size_t>(pointLights.size(), kMaxPointLights));
   telemetry_.activePointLights = lightCount;
+
+  // 5b. Gather & upload Effekseer + Multi-Layer HDR VFX quads (Alpha smoke/decals/blood/skids + Additive fire/shockwaves/sparks)
+  uint32_t vfxAlphaCount = 0;
+  uint32_t vfxAdditiveCount = 0;
+  if (vfx && vfxInstVbo_ && vfxInstCapacity_ > 0) {
+    std::vector<VfxQuadInstance> alphaQ;
+    std::vector<VfxQuadInstance> addQ;
+    std::vector<VfxPointLightFlash> unusedLights;
+    vfx->buildRenderBatches(camPos, alphaQ, addQ, unusedLights);
+    vfxStaging_.clear();
+    for (const auto& q : alphaQ) {
+      if (vfxStaging_.size() >= vfxInstCapacity_) break;
+      vfxStaging_.push_back(q);
+      ++vfxAlphaCount;
+    }
+    for (const auto& q : addQ) {
+      if (vfxStaging_.size() >= vfxInstCapacity_) break;
+      vfxStaging_.push_back(q);
+      ++vfxAdditiveCount;
+    }
+    if (!vfxStaging_.empty()) {
+      wgpuQueueWriteBuffer(ctx.queue(), vfxInstVbo_, 0, vfxStaging_.data(), vfxStaging_.size() * sizeof(VfxQuadInstance));
+    }
+  }
 
   FrameUniforms ubo{};
   ubo.viewProj = vp;
@@ -3160,6 +3661,21 @@ void WorldRenderer::render(
       }
     }
 
+    // 7. Effekseer + Multi-Layer HDR Textured VFX (Alpha decals/smoke/blood/skidmarks, then Additive fireballs/shockwaves/muzzle/sparks)
+    if ((vfxAlphaCount > 0 || vfxAdditiveCount > 0) && vfxAlphaPipeline_ && vfxAdditivePipeline_ && vfxBg_ && vfxInstVbo_) {
+      wgpuRenderPassEncoderSetBindGroup(pass, 0, frameBg_, 0, nullptr);
+      wgpuRenderPassEncoderSetBindGroup(pass, 1, vfxBg_, 0, nullptr);
+      wgpuRenderPassEncoderSetVertexBuffer(pass, 0, vfxInstVbo_, 0, WGPU_WHOLE_SIZE);
+      if (vfxAlphaCount > 0) {
+        wgpuRenderPassEncoderSetPipeline(pass, vfxAlphaPipeline_);
+        wgpuRenderPassEncoderDraw(pass, 6, vfxAlphaCount, 0, 0);
+      }
+      if (vfxAdditiveCount > 0) {
+        wgpuRenderPassEncoderSetPipeline(pass, vfxAdditivePipeline_);
+        wgpuRenderPassEncoderDraw(pass, 6, vfxAdditiveCount, 0, vfxAlphaCount);
+      }
+    }
+
     wgpuRenderPassEncoderEnd(pass);
     wgpuRenderPassEncoderRelease(pass);
   }
@@ -3382,6 +3898,15 @@ void WorldRenderer::shutdown() {
   relPipe(bloomBlurHPipeline_);
   relPipe(bloomBlurVPipeline_);
   relPipe(compositePipeline_);
+  relPipe(vfxAlphaPipeline_);
+  relPipe(vfxAdditivePipeline_);
+  relBuf(vfxInstVbo_);
+  if (vfxArrayView_) { wgpuTextureViewRelease(vfxArrayView_); vfxArrayView_ = nullptr; }
+  if (vfxArrayTex_) { wgpuTextureRelease(vfxArrayTex_); vfxArrayTex_ = nullptr; }
+  if (vfxBg_) { wgpuBindGroupRelease(vfxBg_); vfxBg_ = nullptr; }
+  if (vfxPipeLayout_) { wgpuPipelineLayoutRelease(vfxPipeLayout_); vfxPipeLayout_ = nullptr; }
+  if (vfxBgl_) { wgpuBindGroupLayoutRelease(vfxBgl_); vfxBgl_ = nullptr; }
+  if (vfxShader_) { wgpuShaderModuleRelease(vfxShader_); vfxShader_ = nullptr; }
 
   if (shadowStaticPipeLayout_) { wgpuPipelineLayoutRelease(shadowStaticPipeLayout_); shadowStaticPipeLayout_ = nullptr; }
   if (shadowSkinnedPipeLayout_) { wgpuPipelineLayoutRelease(shadowSkinnedPipeLayout_); shadowSkinnedPipeLayout_ = nullptr; }

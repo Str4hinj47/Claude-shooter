@@ -2,6 +2,8 @@
 #include "westgate/AudioEngine.hpp"
 #include "westgate/PhysicsWorld.hpp"
 #include "westgate/PlayerController.hpp"
+#include "westgate/VehiclePhysicsReal.hpp"
+#include "westgate/VfxSystem.hpp"
 #include "westgate/WorldData.hpp"
 #include <algorithm>
 #include <array>
@@ -249,6 +251,26 @@ struct WeaponSlotState {
   uint8_t reticleColorIdx = 0;
 };
 
+enum class CarPaintFinish : uint8_t {
+  Metallic = 0,
+  Gloss = 1,
+  Matte = 2,
+  Chrome = 3,
+};
+static constexpr int kCarPaintFinishCount = 4;
+
+struct BinocularScanInfo {
+  bool hasHit = false;
+  float distanceM = 0.0f;
+  int npcId = -1;
+  std::string name;
+  std::string roleLabel;
+  float hp = 0.0f;
+  float maxHp = 100.0f;
+  bool hostile = false;
+  bool alerted = false;
+};
+
 struct VehicleEntity {
   int id = 0;
   VehicleModelKind kind = VehicleModelKind::Sedan;
@@ -278,7 +300,10 @@ struct VehicleEntity {
   float hp = 100.0f;
   float maxSpeed = 34.0f;
   float accel = 18.0f;
-  int engineStage = 0;     // 0..3 Westgate Customs tuning stage
+  int engineStage = 0;     // 0..3 Westgate Customs engine stage
+  int handlingStage = 0;   // 0..3 Westgate Customs suspension/tire stage
+  int brakeStage = 0;      // 0..3 Westgate Customs carbon-ceramic brake stage
+  CarPaintFinish paintFinish = CarPaintFinish::Metallic;
   bool braking = false;
   bool handbrakeDown = false;
   bool sirenActive = false;
@@ -303,6 +328,10 @@ struct VehicleEntity {
   bool airborne = false;
   glm::vec3 airStartPos{0.0f};
   float airPeakY = 0.0f;
+  RealVehicleSimState realPhys{};
+  VehicleDamageState damage{};
+  bool policeOfficersDismounted = false;
+  float policePursuitStuckTimer = 0.0f;
 };
 
 struct NpcEntity {
@@ -866,11 +895,16 @@ public:
   // Vehicle Catalog, Dealership, Personal Garage & Traffic Signals
   static const VehicleSpec& vehicleSpec(VehicleModelKind kind);
   static const glm::vec3& customPaintColor(int paintIdx, const char** outName = nullptr);
-  static constexpr int kCustomPaintCount = 8;
+  static const char* carPaintFinishName(CarPaintFinish finish);
+  static constexpr int kCustomPaintCount = 12;
   bool ownsVehicle(VehicleModelKind kind) const;
   bool buyDealershipVehicle(VehicleModelKind kind, AudioEngine* audio);
   int spawnPersonalVehicle(VehicleModelKind kind, int paintIdx, PlayerController& player, const WorldData& world, AudioEngine* audio, bool autoBoard = false);
   bool upgradeCurrentVehicleStage(AudioEngine* audio);
+  bool upgradeVehicleTuningStat(int statKind, AudioEngine* audio); // 0=Engine, 1=Handling, 2=Brakes
+  bool repairCurrentVehicle(AudioEngine* audio);
+  void setVehiclePaintAndFinish(int paintIdx, CarPaintFinish finish);
+  CarPaintFinish selectedPaintFinish() const { return selectedPaintFinish_; }
   void damageVehicle(size_t vehIdx, float amount, const WorldData& world, PlayerController* player, AudioEngine* audio, bool fromPlayer = false);
   const std::vector<SignalIntersection>& signalIntersections() const { return signalNodes_; }
   TrafficSignalAspect signalAspectForHeading(const SignalIntersection& node, const glm::vec2& headingXZ) const;
@@ -883,6 +917,43 @@ public:
     const size_t idx = static_cast<size_t>(kind);
     if (idx < kVehicleModelCount) ownedVehicles_[idx] = true;
   }
+
+  // Interactive 3D Westgate Customs Garage Studio, Fight Pit Bookie, Holster, Lean, Binoculars, Showcase Orbit & Road GPS
+  bool garageOpen() const { return garageOpen_; }
+  void setGarageOpen(bool open, PlayerController* player = nullptr, const WorldData* world = nullptr, AudioEngine* audio = nullptr);
+  void orbitGarage(float dYawRad, float dPitchRad, float dZoom);
+  bool garageAutoRotate() const { return garageAutoRotate_; }
+  void setGarageAutoRotate(bool v) { garageAutoRotate_ = v; }
+
+  bool bookieOpen() const { return bookieOpen_; }
+  void setBookieOpen(bool open);
+  bool startSelfCageTier(int tier, int selfWager, const WorldData& world, AudioEngine* audio);
+
+  void toggleHolster();
+  bool weaponHolstered() const { return activeWeapon_ == 0; }
+  void selectWeaponSlotDirect(int slotIdx);
+  int leanSide() const { return leanSide_; }
+  float leanAmount() const { return leanAmount_; }
+  void toggleLean(int dir); // -1 = left [Q], +1 = right [E], 0 = center
+
+  bool leftTurnSignal() const { return leftTurnSignal_; }
+  bool rightTurnSignal() const { return rightTurnSignal_; }
+  void toggleTurnSignal(int side); // -1 = left [Q], +1 = right [E]
+
+  bool binocularsOpen() const { return binocularsOpen_; }
+  void setBinocularsOpen(bool open);
+  void toggleBinoculars() { setBinocularsOpen(!binocularsOpen_); }
+  float binocularsZoom() const { return binocularsZoom_; }
+  void adjustBinocularsZoom(float delta) { binocularsZoom_ = std::clamp(binocularsZoom_ + delta, 2.0f, 8.0f); }
+  BinocularScanInfo sampleBinocularScan(const PlayerController& player, const PhysicsWorld& physics) const;
+
+  bool showcaseOrbitOpen() const { return showcaseOrbitOpen_; }
+  void setShowcaseOrbitOpen(bool open);
+  void toggleShowcaseOrbit() { setShowcaseOrbitOpen(!showcaseOrbitOpen_); }
+  void orbitShowcase(float dYawRad, float dPitchRad, float dZoom);
+
+  bool anyStudioModalOpen() const { return gunsmithOpen_ || wardrobeOpen_ || garageOpen_ || bookieOpen_; }
+  void computeGpsRouteXZ(const WorldData& world, const glm::vec3& fromPos, std::vector<glm::vec2>& outPoints, float* outTotalDistM = nullptr) const;
 
   // Persistence
   // VOSS // BLACK CONTRACT 10-Chapter Campaign, Surveillance Hits, Bosses & Progression
@@ -1091,6 +1162,20 @@ public:
   float playerHitFlash() const { return playerHitFlash_; }
   float hitmarkerTimer() const { return hitmarkerTimer_; }
 
+  // Death Screen & Trauma Respawn Sequence (`K.I.A.` / `FLATLINED` overlay)
+  bool isPlayerDead() const { return playerDead_; }
+  float playerDeathTimer() const { return playerDeathTimer_; }
+  float respawnFadeAlpha() const { return respawnFadeTimer_ > 0.0f ? std::clamp(respawnFadeTimer_ / 1.1f, 0.0f, 1.0f) : 0.0f; }
+  bool diedDuringMission() const { return diedDuringMission_; }
+  int diedChapter() const { return diedChapter_; }
+  const std::string& deathCause() const { return deathCause_; }
+  void respawnAtHospital(PlayerController& player, const PhysicsWorld& physics, const WorldData& world, AudioEngine* audio);
+  void retryMissionFromDeath(PlayerController& player, const PhysicsWorld& physics, const WorldData& world, AudioEngine* audio);
+
+  // Effekseer + Multi-Layer Textured HDR VFX System
+  const VfxSystem& vfx() const { return vfx_; }
+  VfxSystem& vfxMutable() { return vfx_; }
+
   bool inVehicle() const { return activeVehicleIdx_ >= 0; }
   const VehicleEntity* currentVehicle() const {
     return (activeVehicleIdx_ >= 0 && activeVehicleIdx_ < static_cast<int>(vehicles_.size()))
@@ -1169,14 +1254,14 @@ public:
   bool buyCutmanHeal();
   bool startSpectatorBout(int matchIdx, int pickCorner, int wager, bool quickKoProp, const WorldData& world, AudioEngine* audio);
   void refreshFightCard();
+  void reportCrime(CrimeKind kind, const glm::vec3& pos, const WorldData& world, AudioEngine* audio = nullptr);
+  void damagePlayer(float amount, const WorldData& world, PlayerController& player, AudioEngine* audio);
 
 private:
   void spawnSparks(const glm::vec3& pos, const glm::vec3& normal, const glm::vec3& color, int count);
   void pushToast(const std::string& msg, float duration = 3.5f);
-  void reportCrime(CrimeKind kind, const glm::vec3& pos, const WorldData& world, AudioEngine* audio = nullptr);
   void spawnIronPitTier(int tier, const WorldData& world);
   void fireActiveWeapon(PlayerController& player, PhysicsWorld& physics, const WorldData& world, AudioEngine* audio);
-  void damagePlayer(float amount, const WorldData& world, PlayerController& player, AudioEngine* audio);
   int findTakedownNpcIndex(const glm::vec3& playerPos) const;
   int findCarryableCorpseIndex(const glm::vec3& playerPos) const;
   bool trySilentTakedown(PlayerController& player, const WorldData& world, AudioEngine* audio);
@@ -1359,6 +1444,40 @@ private:
   float worldAnimClock_ = 0.0f;
   glm::vec3 gunsmithCachedAnchor_{0.0f, 318.0f, 0.0f};
   float baseFovDeg_ = 75.0f;
+  PhysicsWorld* physics_ = nullptr;
+  VfxSystem vfx_;
+  bool playerDead_ = false;
+  float playerDeathTimer_ = 0.0f;
+  float respawnFadeTimer_ = 0.0f;
+  bool diedDuringMission_ = false;
+  int diedChapter_ = -1;
+  std::string deathCause_ = "CRITICAL BALLISTIC TRAUMA";
+
+  // Browser-Parity Studio Modals, Tactical Controls & Road GPS Cache
+  CarPaintFinish selectedPaintFinish_ = CarPaintFinish::Metallic;
+  bool garageOpen_ = false;
+  float garageYaw_ = 0.68f;
+  float garagePitch_ = 0.22f;
+  float garageZoom_ = 6.2f;
+  bool garageAutoRotate_ = true;
+
+  bool bookieOpen_ = false;
+  int lastHolsteredWeapon_ = 1;
+  int leanSide_ = 0;
+  float leanAmount_ = 0.0f;
+  bool leftTurnSignal_ = false;
+  bool rightTurnSignal_ = false;
+  bool binocularsOpen_ = false;
+  float binocularsZoom_ = 3.0f;
+  bool showcaseOrbitOpen_ = false;
+  float showcaseYaw_ = 0.55f;
+  float showcasePitch_ = 0.16f;
+  float showcaseZoom_ = 3.8f;
+
+  mutable glm::vec2 cachedGpsFromXZ_{1e9f, 1e9f};
+  mutable glm::vec2 cachedGpsToXZ_{1e9f, 1e9f};
+  mutable std::vector<glm::vec2> cachedGpsRouteXZ_;
+  mutable float cachedGpsDistM_ = 0.0f;
 };
 
 } // namespace westgate

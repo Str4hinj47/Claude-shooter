@@ -1989,6 +1989,345 @@ int main() {
                 pondHitY, courtHitY, nearCivs);
   }
 
+  // -------------------------------------------------------------------------
+  // 27. All 7 Windows Playtest Round-2 Fixes & Full Native Browser Parity Suite
+  // -------------------------------------------------------------------------
+  {
+    // (1 & 2) CH 01 Stair Jump Anti-Vanish + Rotated Building Plaza Apron Walkability (`image-9.png`)
+    westgate::PlayerController pFix;
+    pFix.init(&physics, world.spawnPos, world.spawnYawDeg);
+    westgate::GameSession sFix;
+    sFix.init(world, &pFix, &physics);
+    WG_CHECK(sFix.startStoryChapter(1, pFix, world, nullptr, true));
+
+    // Jump repeatedly while sprinting across CH 01 mission site & stair edges + inject adversarial step
+    for (int f = 0; f < 140; ++f) {
+      westgate::GameInputFrame jumpIn{};
+      jumpIn.moveInput.moveForward = 1.0f;
+      jumpIn.moveInput.sprint = true;
+      jumpIn.moveInput.jump = (f % 18 == 0);
+      jumpIn.moveInput.lookDeltaX = 6.0f;
+      sFix.update(1.0f / 60.0f, jumpIn, pFix, physics, world, nullptr);
+      physics.step(1.0f / 60.0f);
+      const glm::vec3 pos = pFix.position();
+      const glm::vec3 cam = sFix.cameraPosition(pFix);
+      WG_CHECK(std::isfinite(pos.x) && std::isfinite(pos.y) && std::isfinite(pos.z));
+      WG_CHECK(std::isfinite(cam.x) && std::isfinite(cam.y) && std::isfinite(cam.z));
+      WG_CHECK(std::abs(pos.x) <= world.worldMax && std::abs(pos.z) <= world.worldMax && pos.y > -2.5f);
+    }
+
+    // Verify rotated GrammarBuildings (`sin(yaw) != 0`) do NOT have unrotated AABB invisible walls on their open plaza corners!
+    int rotatedChecked = 0;
+    for (const auto& gb : world.grammarBuildings) {
+      if (std::abs(std::sin(gb.yaw * 2.0f)) < 0.45f || gb.w < 14.0f || gb.d < 14.0f) continue;
+      // Pick a point 2.4m outside the true oriented wall on the plaza apron:
+      // An unrotated AABB would enclose this point, whereas exact OBB colliders leave the plaza open!
+      const float cosY = std::cos(gb.yaw);
+      const float sinY = std::sin(gb.yaw);
+      const float localX = 0.0f;
+      const float localZ = gb.d * 0.5f + 2.4f;
+      const float wx = gb.pos.x + localX * cosY + localZ * sinY;
+      const float wz = gb.pos.z - localX * sinY + localZ * cosY;
+      const glm::vec3 plazaOrigin(wx, gb.pos.y + 1.15f, wz);
+      // Raycast parallel to the building front facade across the plaza apron: must NOT hit an unrotated AABB phantom wall!
+      const glm::vec3 parallelRight(cosY, 0.0f, -sinY);
+      const auto parallelHit = physics.raycastStatic(plazaOrigin - parallelRight * 2.5f, parallelRight, 5.0f);
+      // Meanwhile raycasting straight INTO the building facade (`-fwd`) MUST hit the solid oriented building wall!
+      const glm::vec3 intoFacade(-sinY, 0.0f, -cosY);
+      const auto wallHit = physics.raycastStatic(plazaOrigin, intoFacade, 4.5f);
+      if (wallHit.hit && !parallelHit.hit) {
+        ++rotatedChecked;
+        if (rotatedChecked >= 4) break;
+      }
+    }
+    WG_CHECK(rotatedChecked >= 1);
+
+    // (5 & 6) Real 960 Hz 4-Wheel Pacejka Vehicle Physics + Drivetrain + ABS + 5-Zone Crash Damage & Repair
+    for (size_t k = 0; k < westgate::kVehicleModelCount; ++k) {
+      const auto& sp = westgate::getRealVehicleSpec(static_cast<westgate::VehicleModelKind>(k));
+      WG_CHECK(sp.massKg >= 800.0f && sp.yawInertia >= 900.0f && sp.wheelRadius > 0.22f && sp.numGears >= 1);
+    }
+
+    const auto& rSpec = westgate::getRealVehicleSpec(westgate::VehicleModelKind::Ferrari);
+    westgate::RealVehicleSimState rState{};
+    westgate::VehicleDamageState rDmg{};
+    westgate::initRealVehicleState(rState, rSpec);
+    glm::vec3 simPos(0.0f, 3.0f, 0.0f);
+    float simYaw = 0.0f;
+
+    // Launch straight at full throttle for 4.5s -> verify multi-gear upshifting (1->2->3) & speed > 28 m/s (~105+ km/h),
+    // then carve a high-speed left corner for 0.8s -> verify combined-slip cornering yaw & realistic cornering speed scrub!
+    westgate::RealVehicleControlInput launchCtrl{};
+    launchCtrl.throttle = 1.0f;
+    for (int i = 0; i < 270; ++i) {
+      westgate::stepRealVehiclePhysics(rSpec, rState, rDmg, launchCtrl, 1.0f / 60.0f, simPos, simYaw);
+    }
+    WG_CHECK(rState.vz > 28.0f && rState.gear >= 3);
+    launchCtrl.steer = 0.45f;
+    for (int i = 0; i < 48; ++i) {
+      westgate::stepRealVehiclePhysics(rSpec, rState, rDmg, launchCtrl, 1.0f / 60.0f, simPos, simYaw);
+    }
+    WG_CHECK(rState.vz > 22.0f && rState.gear >= 3 && rState.yawRate > 0.25f);
+
+    // Slam full service brakes on wet asphalt -> verify ABS modulation & deceleration
+    westgate::RealVehicleControlInput brakeCtrl{};
+    brakeCtrl.brake = 1.0f;
+    brakeCtrl.surfaceGrip = 0.58f;
+    bool sawAbs = false;
+    for (int i = 0; i < 260; ++i) {
+      westgate::stepRealVehiclePhysics(rSpec, rState, rDmg, brakeCtrl, 1.0f / 60.0f, simPos, simYaw);
+      if (rState.absActive) sawAbs = true;
+      if (std::abs(rState.vz) < 0.1f) break;
+    }
+    WG_CHECK(sawAbs && rState.vz < 5.0f);
+
+    // Continue holding brake/reverse from stop -> verify Reverse gear (-1) engages and drives backward!
+    for (int i = 0; i < 90; ++i) {
+      westgate::stepRealVehiclePhysics(rSpec, rState, rDmg, brakeCtrl, 1.0f / 60.0f, simPos, simYaw);
+    }
+    WG_CHECK(rState.gear == -1 && rState.vz < -2.0f);
+
+    // High-speed 3D rigid-body front-corner wall crash -> verify 5-zone crumple, shattered glass, shader bit-pack & repair!
+    rState.vz = 26.0f;
+    rState.vx = 0.0f;
+    rState.yawRate = 0.0f;
+    simYaw = 0.0f;
+    const glm::vec3 crashCenter(0.0f, 0.8f, 0.0f);
+    const glm::vec3 crashPt(0.45f, 0.85f, 2.25f); // front-left bumper impact
+    const auto crashOut = westgate::applyVehicleCrashImpact(
+      rSpec, rState, rDmg, crashCenter, simYaw, crashPt, glm::vec3(0.0f, 0.0f, -1.0f)
+    );
+    WG_CHECK(crashOut.normalImpactSpeed > 20.0f && crashOut.hpLoss > 10.0f);
+    WG_CHECK(rState.vz < 6.0f && std::abs(rState.yawRate) > 0.05f); // off-center lever arm induces real yaw spin!
+    WG_CHECK(rDmg.frontCrush > 0.25f && rDmg.paintScrape > 0.10f && rDmg.windshieldShattered && rDmg.powerMult < 0.95f);
+
+    float ovrdRough = -1.0f, famMetal = 0.0f;
+    westgate::packVehicleDamageShaderAttribs(rDmg, false, ovrdRough, famMetal);
+    WG_CHECK(ovrdRough <= -2.0f && ovrdRough > -6.1f && famMetal >= 0.0f);
+    rDmg.resetRepair();
+    westgate::packVehicleDamageShaderAttribs(rDmg, false, ovrdRough, famMetal);
+    WG_CHECK(rDmg.frontCrush == 0.0f && !rDmg.windshieldShattered && rDmg.powerMult == 1.0f && ovrdRough == -1.0f);
+
+    // (7) Effekseer C++ Runtime (`tags/170e` `.efkefc`) + Multi-Layer Explosions + Jolt 3D Shrapnel Debris
+    WG_CHECK(sFix.vfx().effekseerInitialized());
+    WG_CHECK(sFix.vfx().loadedEfkCount() >= 4);
+    const size_t propCountBefore = [&]() {
+      std::vector<westgate::DynamicPropPose> tmp;
+      physics.gatherDynamicProps(tmp);
+      return tmp.size();
+    }();
+
+    // Detonate a vehicle via damageVehicle -> triggers Effekseer + Flipbook explosion + 16 Jolt 3D Debris chunks!
+    size_t testVehIdx = 0;
+    for (size_t vi = 0; vi < sFix.vehicles().size(); ++vi) {
+      if (!sFix.vehicles()[vi].destroyed && !sFix.vehicles()[vi].isBoat && !sFix.vehicles()[vi].isAircraft) {
+        testVehIdx = vi;
+        break;
+      }
+    }
+    const glm::vec3 vBlastPos = sFix.vehicles()[testVehIdx].pos;
+    sFix.damageVehicle(testVehIdx, 250.0f, world, &pFix, nullptr, false);
+    WG_CHECK(sFix.vehicles()[testVehIdx].destroyed && sFix.vehicles()[testVehIdx].damage.frontCrush >= 0.70f);
+    sFix.vfxMutable().update(1.0f / 60.0f);
+    physics.step(1.0f / 60.0f);
+
+    std::vector<westgate::VfxQuadInstance> alphaQ, addQ;
+    std::vector<westgate::VfxPointLightFlash> flashL;
+    sFix.vfx().buildRenderBatches(vBlastPos + glm::vec3(0.0f, 3.0f, -14.0f), alphaQ, addQ, flashL);
+    WG_CHECK(alphaQ.size() >= 8 && addQ.size() >= 12 && !flashL.empty());
+
+    std::vector<westgate::DynamicPropPose> afterBlastProps;
+    physics.gatherDynamicProps(afterBlastProps);
+    int debrisBodies = 0;
+    for (const auto& dp : afterBlastProps) {
+      if (dp.kind == westgate::DynamicPropKind::Debris) ++debrisBodies;
+    }
+    WG_CHECK(afterBlastProps.size() > propCountBefore && debrisBodies >= 10);
+
+    // (3) Out-of-Sight Wanted Police Cruiser / Officer Spawning (ZERO pop-in inside player view!)
+    westgate::PlayerController pWanted;
+    pWanted.init(&physics, glm::vec3(0.0f, 4.0f, 0.0f), 0.0f);
+    westgate::GameSession sWanted;
+    sWanted.init(world, &pWanted, &physics);
+    for (int c = 0; c < 4; ++c) {
+      sWanted.reportCrime(westgate::CrimeKind::CopHit, pWanted.position(), world, nullptr);
+    }
+    WG_CHECK(sWanted.wantedStars() >= 2);
+
+    const glm::vec3 camEye = sWanted.cameraPosition(pWanted);
+    const glm::vec2 camFwdXZ = glm::normalize(glm::vec2(
+      sWanted.cameraTarget(pWanted).x - camEye.x,
+      sWanted.cameraTarget(pWanted).z - camEye.z
+    ));
+    int cruisersSpawned = 0;
+    for (int step = 0; step < 80; ++step) {
+      westgate::GameInputFrame zero{};
+      sWanted.update(0.10f, zero, pWanted, physics, world, nullptr);
+      if (step == 0) {
+        // Verify on initial dispatch frame that newly spawned pursuit units are >= 55m away & out of direct unoccluded sight!
+        for (const auto& v : sWanted.vehicles()) {
+          if (!v.isPolicePursuit) continue;
+          ++cruisersSpawned;
+          const glm::vec2 dXZ(v.pos.x - camEye.x, v.pos.z - camEye.z);
+          const float dist = glm::length(dXZ);
+          WG_CHECK(dist >= 55.0f);
+          const float cosAngle = glm::dot(camFwdXZ, dXZ / dist);
+          if (cosAngle >= -0.15f) {
+            const glm::vec3 rayD = glm::normalize((v.pos + glm::vec3(0.0f, 1.35f, 0.0f)) - camEye);
+            const auto occ = physics.raycastStatic(camEye, rayD, dist - 2.0f);
+            WG_CHECK(occ.hit);
+          }
+        }
+      }
+    }
+    for (const auto& v : sWanted.vehicles()) {
+      if (v.isPolicePursuit) ++cruisersSpawned;
+    }
+    WG_CHECK(cruisersSpawned >= 1);
+
+    // (4) Dramatic `K.I.A.` / `WASTED` Death Screen before Hospital Respawn or Mission Retry
+    WG_CHECK(sWanted.startStoryChapter(1, pWanted, world, nullptr, true));
+    const glm::vec3 deathSite = pWanted.position();
+    sWanted.damagePlayer(500.0f, world, pWanted, nullptr);
+    // Player MUST enter K.I.A. death screen state at deathSite — NOT instantly teleported to St. Jude's!
+    WG_CHECK(sWanted.isPlayerDead() && sWanted.diedDuringMission() && sWanted.diedChapter() == 1);
+    WG_CHECK(sWanted.playerAnimClip(pWanted, false) == "knockdown");
+    WG_CHECK(glm::distance(pWanted.position(), deathSite) < 4.0f);
+
+    // Step 1.0s of slow-motion death sequence, then test Hospital Discharge (`respawnAtHospital`)
+    for (int f = 0; f < 60; ++f) {
+      westgate::GameInputFrame waitIn{};
+      sWanted.update(1.0f / 60.0f, waitIn, pWanted, physics, world, nullptr);
+    }
+    WG_CHECK(sWanted.isPlayerDead() && sWanted.playerDeathTimer() >= 0.95f);
+    sWanted.respawnAtHospital(pWanted, physics, world, nullptr);
+    WG_CHECK(!sWanted.isPlayerDead() && sWanted.playerHp() >= 99.0f && sWanted.wantedStars() == 0);
+    WG_CHECK(glm::distance(glm::vec2(pWanted.position().x, pWanted.position().z), glm::vec2(-146.0f, -194.0f)) < 6.0f);
+
+    std::printf("[PASS] Round-2 Parity: Stairs/Plazas(rot=%d), RealPhys960Hz(gear=%d,ABS=%d,crush=%.2f), Effekseer(efk=%u,alpha=%zu,add=%zu,debris=%d), WantedCruisers=%d, DeathScreen=OK\n",
+                rotatedChecked, static_cast<int>(rState.gear), sawAbs ? 1 : 0, rDmg.frontCrush,
+                sFix.vfx().loadedEfkCount(), alphaQ.size(), addQ.size(), debrisBodies, cruisersSpawned);
+  }
+
+  // =========================================================================
+  // 28. Full Browser Parity: Westgate Customs 3D Studio, Bookie, Holster [H],
+  //     Corner Lean [Q/E], Turn Signals [Q/E], Binoculars [B], Orbit [O] & GPS
+  // =========================================================================
+  {
+    westgate::PlayerController pPar;
+    pPar.init(&physics, world.spawnPos, world.spawnYawDeg);
+    westgate::GameSession sPar;
+    sPar.init(world, &pPar, &physics);
+    sPar.grantCash(250000, "Parity Test Seed");
+    sPar.unlockAllWeapons();
+
+    // (A) Holster [H] & Direct Radial Weapon Wheel Slot [TAB]
+    sPar.selectWeaponSlotDirect(2); // Vanguard M4A1-S
+    WG_CHECK(sPar.activeWeaponIdx() == 2 && !sPar.weaponHolstered());
+    sPar.toggleHolster();
+    WG_CHECK(sPar.weaponHolstered() && sPar.activeWeaponIdx() == 0);
+    sPar.toggleHolster();
+    WG_CHECK(!sPar.weaponHolstered() && sPar.activeWeaponIdx() == 2);
+
+    // (B) Tactical Corner Lean [Q] / [E]
+    const glm::vec3 centerCam = sPar.cameraPosition(pPar);
+    sPar.toggleLean(-1);
+    WG_CHECK(sPar.leanSide() == -1);
+    for (int i = 0; i < 20; ++i) {
+      westgate::GameInputFrame idle{};
+      sPar.update(1.0f / 60.0f, idle, pPar, physics, world, nullptr);
+    }
+    WG_CHECK(sPar.leanAmount() < -0.55f);
+    const glm::vec3 leftLeanCam = sPar.cameraPosition(pPar);
+    WG_CHECK(glm::distance(leftLeanCam, centerCam) > 0.25f);
+    sPar.toggleLean(-1); // toggle off
+    WG_CHECK(sPar.leanSide() == 0);
+
+    // (C) Tactical Recon Binoculars [B] (2x..8x zoom + laser rangefinder) & Showcase Orbit [O]
+    const float baseFov = sPar.cameraFovDeg(false);
+    sPar.setBinocularsOpen(true);
+    const float z0 = sPar.binocularsZoom();
+    sPar.adjustBinocularsZoom(3.0f);
+    WG_CHECK(sPar.binocularsOpen() && sPar.binocularsZoom() > z0 && sPar.binocularsZoom() <= 8.0f);
+    WG_CHECK(sPar.cameraFovDeg(false) < baseFov * 0.45f);
+    const auto binoScan = sPar.sampleBinocularScan(pPar, physics);
+    (void)binoScan;
+    sPar.setBinocularsOpen(false);
+
+    sPar.setShowcaseOrbitOpen(true);
+    const glm::vec3 orb0 = sPar.cameraPosition(pPar);
+    sPar.orbitShowcase(0.95f, 0.12f, -1.0f);
+    const glm::vec3 orb1 = sPar.cameraPosition(pPar);
+    WG_CHECK(glm::distance(orb0, orb1) > 1.0f);
+    sPar.setShowcaseOrbitOpen(false);
+
+    // (D) Westgate Customs 3D Garage Studio, 12 Paints + 4 Finishes, Per-Stat Tuning & Chassis Repair
+    WG_CHECK(sPar.buyDealershipVehicle(westgate::VehicleModelKind::Ferrari, nullptr));
+    const int myVSlot = sPar.spawnPersonalVehicle(westgate::VehicleModelKind::Ferrari, 3, pPar, world, nullptr, true);
+    WG_CHECK(myVSlot >= 0 && sPar.inVehicle());
+    sPar.setGarageOpen(true, &pPar, &world, nullptr);
+    WG_CHECK(sPar.garageOpen() && sPar.anyStudioModalOpen());
+    sPar.orbitGarage(0.4f, 0.08f, -0.5f);
+    sPar.setVehiclePaintAndFinish(11, westgate::CarPaintFinish::Chrome);
+    WG_CHECK(sPar.selectedPaintIdx() == 11 && sPar.selectedPaintFinish() == westgate::CarPaintFinish::Chrome);
+    WG_CHECK(sPar.upgradeVehicleTuningStat(0, nullptr)); // Engine Stage 1
+    WG_CHECK(sPar.upgradeVehicleTuningStat(1, nullptr)); // Handling Stage 1
+    WG_CHECK(sPar.upgradeVehicleTuningStat(2, nullptr)); // Brakes Stage 1
+    WG_CHECK(sPar.currentVehicle() != nullptr &&
+             sPar.currentVehicle()->engineStage == 1 &&
+             sPar.currentVehicle()->handlingStage == 1 &&
+             sPar.currentVehicle()->brakeStage == 1 &&
+             sPar.currentVehicle()->paintFinish == westgate::CarPaintFinish::Chrome);
+
+    // Damage personal vehicle and verify full $150 body/glass restoration
+    sPar.damageVehicle(static_cast<size_t>(myVSlot), 35.0f, world, &pPar, nullptr, false);
+    WG_CHECK(sPar.currentVehicle()->hp < 95.0f);
+    WG_CHECK(sPar.repairCurrentVehicle(nullptr));
+    WG_CHECK(sPar.currentVehicle()->hp >= 99.9f && !sPar.currentVehicle()->damage.hasAnyVisualDamage());
+    sPar.setGarageOpen(false);
+
+    // (E) Amber Vehicle Turn Signals [Q] / [E]
+    sPar.toggleTurnSignal(-1);
+    WG_CHECK(sPar.leftTurnSignal() && !sPar.rightTurnSignal());
+    const auto markersBlinkOn = sPar.gatherWorldMarkers(0.10f);
+    bool foundAmberBlinker = false;
+    for (const auto& m : markersBlinkOn) {
+      if (m.emissive > 3.5f && m.color.r > 0.9f && m.color.g > 0.5f && m.color.b < 0.2f) {
+        foundAmberBlinker = true;
+        break;
+      }
+    }
+    WG_CHECK(foundAmberBlinker);
+    sPar.toggleTurnSignal(1);
+    WG_CHECK(!sPar.leftTurnSignal() && sPar.rightTurnSignal());
+
+    // Exit vehicle so we can test Viktor's Bookie & GPS Route Solver
+    {
+      westgate::GameInputFrame exitCar{};
+      exitCar.interactPressed = true;
+      sPar.update(1.0f / 60.0f, exitCar, pPar, physics, world, nullptr);
+    }
+    WG_CHECK(!sPar.inVehicle());
+
+    // (F) Viktor's Fight Pit Sportsbook & Direct Self-Cage Tier Challenge
+    sPar.setBookieOpen(true);
+    WG_CHECK(sPar.bookieOpen() && sPar.anyStudioModalOpen());
+    WG_CHECK(sPar.startSelfCageTier(3, 500, world, nullptr));
+    WG_CHECK(!sPar.bookieOpen() && sPar.ironPit().tier == 3 && sPar.ironPit().betActive && sPar.ironPit().betWager == 500);
+
+    // (G) Dijkstra Road-Snapped GPS Route Solver (`computeGpsRouteXZ`)
+    const glm::vec3 farTargetPos = world.fightPitPos; // Iron Pit Docks (+722, +115) across the entire city!
+    sPar.setGpsWaypoint(farTargetPos, "The Iron Pit");
+    std::vector<glm::vec2> gpsPts;
+    float gpsDistM = 0.0f;
+    sPar.computeGpsRouteXZ(world, pPar.position(), gpsPts, &gpsDistM);
+    WG_CHECK(gpsPts.size() >= 6 && gpsDistM > 500.0f);
+    WG_CHECK(glm::distance(gpsPts.back(), glm::vec2(farTargetPos.x, farTargetPos.z)) < 1.0f);
+
+    std::printf("[PASS] Browser Parity Suite: Customs3D(Chrome,Stg1/1/1,Repair=OK), Bookie(Tier3,$500), Holster/Lean/Signals/Bino(6.0x)/Orbit=OK, DijkstraGPS(pts=%zu,dist=%.0fm)\n",
+                gpsPts.size(), gpsDistM);
+  }
+
   std::printf("ALL WESTGATE NATIVE C++20 ENGINE TESTS PASSED.\n");
   return 0;
 }

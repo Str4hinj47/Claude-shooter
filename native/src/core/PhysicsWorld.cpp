@@ -12,6 +12,8 @@
 #include <Jolt/Physics/Collision/Shape/MeshShape.h>
 #include <Jolt/Physics/Collision/Shape/ScaledShape.h>
 #include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
+#include <Jolt/Physics/Collision/CollideShape.h>
+#include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
 #include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/CastResult.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
@@ -96,7 +98,32 @@ struct DynamicBodyEntry {
   DynamicPropKind kind = DynamicPropKind::Crate;
   glm::vec3 halfExtents{0.35f};
   glm::vec3 color{0.7f, 0.5f, 0.3f};
+  float emissive = 0.0f;
+  float roughness = 0.78f;
+  float ttl = -1.0f; // < 0 means permanent world prop; >= 0 means transient debris chunk
 };
+
+constexpr size_t kMaxTransientDebrisBodies = 64;
+
+inline bool isFiniteVec3(const glm::vec3& v) {
+  return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+}
+
+inline bool isWellConditionedTriangle(const JPH::Float3& p0, const JPH::Float3& p1, const JPH::Float3& p2) {
+  const JPH::Vec3 a(p0.x, p0.y, p0.z);
+  const JPH::Vec3 b(p1.x, p1.y, p1.z);
+  const JPH::Vec3 c(p2.x, p2.y, p2.z);
+  const JPH::Vec3 e1 = b - a;
+  const JPH::Vec3 e2 = c - a;
+  const JPH::Vec3 e3 = c - b;
+  const float crossSq = e1.Cross(e2).LengthSq();
+  if (!(crossSq > 1e-6f) || !std::isfinite(crossSq)) return false;
+  const float maxEdgeSq = std::max({e1.LengthSq(), e2.LengthSq(), e3.LengthSq()});
+  if (!(maxEdgeSq > 1e-5f) || !std::isfinite(maxEdgeSq)) return false;
+  // Minimum triangle altitude = |e1 x e2| / maxEdge >= 0.012m (filters degenerate needle/sliver triangles that spike GJK/EPA!)
+  const float altSq = crossSq / maxEdgeSq;
+  return altSq >= (0.012f * 0.012f);
+}
 
 std::atomic<int> gJoltRefCount{0};
 
@@ -127,7 +154,20 @@ struct PhysicsWorld::Impl {
   std::unique_ptr<JPH::PhysicsSystem> physicsSystem;
   JPH::Ref<JPH::CharacterVirtual> character;
   std::vector<DynamicBodyEntry> dynamicBodies;
+  std::vector<DynamicBodyEntry> transientDebris;
+  Heightfield terrainCopy;
+  float worldMin = -900.0f;
+  float worldMax = 900.0f;
+  glm::vec3 lastSafeCharPos{0.0f, 3.0f, 0.0f};
+  uint32_t debrisRng = 0x9E3779B9u;
   bool initialized = false;
+
+  float nextRand01() {
+    debrisRng ^= debrisRng << 13;
+    debrisRng ^= debrisRng >> 17;
+    debrisRng ^= debrisRng << 5;
+    return static_cast<float>(debrisRng & 0x00FFFFFFu) / static_cast<float>(0x01000000u);
+  }
 };
 
 PhysicsWorld::PhysicsWorld() : impl_(std::make_unique<Impl>()) {
@@ -141,6 +181,11 @@ PhysicsWorld::~PhysicsWorld() {
 
 bool PhysicsWorld::initFromWorld(const WorldData& world, std::string* err) {
   shutdown();
+
+  impl_->terrainCopy = world.heightfield;
+  impl_->worldMin = world.worldMin;
+  impl_->worldMax = world.worldMax;
+  impl_->lastSafeCharPos = world.spawnPos + glm::vec3(0.0f, 1.0f, 0.0f);
 
   impl_->tempAllocator = std::make_unique<JPH::TempAllocatorImpl>(16 * 1024 * 1024);
   const uint32_t threads = std::max(1u, std::thread::hardware_concurrency() > 1 ? std::thread::hardware_concurrency() - 1 : 1u);
@@ -255,15 +300,14 @@ bool PhysicsWorld::initFromWorld(const WorldData& world, std::string* err) {
               const JPH::Float3 p0 = xform(prim.vertices[i0].position);
               const JPH::Float3 p1 = xform(prim.vertices[i1].position);
               const JPH::Float3 p2 = xform(prim.vertices[i2].position);
-              const JPH::Vec3 e1(p1.x - p0.x, p1.y - p0.y, p1.z - p0.z);
-              const JPH::Vec3 e2(p2.x - p0.x, p2.y - p0.y, p2.z - p0.z);
-              if (e1.Cross(e2).LengthSq() > 1e-7f) {
+              if (isWellConditionedTriangle(p0, p1, p2)) {
                 tris.emplace_back(p0, p1, p2);
               }
             }
           }
           if (!tris.empty()) {
             JPH::MeshShapeSettings ms(std::move(tris));
+            ms.mMaxTrianglesPerLeaf = 4;
             JPH::ShapeSettings::ShapeResult msRes = ms.Create();
             if (msRes.IsValid()) {
               entry.meshShape = msRes.Get();
@@ -312,47 +356,55 @@ bool PhysicsWorld::initFromWorld(const WorldData& world, std::string* err) {
     }
   }
 
-  // 2b. Static building & thin-slab colliders across all 225 Westgate Bay chunks
+  // 2b & 2c. Per-chunk architecture colliders:
+  // CRITICAL FIX: When `world.hasCustomMeshes == true`, `chunk.buildings` holds coarse world-space axis-aligned
+  // `THREE.Box3` broadphase bounds of rotated buildings & wide plaza aprons — registering them created giant
+  // invisible walls across walkable plazas (`image-9.png`)! Real oriented walls/stairs/plazas are already 100%
+  // covered by `chunk.nearBoxes` (2c), `glbPlacements` (2a), and `customMesh` (2d).
   for (const auto& chunk : world.chunks) {
-    for (const auto& b : chunk.buildings) {
-      if (b.size.x < 0.12f || b.size.y < 0.06f || b.size.z < 0.12f) continue;
-      if (b.size.y > 2.2f && b.size.x < 24.0f && b.size.z < 24.0f) {
-        bool replacedByGlb = false;
-        for (const auto& hf : houseGlbFootprints) {
-          const float dx = b.center.x - hf.x;
-          const float dz = b.center.z - hf.z;
-          if (dx * dx + dz * dz < hf.clearRadiusSq) {
-            replacedByGlb = true;
-            break;
+    if (!world.hasCustomMeshes) {
+      for (const auto& b : chunk.buildings) {
+        if (b.size.x < 0.12f || b.size.y < 0.06f || b.size.z < 0.12f) continue;
+        if (b.size.y > 2.2f && b.size.x < 24.0f && b.size.z < 24.0f) {
+          bool replacedByGlb = false;
+          for (const auto& hf : houseGlbFootprints) {
+            const float dx = b.center.x - hf.x;
+            const float dz = b.center.z - hf.z;
+            if (dx * dx + dz * dz < hf.clearRadiusSq) {
+              replacedByGlb = true;
+              break;
+            }
           }
+          if (replacedByGlb) continue;
         }
-        if (replacedByGlb) continue;
+        const float hx = b.size.x * 0.5f;
+        const float hy = b.size.y * 0.5f;
+        const float hz = b.size.z * 0.5f;
+        const float convexR = std::min({0.02f, hx * 0.35f, hy * 0.35f, hz * 0.35f});
+        JPH::BoxShapeSettings boxSettings(JPH::Vec3(hx, hy, hz), convexR);
+        JPH::ShapeSettings::ShapeResult boxRes = boxSettings.Create();
+        if (!boxRes.IsValid()) continue;
+        JPH::BodyCreationSettings bcs(
+          boxRes.Get(),
+          JPH::RVec3(b.center.x, b.center.y, b.center.z),
+          JPH::Quat::sIdentity(),
+          JPH::EMotionType::Static,
+          Layers::NON_MOVING
+        );
+        bodyInterface.CreateAndAddBody(bcs, JPH::EActivation::DontActivate);
+        ++staticBodyCount_;
       }
-      const float hx = b.size.x * 0.5f;
-      const float hy = b.size.y * 0.5f;
-      const float hz = b.size.z * 0.5f;
-      const float convexR = std::min({0.02f, hx * 0.35f, hy * 0.35f, hz * 0.35f});
-      JPH::BoxShapeSettings boxSettings(JPH::Vec3(hx, hy, hz), convexR);
-      JPH::ShapeSettings::ShapeResult boxRes = boxSettings.Create();
-      if (!boxRes.IsValid()) continue;
-      JPH::BodyCreationSettings bcs(
-        boxRes.Get(),
-        JPH::RVec3(b.center.x, b.center.y, b.center.z),
-        JPH::Quat::sIdentity(),
-        JPH::EMotionType::Static,
-        Layers::NON_MOVING
-      );
-      bodyInterface.CreateAndAddBody(bcs, JPH::EActivation::DontActivate);
-      ++staticBodyCount_;
     }
 
-    // 2c. Per-chunk StaticCompoundShape for rotated architectural boxes (`nearBoxes`: Safehouse stairs/walls, MissionCompound_M1..M6 stairs/decks, park terraces!)
+    // 2c. Per-chunk StaticCompoundShape for exact rotated architectural boxes (`nearBoxes`: FacadeGrammar, CityBuildingKit, Safehouse & MissionCompound stairs/walls/decks!)
     if (!chunk.nearBoxes.empty()) {
       JPH::StaticCompoundShapeSettings compound;
       uint32_t addedSubShapes = 0;
       for (const auto& nb : chunk.nearBoxes) {
+        // Skip thin glass window panes (family 8) & soft low grass/hedge strips (family 7 < 0.65m) so aprons & planters never snag movement
         if (nb.family == 8) continue;
-        if (nb.hx < 0.08f || nb.hy < 0.018f || nb.hz < 0.08f) continue;
+        if (nb.family == 7 && nb.hy < 0.65f) continue;
+        if (nb.hx < 0.08f || nb.hy < 0.022f || nb.hz < 0.08f) continue;
         if (std::min({nb.hx, nb.hy, nb.hz}) < 0.20f) {
           const float groundY = world.heightfield.sampleHeight(nb.cx, nb.cz);
           if (nb.cy > groundY + 18.0f) continue;
@@ -388,10 +440,10 @@ bool PhysicsWorld::initFromWorld(const WorldData& world, std::string* err) {
     }
   }
 
-  // 2d. Walkable Custom Mesh Colliders (`westgate_meshes.bin`: raised cul-de-sacs, roundabouts, plazas, ramps & bridge decks!)
+  // 2d. Custom Mesh Colliders (`westgate_meshes.bin`: plazas, ramps, bridges, stadium/lighthouse curved landmark walls!)
   if (world.hasCustomMeshes && world.customMeshIndices.size() >= 3 && !world.customMeshVertices.empty()) {
     JPH::TriangleList customTris;
-    customTris.reserve(world.customMeshIndices.size() / 12);
+    customTris.reserve(world.customMeshIndices.size() / 9);
     const size_t vCount = world.customMeshVertices.size();
     for (size_t ii = 0; ii + 2 < world.customMeshIndices.size(); ii += 3) {
       const uint32_t i0 = world.customMeshIndices[ii];
@@ -399,28 +451,25 @@ bool PhysicsWorld::initFromWorld(const WorldData& world, std::string* err) {
       const uint32_t i2 = world.customMeshIndices[ii + 2];
       if (i0 >= vCount || i1 >= vCount || i2 >= vCount) continue;
       const auto& v0 = world.customMeshVertices[i0];
-      if (v0.nw == 8 || (v0.flags & 2u) != 0u) continue;
+      if (v0.nw == 8 || v0.nw == 7 || (v0.flags & 2u) != 0u) continue;
       const auto& v1 = world.customMeshVertices[i1];
       const auto& v2 = world.customMeshVertices[i2];
 
-      const JPH::Vec3 p0(v0.px, v0.py, v0.pz);
-      const JPH::Vec3 p1(v1.px, v1.py, v1.pz);
-      const JPH::Vec3 p2(v2.px, v2.py, v2.pz);
-      const JPH::Vec3 nrm = (p1 - p0).Cross(p2 - p0);
-      const float lenSq = nrm.LengthSq();
-      if (lenSq < 1e-6f) continue;
-      const float absNy = std::abs(nrm.GetY()) / std::sqrt(lenSq);
-      if (absNy < 0.42f) continue;
+      const JPH::Float3 f0(v0.px, v0.py, v0.pz);
+      const JPH::Float3 f1(v1.px, v1.py, v1.pz);
+      const JPH::Float3 f2(v2.px, v2.py, v2.pz);
+      if (!isWellConditionedTriangle(f0, f1, f2)) continue;
 
       const float dh0 = std::abs(v0.py - world.heightfield.sampleHeight(v0.px, v0.pz));
       const float dh1 = std::abs(v1.py - world.heightfield.sampleHeight(v1.px, v1.pz));
       const float dh2 = std::abs(v2.py - world.heightfield.sampleHeight(v2.px, v2.pz));
       if (std::max({dh0, dh1, dh2}) < 0.045f) continue;
 
-      customTris.emplace_back(JPH::Float3(v0.px, v0.py, v0.pz), JPH::Float3(v1.px, v1.py, v1.pz), JPH::Float3(v2.px, v2.py, v2.pz));
+      customTris.emplace_back(f0, f1, f2);
     }
     if (!customTris.empty()) {
       JPH::MeshShapeSettings customMeshSettings(std::move(customTris));
+      customMeshSettings.mMaxTrianglesPerLeaf = 4;
       JPH::ShapeSettings::ShapeResult cmRes = customMeshSettings.Create();
       if (cmRes.IsValid()) {
         bodyInterface.CreateAndAddBody(
@@ -432,7 +481,7 @@ bool PhysicsWorld::initFromWorld(const WorldData& world, std::string* err) {
     }
   }
 
-  // 3. Static prop colliders (trees, dumpsters, benches & trashcans — ZERO duplicate untextured boxes overlapping PBR GLBs!)
+  // 3. Static prop colliders (trees, dumpsters, benches & trashcans)
   std::vector<std::tuple<DynamicPropKind, glm::vec3, glm::vec3, glm::vec3, float>> streetDynamics;
   {
     JPH::ShapeRefC trunkShape = JPH::CylinderShapeSettings(2.1f, 0.35f).Create().Get();
@@ -470,7 +519,7 @@ bool PhysicsWorld::initFromWorld(const WorldData& world, std::string* err) {
     }
   }
 
-  // 3b. Bridge road deck colliders (so elevated causeway bridges over ocean have solid driveable decks)
+  // 3b. Bridge road deck colliders (elevated causeway bridges over ocean)
   for (const auto& road : world.roads) {
     if (!road.isBridge || road.samples.size() < 2) continue;
     for (size_t i = 0; i + 1 < road.samples.size(); ++i) {
@@ -491,7 +540,7 @@ bool PhysicsWorld::initFromWorld(const WorldData& world, std::string* err) {
     }
   }
 
-  // 3c. Del Sol Ocean Pier deck + approach ramp & Observatory Overlook Terrace Jolt colliders
+  // 3c. Del Sol Ocean Pier deck + approach ramp
   if (world.hasCustomMeshes) {
     const float pierZ = 40.0f;
     const float xStart = -760.0f + pierZ * 0.06f + std::sin(pierZ * 0.0042f) * 34.0f + std::cos(pierZ * 0.0095f) * 14.0f + 4.0f;
@@ -522,7 +571,6 @@ bool PhysicsWorld::initFromWorld(const WorldData& world, std::string* err) {
     );
     ++staticBodyCount_;
   } else {
-    // Legacy synthetic fallback rooms when custom mesh pack is absent
     auto addWall = [&](const glm::vec3& c, const glm::vec3& halfExt) {
       JPH::ShapeRefC s = JPH::BoxShapeSettings(JPH::Vec3(halfExt.x, halfExt.y, halfExt.z)).Create().Get();
       bodyInterface.CreateAndAddBody(
@@ -545,7 +593,7 @@ bool PhysicsWorld::initFromWorld(const WorldData& world, std::string* err) {
     addWalkInRoom(world.spawnPos.x - 13.0f, world.spawnPos.z - 11.0f, 4.8f, 4.2f, 3.4f);
   }
 
-  // 3b. Luxury Apartment Sky-Suites (y = 260m): solid floor slab + 4 perimeter walls so Voss walks inside!
+  // 3d. Luxury Apartment Sky-Suites (y = 260m): solid floor slab + 4 perimeter walls
   {
     auto addSkyBox = [&](const glm::vec3& c, const glm::vec3& halfExt) {
       JPH::ShapeRefC s = JPH::BoxShapeSettings(JPH::Vec3(halfExt.x, halfExt.y, halfExt.z)).Create().Get();
@@ -556,17 +604,17 @@ bool PhysicsWorld::initFromWorld(const WorldData& world, std::string* err) {
       ++staticBodyCount_;
     };
     const glm::vec3 aptOrigins[4] = {
-      {-360.0f, 260.0f,  180.0f}, // Crescent Brick Flat
-      {-342.0f, 260.0f,  -78.0f}, // Midtown Horizon Loft
-      {-620.0f, 260.0f,  -25.0f}, // Del Sol Oceanfront Condo
-      { -18.0f, 260.0f, -238.0f}, // Sovereign Sky Penthouse
+      {-360.0f, 260.0f,  180.0f},
+      {-342.0f, 260.0f,  -78.0f},
+      {-620.0f, 260.0f,  -25.0f},
+      { -18.0f, 260.0f, -238.0f},
     };
     constexpr float kHalfW = 9.0f;
     constexpr float kHalfD = 7.5f;
     constexpr float kWallH = 3.6f;
     for (const auto& ao : aptOrigins) {
-      addSkyBox({ao.x, ao.y - 0.20f, ao.z}, {kHalfW + 0.4f, 0.20f, kHalfD + 0.4f}); // Floor slab (top at y = 260.0)
-      addSkyBox({ao.x, ao.y + kWallH + 0.20f, ao.z}, {kHalfW + 0.4f, 0.20f, kHalfD + 0.4f}); // Ceiling slab
+      addSkyBox({ao.x, ao.y - 0.20f, ao.z}, {kHalfW + 0.4f, 0.20f, kHalfD + 0.4f});
+      addSkyBox({ao.x, ao.y + kWallH + 0.20f, ao.z}, {kHalfW + 0.4f, 0.20f, kHalfD + 0.4f});
       addSkyBox({ao.x - kHalfW, ao.y + kWallH * 0.5f, ao.z}, {0.20f, kWallH * 0.5f, kHalfD});
       addSkyBox({ao.x + kHalfW, ao.y + kWallH * 0.5f, ao.z}, {0.20f, kWallH * 0.5f, kHalfD});
       addSkyBox({ao.x, ao.y + kWallH * 0.5f, ao.z - kHalfD}, {kHalfW, kWallH * 0.5f, 0.20f});
@@ -574,7 +622,7 @@ bool PhysicsWorld::initFromWorld(const WorldData& world, std::string* err) {
     }
   }
 
-  // 4. Iron Pit Arena Platform + Bleachers + Cage Posts colliders
+  // 4. Iron Pit Arena Platform + Bleachers
   {
     const float pitY = world.heightfield.sampleHeight(world.fightPitPos.x, world.fightPitPos.z);
     JPH::ShapeRefC platShape = JPH::BoxShapeSettings(JPH::Vec3(6.5f, 0.34f, 6.5f)).Create().Get();
@@ -594,7 +642,7 @@ bool PhysicsWorld::initFromWorld(const WorldData& world, std::string* err) {
     }
   }
 
-  // 5. Dynamic Jolt Rigid Bodies (smashable wooden crates & steel barrels around Safehouse, Iron Pit & Seaport)
+  // 5. Dynamic Jolt Rigid Bodies (smashable wooden crates, steel barrels & cones)
   {
     auto addDynamic = [&](DynamicPropKind kind, const glm::vec3& pos, const glm::vec3& halfExt, const glm::vec3& color, float mass) {
       JPH::ShapeSettings::ShapeResult res = (kind == DynamicPropKind::Barrel || kind == DynamicPropKind::Cone || kind == DynamicPropKind::TrashBin)
@@ -616,13 +664,12 @@ bool PhysicsWorld::initFromWorld(const WorldData& world, std::string* err) {
       bcs.mAngularDamping = 0.18f;
       const JPH::BodyID id = bodyInterface.CreateAndAddBody(bcs, JPH::EActivation::DontActivate);
       if (!id.IsInvalid()) {
-        impl_->dynamicBodies.push_back({id, kind, halfExt, color});
+        impl_->dynamicBodies.push_back({id, kind, halfExt, color, 0.0f, 0.72f, -1.0f});
         ++dynamicBodyCount_;
       }
     };
 
     const float pitY = world.heightfield.sampleHeight(world.fightPitPos.x, world.fightPitPos.z);
-    // Iron Pit dockyard stacks & barrels
     for (int i = 0; i < 6; ++i) {
       const float bx = world.fightPitPos.x + 8.6f + (i % 2) * 0.95f;
       const float bz = world.fightPitPos.z - 5.0f + static_cast<float>(i / 2) * 1.1f;
@@ -634,7 +681,6 @@ bool PhysicsWorld::initFromWorld(const WorldData& world, std::string* err) {
       addDynamic(DynamicPropKind::Barrel, {bx, pitY, bz}, {0.34f, 0.48f, 0.34f}, {0.72f, 0.24f, 0.16f}, 32.0f);
     }
 
-    // Safehouse driveway & Seaport cargo dynamic stacks
     const glm::vec2 clusters[] = {
       {world.spawnPos.x - 11.5f, world.spawnPos.z + 10.0f},
       {world.spawnPos.x + 11.0f, world.spawnPos.z - 8.0f},
@@ -657,7 +703,6 @@ bool PhysicsWorld::initFromWorld(const WorldData& world, std::string* err) {
       }
     }
 
-    // Breakable/knockable street furniture (trash bins, benches, road cones)
     for (const auto& sd : streetDynamics) {
       addDynamic(std::get<0>(sd), std::get<1>(sd), std::get<2>(sd), std::get<3>(sd), std::get<4>(sd));
     }
@@ -680,6 +725,7 @@ bool PhysicsWorld::initFromWorld(const WorldData& world, std::string* err) {
 }
 
 void PhysicsWorld::shutdown() {
+  impl_->transientDebris.clear();
   impl_->dynamicBodies.clear();
   impl_->character = nullptr;
   impl_->physicsSystem.reset();
@@ -692,13 +738,16 @@ void PhysicsWorld::shutdown() {
 
 void PhysicsWorld::spawnCharacter(const glm::vec3& pos) {
   if (!impl_->initialized) return;
+  const glm::vec3 safePos = isFiniteVec3(pos) ? pos : glm::vec3(0.0f, 3.0f, 0.0f);
+  impl_->lastSafeCharPos = safePos;
   JPH::CharacterVirtualSettings settings;
   settings.mShape = new JPH::CapsuleShape(0.6f, 0.35f);
-  settings.mMaxSlopeAngle = JPH::DegreesToRadians(48.0f);
+  settings.mMaxSlopeAngle = JPH::DegreesToRadians(50.0f);
   settings.mSupportingVolume = JPH::Plane(JPH::Vec3::sAxisY(), -0.35f);
+  settings.mPenetrationRecoverySpeed = 1.0f;
   impl_->character = new JPH::CharacterVirtual(
     &settings,
-    JPH::RVec3(pos.x, pos.y + 0.95f, pos.z),
+    JPH::RVec3(safePos.x, safePos.y + 0.95f, safePos.z),
     JPH::Quat::sIdentity(),
     impl_->physicsSystem.get()
   );
@@ -706,7 +755,12 @@ void PhysicsWorld::spawnCharacter(const glm::vec3& pos) {
 
 void PhysicsWorld::setCharacterPosition(const glm::vec3& pos) {
   if (!impl_->character || !impl_->initialized) return;
-  impl_->character->SetPosition(JPH::RVec3(pos.x, pos.y + 0.95f, pos.z));
+  if (!isFiniteVec3(pos)) return;
+  glm::vec3 safePos = pos;
+  safePos.x = std::clamp(safePos.x, impl_->worldMin + 4.0f, impl_->worldMax - 4.0f);
+  safePos.z = std::clamp(safePos.z, impl_->worldMin + 4.0f, impl_->worldMax - 4.0f);
+  impl_->lastSafeCharPos = safePos;
+  impl_->character->SetPosition(JPH::RVec3(safePos.x, safePos.y + 0.95f, safePos.z));
   impl_->character->SetLinearVelocity(JPH::Vec3::sZero());
   impl_->character->RefreshContacts(
     impl_->physicsSystem->GetDefaultBroadPhaseLayerFilter(Layers::MOVING),
@@ -719,22 +773,26 @@ void PhysicsWorld::setCharacterPosition(const glm::vec3& pos) {
 
 void PhysicsWorld::updateCharacter(float dt, const glm::vec3& desiredVelocity, bool jumpRequested) {
   if (!impl_->character || !impl_->initialized) return;
+  const float safeDt = std::clamp(std::isfinite(dt) ? dt : (1.0f / 60.0f), 0.0001f, 0.05f);
+  const glm::vec3 safeWish = isFiniteVec3(desiredVelocity) ? desiredVelocity : glm::vec3(0.0f);
+  const glm::vec3 prevPos = characterPosition();
+
   JPH::Vec3 currentVel = impl_->character->GetLinearVelocity();
-  float vy = currentVel.GetY();
+  float vy = std::isfinite(currentVel.GetY()) ? currentVel.GetY() : 0.0f;
   const bool grounded = impl_->character->GetGroundState() == JPH::CharacterBase::EGroundState::OnGround;
   if (grounded) {
     vy = jumpRequested ? 7.4f : -0.5f;
   } else {
-    vy = std::max(-45.0f, vy - 20.0f * dt);
+    vy = std::max(-42.0f, vy - 20.0f * safeDt);
   }
-  impl_->character->SetLinearVelocity(JPH::Vec3(desiredVelocity.x, vy, desiredVelocity.z));
+  impl_->character->SetLinearVelocity(JPH::Vec3(safeWish.x, vy, safeWish.z));
 
   JPH::CharacterVirtual::ExtendedUpdateSettings updateSettings;
-  updateSettings.mStickToFloorStepDown = JPH::Vec3(0.0f, -0.5f, 0.0f);
-  updateSettings.mWalkStairsStepUp = JPH::Vec3(0.0f, 0.4f, 0.0f);
+  updateSettings.mStickToFloorStepDown = JPH::Vec3(0.0f, -0.48f, 0.0f);
+  updateSettings.mWalkStairsStepUp = JPH::Vec3(0.0f, 0.42f, 0.0f);
 
   impl_->character->ExtendedUpdate(
-    dt,
+    safeDt,
     JPH::Vec3(0.0f, -20.0f, 0.0f),
     updateSettings,
     impl_->physicsSystem->GetDefaultBroadPhaseLayerFilter(Layers::MOVING),
@@ -743,11 +801,69 @@ void PhysicsWorld::updateCharacter(float dt, const glm::vec3& desiredVelocity, b
     {},
     *impl_->tempAllocator
   );
+
+  // CRITICAL ANTI-VANISH GUARD:
+  // 1. Reject NaN/Inf or impossible single-step GJK/stair depenetration spikes (> 18m in a single tick)
+  glm::vec3 newPos = characterPosition();
+  const glm::vec3 newVel = characterVelocity();
+  const float stepDist = isFiniteVec3(newPos) ? glm::distance(newPos, prevPos) : 1e9f;
+  if (!isFiniteVec3(newPos) || !isFiniteVec3(newVel) || stepDist > 18.0f) {
+    setCharacterPosition(impl_->lastSafeCharPos);
+    return;
+  }
+
+  // 2. Clamp inside world bounds & prevent ever falling underneath the single-sided terrain heightfield
+  bool clamped = false;
+  if (newPos.x < impl_->worldMin + 4.0f || newPos.x > impl_->worldMax - 4.0f ||
+      newPos.z < impl_->worldMin + 4.0f || newPos.z > impl_->worldMax - 4.0f) {
+    newPos.x = std::clamp(newPos.x, impl_->worldMin + 4.0f, impl_->worldMax - 4.0f);
+    newPos.z = std::clamp(newPos.z, impl_->worldMin + 4.0f, impl_->worldMax - 4.0f);
+    clamped = true;
+  }
+  if (impl_->terrainCopy.gridSize() >= 2) {
+    const float terrainY = impl_->terrainCopy.sampleHeight(newPos.x, newPos.z);
+    const float minFloorY = (terrainY >= 0.20f) ? (terrainY - 0.25f) : -0.55f;
+    if (newPos.y < minFloorY) {
+      newPos.y = std::max(terrainY + 0.05f, -0.45f);
+      clamped = true;
+    }
+  }
+  if (clamped) {
+    impl_->character->SetPosition(JPH::RVec3(newPos.x, newPos.y + 0.95f, newPos.z));
+    if (newVel.y < 0.0f) {
+      impl_->character->SetLinearVelocity(JPH::Vec3(newVel.x, 0.0f, newVel.z));
+    }
+  }
+  impl_->lastSafeCharPos = newPos;
 }
 
 void PhysicsWorld::step(float dt) {
   if (!impl_->initialized) return;
-  impl_->physicsSystem->Update(dt, 1, impl_->tempAllocator.get(), impl_->jobSystem.get());
+  const float safeDt = std::clamp(std::isfinite(dt) ? dt : (1.0f / 60.0f), 0.0001f, 0.05f);
+
+  // Expire transient explosion/crash shrapnel chunks cleanly so Jolt body pool never leaks
+  if (!impl_->transientDebris.empty()) {
+    JPH::BodyInterface& bi = impl_->physicsSystem->GetBodyInterface();
+    size_t writeIdx = 0;
+    for (size_t i = 0; i < impl_->transientDebris.size(); ++i) {
+      auto& d = impl_->transientDebris[i];
+      d.ttl -= safeDt;
+      d.emissive = std::max(0.0f, d.emissive - safeDt * 1.4f);
+      if (d.ttl <= 0.0f) {
+        if (!d.id.IsInvalid()) {
+          bi.RemoveBody(d.id);
+          bi.DestroyBody(d.id);
+        }
+      } else {
+        if (writeIdx != i) impl_->transientDebris[writeIdx] = d;
+        ++writeIdx;
+      }
+    }
+    impl_->transientDebris.resize(writeIdx);
+    dynamicBodyCount_ = static_cast<uint32_t>(impl_->dynamicBodies.size() + impl_->transientDebris.size());
+  }
+
+  impl_->physicsSystem->Update(safeDt, 1, impl_->tempAllocator.get(), impl_->jobSystem.get());
 }
 
 glm::vec3 PhysicsWorld::characterPosition() const {
@@ -769,8 +885,10 @@ bool PhysicsWorld::isCharacterGrounded() const {
 
 RaycastHit PhysicsWorld::raycast(const glm::vec3& origin, const glm::vec3& direction, float maxDist) const {
   RaycastHit out;
-  if (!impl_->initialized) return out;
-  const glm::vec3 dir = glm::normalize(direction);
+  if (!impl_->initialized || !(maxDist > 1e-4f) || !isFiniteVec3(origin) || !isFiniteVec3(direction)) return out;
+  const float dLen = glm::length(direction);
+  if (dLen < 1e-5f) return out;
+  const glm::vec3 dir = direction / dLen;
   JPH::RRayCast ray(
     JPH::RVec3(origin.x, origin.y, origin.z),
     JPH::Vec3(dir.x * maxDist, dir.y * maxDist, dir.z * maxDist)
@@ -789,8 +907,34 @@ RaycastHit PhysicsWorld::raycast(const glm::vec3& origin, const glm::vec3& direc
   return out;
 }
 
+RaycastHit PhysicsWorld::raycastStatic(const glm::vec3& origin, const glm::vec3& direction, float maxDist) const {
+  RaycastHit out;
+  if (!impl_->initialized || !(maxDist > 1e-4f) || !isFiniteVec3(origin) || !isFiniteVec3(direction)) return out;
+  const float dLen = glm::length(direction);
+  if (dLen < 1e-5f) return out;
+  const glm::vec3 dir = direction / dLen;
+  const JPH::SpecifiedObjectLayerFilter staticFilter(Layers::NON_MOVING);
+  const JPH::SpecifiedBroadPhaseLayerFilter bpStaticFilter(BroadPhaseLayers::NON_MOVING);
+  JPH::RRayCast ray(
+    JPH::RVec3(origin.x, origin.y, origin.z),
+    JPH::Vec3(dir.x * maxDist, dir.y * maxDist, dir.z * maxDist)
+  );
+  JPH::RayCastResult hitRes;
+  if (impl_->physicsSystem->GetNarrowPhaseQuery().CastRay(ray, hitRes, bpStaticFilter, staticFilter)) {
+    out.hit = true;
+    out.distance = hitRes.mFraction * maxDist;
+    out.position = origin + dir * out.distance;
+    const JPH::BodyLockRead lock(impl_->physicsSystem->GetBodyLockInterface(), hitRes.mBodyID);
+    if (lock.Succeeded()) {
+      const JPH::Vec3 n = lock.GetBody().GetWorldSpaceSurfaceNormal(hitRes.mSubShapeID2, ray.GetPointOnRay(hitRes.mFraction));
+      out.normal = glm::vec3(n.GetX(), n.GetY(), n.GetZ());
+    }
+  }
+  return out;
+}
+
 float PhysicsWorld::groundHeightAt(float x, float z, float fallbackY, float probeAbove) const {
-  if (!impl_->initialized) return fallbackY;
+  if (!impl_->initialized || !std::isfinite(x) || !std::isfinite(z) || !std::isfinite(fallbackY)) return fallbackY;
   const float startY = fallbackY + std::max(2.0f, probeAbove);
   const float maxLen = std::max(4.0f, probeAbove + 16.0f);
   const JPH::SpecifiedObjectLayerFilter staticFilter(Layers::NON_MOVING);
@@ -799,11 +943,9 @@ float PhysicsWorld::groundHeightAt(float x, float z, float fallbackY, float prob
   JPH::RayCastResult res;
   if (impl_->physicsSystem->GetNarrowPhaseQuery().CastRay(ray, res, bpStaticFilter, staticFilter)) {
     const float hitY = startY - res.mFraction * maxLen;
-    // Reject high ceilings/roofs (> 2.4m above expected local terrain) so sidewalk/park probes land on walkable plazas & decks
     if (hitY <= fallbackY + 2.4f) {
       return hitY;
     }
-    // Second probe from just below that overhang/roof down to ground/plaza
     const float subStartY = fallbackY + 2.2f;
     const float subLen = 14.0f;
     JPH::RRayCast subRay(JPH::RVec3(x, subStartY, z), JPH::Vec3(0.0f, -subLen, 0.0f));
@@ -816,22 +958,228 @@ float PhysicsWorld::groundHeightAt(float x, float z, float fallbackY, float prob
 }
 
 void PhysicsWorld::applyImpulseNear(const glm::vec3& pos, const glm::vec3& impulse, float radius) {
-  if (!impl_->initialized || impl_->dynamicBodies.empty()) return;
+  if (!impl_->initialized) return;
   JPH::BodyInterface& bi = impl_->physicsSystem->GetBodyInterface();
   const float rSq = radius * radius;
-  for (const auto& entry : impl_->dynamicBodies) {
-    const JPH::RVec3 bp = bi.GetPosition(entry.id);
-    const glm::vec3 p(static_cast<float>(bp.GetX()), static_cast<float>(bp.GetY()), static_cast<float>(bp.GetZ()));
-    const glm::vec3 d = p - pos;
-    const float dSq = glm::dot(d, d);
-    if (dSq <= rSq) {
-      const float falloff = 1.0f - std::sqrt(dSq) / std::max(0.01f, radius);
-      const JPH::Vec3 imp(impulse.x * falloff, (impulse.y + 1.8f) * falloff, impulse.z * falloff);
+  auto pushPool = [&](const std::vector<DynamicBodyEntry>& pool) {
+    for (const auto& entry : pool) {
+      if (entry.id.IsInvalid()) continue;
+      const JPH::RVec3 bp = bi.GetPosition(entry.id);
+      const glm::vec3 p(static_cast<float>(bp.GetX()), static_cast<float>(bp.GetY()), static_cast<float>(bp.GetZ()));
+      const glm::vec3 d = p - pos;
+      const float dSq = glm::dot(d, d);
+      if (dSq <= rSq) {
+        const float falloff = 1.0f - std::sqrt(dSq) / std::max(0.01f, radius);
+        const JPH::Vec3 imp(impulse.x * falloff, (impulse.y + 1.8f) * falloff, impulse.z * falloff);
+        bi.ActivateBody(entry.id);
+        bi.AddImpulse(entry.id, imp);
+        bi.AddAngularImpulse(entry.id, JPH::Vec3(impulse.z * 0.25f * falloff, 0.3f * falloff, -impulse.x * 0.25f * falloff));
+      }
+    }
+  };
+  pushPool(impl_->dynamicBodies);
+  pushPool(impl_->transientDebris);
+}
+
+void PhysicsWorld::applyExplosionBlast(const glm::vec3& center, float radius, float peakImpulse) {
+  if (!impl_->initialized || !(radius > 0.1f)) return;
+  JPH::BodyInterface& bi = impl_->physicsSystem->GetBodyInterface();
+  const float rSq = radius * radius;
+  auto blastPool = [&](const std::vector<DynamicBodyEntry>& pool, float scale) {
+    for (const auto& entry : pool) {
+      if (entry.id.IsInvalid()) continue;
+      const JPH::RVec3 bp = bi.GetPosition(entry.id);
+      const glm::vec3 p(static_cast<float>(bp.GetX()), static_cast<float>(bp.GetY()), static_cast<float>(bp.GetZ()));
+      glm::vec3 d = p - center;
+      const float dSq = glm::dot(d, d);
+      if (dSq > rSq) continue;
+      const float dist = std::sqrt(std::max(1e-4f, dSq));
+      const glm::vec3 dir = (dist > 0.05f) ? (d / dist) : glm::vec3(0.0f, 1.0f, 0.0f);
+      const float falloff = std::pow(1.0f - std::min(1.0f, dist / radius), 1.3f);
+      const float mag = peakImpulse * falloff * scale;
+      const glm::vec3 imp = glm::normalize(glm::vec3(dir.x, std::max(0.42f, dir.y + 0.55f), dir.z)) * mag;
       bi.ActivateBody(entry.id);
-      bi.AddImpulse(entry.id, imp);
-      bi.AddAngularImpulse(entry.id, JPH::Vec3(impulse.z * 0.25f * falloff, 0.3f * falloff, -impulse.x * 0.25f * falloff));
+      bi.AddImpulse(entry.id, JPH::Vec3(imp.x, imp.y, imp.z));
+      bi.AddAngularImpulse(entry.id, JPH::Vec3(imp.z * 0.22f, mag * 0.14f, -imp.x * 0.22f));
+    }
+  };
+  blastPool(impl_->dynamicBodies, 1.0f);
+  blastPool(impl_->transientDebris, 0.35f);
+}
+
+void PhysicsWorld::spawnDebrisBurst(
+  const glm::vec3& origin,
+  uint32_t count,
+  float speedMin,
+  float speedMax,
+  const glm::vec3& baseHalfExtents,
+  const glm::vec3& colorTint,
+  float emissiveGlow
+) {
+  if (!impl_->initialized || count == 0 || !isFiniteVec3(origin)) return;
+  JPH::BodyInterface& bi = impl_->physicsSystem->GetBodyInterface();
+
+  const uint32_t nSpawn = std::min<uint32_t>(count, 24u);
+  for (uint32_t i = 0; i < nSpawn; ++i) {
+    if (impl_->transientDebris.size() >= kMaxTransientDebrisBodies) {
+      const auto oldest = impl_->transientDebris.front();
+      if (!oldest.id.IsInvalid()) {
+        bi.RemoveBody(oldest.id);
+        bi.DestroyBody(oldest.id);
+      }
+      impl_->transientDebris.erase(impl_->transientDebris.begin());
+    }
+
+    const float sx = std::max(0.05f, baseHalfExtents.x * (0.65f + 0.75f * impl_->nextRand01()));
+    const float sy = std::max(0.03f, baseHalfExtents.y * (0.55f + 0.85f * impl_->nextRand01()));
+    const float sz = std::max(0.05f, baseHalfExtents.z * (0.65f + 0.80f * impl_->nextRand01()));
+    const float convexR = std::min({0.015f, sx * 0.35f, sy * 0.35f, sz * 0.35f});
+    JPH::ShapeSettings::ShapeResult sRes = JPH::BoxShapeSettings(JPH::Vec3(sx, sy, sz), convexR).Create();
+    if (!sRes.IsValid()) continue;
+
+    const float theta = impl_->nextRand01() * 6.2831853f;
+    const float elev = 0.28f + impl_->nextRand01() * 0.68f;
+    const glm::vec3 launchDir = glm::normalize(glm::vec3(std::cos(theta) * (1.0f - elev * 0.45f), elev, std::sin(theta) * (1.0f - elev * 0.45f)));
+    const float spd = speedMin + (speedMax - speedMin) * impl_->nextRand01();
+    const glm::vec3 spawnPos = origin + launchDir * (0.35f + 0.45f * impl_->nextRand01());
+
+    const JPH::Quat initRot = JPH::Quat::sEulerAngles(JPH::Vec3(
+      impl_->nextRand01() * 6.28f,
+      impl_->nextRand01() * 6.28f,
+      impl_->nextRand01() * 6.28f
+    ));
+    JPH::BodyCreationSettings bcs(
+      sRes.Get(),
+      JPH::RVec3(spawnPos.x, spawnPos.y, spawnPos.z),
+      initRot,
+      JPH::EMotionType::Dynamic,
+      Layers::MOVING
+    );
+    bcs.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
+    bcs.mMassPropertiesOverride.mMass = std::clamp(sx * sy * sz * 420.0f, 3.5f, 38.0f);
+    bcs.mRestitution = 0.34f;
+    bcs.mFriction = 0.54f;
+    bcs.mLinearDamping = 0.08f;
+    bcs.mAngularDamping = 0.10f;
+    bcs.mLinearVelocity = JPH::Vec3(launchDir.x * spd, launchDir.y * spd, launchDir.z * spd);
+    bcs.mAngularVelocity = JPH::Vec3(
+      (impl_->nextRand01() - 0.5f) * 22.0f,
+      (impl_->nextRand01() - 0.5f) * 22.0f,
+      (impl_->nextRand01() - 0.5f) * 22.0f
+    );
+
+    const JPH::BodyID id = bi.CreateAndAddBody(bcs, JPH::EActivation::Activate);
+    if (!id.IsInvalid()) {
+      const float shade = 0.72f + 0.36f * impl_->nextRand01();
+      impl_->transientDebris.push_back({
+        id,
+        DynamicPropKind::Debris,
+        glm::vec3(sx, sy, sz),
+        glm::clamp(colorTint * shade, glm::vec3(0.02f), glm::vec3(1.0f)),
+        emissiveGlow,
+        0.42f,
+        7.5f + 3.5f * impl_->nextRand01()
+      });
     }
   }
+  dynamicBodyCount_ = static_cast<uint32_t>(impl_->dynamicBodies.size() + impl_->transientDebris.size());
+}
+
+VehicleCollisionContact PhysicsWorld::collideVehicleBox(
+  const glm::vec3& chassisCenter,
+  const glm::quat& chassisRot,
+  const glm::vec3& halfExtents,
+  const glm::vec3& vehicleLinearVel,
+  float vehicleMassKg
+) {
+  VehicleCollisionContact out;
+  if (!impl_->initialized || !isFiniteVec3(chassisCenter)) return out;
+
+  const glm::vec3 he = glm::max(halfExtents, glm::vec3(0.25f, 0.20f, 0.40f));
+  const float convexR = std::min({0.03f, he.x * 0.25f, he.y * 0.25f, he.z * 0.25f});
+  JPH::ShapeSettings::ShapeResult boxRes = JPH::BoxShapeSettings(JPH::Vec3(he.x, he.y, he.z), convexR).Create();
+  if (!boxRes.IsValid()) return out;
+
+  const glm::quat qn = glm::length(chassisRot) > 1e-4f ? glm::normalize(chassisRot) : glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+  const JPH::Quat jRot(qn.x, qn.y, qn.z, qn.w);
+  const JPH::RMat44 comTransform = JPH::RMat44::sRotationTranslation(jRot, JPH::RVec3(chassisCenter.x, chassisCenter.y, chassisCenter.z));
+
+  JPH::CollideShapeSettings settings;
+  settings.mMaxSeparationDistance = 0.0f;
+  settings.mActiveEdgeMode = JPH::EActiveEdgeMode::CollideOnlyWithActive;
+  settings.mBackFaceMode = JPH::EBackFaceMode::CollideWithBackFaces;
+
+  JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> collector;
+  impl_->physicsSystem->GetNarrowPhaseQuery().CollideShape(
+    boxRes.Get(),
+    JPH::Vec3::sReplicate(1.0f),
+    comTransform,
+    settings,
+    JPH::RVec3::sZero(),
+    collector,
+    impl_->physicsSystem->GetDefaultBroadPhaseLayerFilter(Layers::MOVING),
+    impl_->physicsSystem->GetDefaultLayerFilter(Layers::MOVING)
+  );
+
+  if (!collector.HadHit()) return out;
+
+  JPH::BodyInterface& bi = impl_->physicsSystem->GetBodyInterface();
+  float deepestStaticPen = 0.0f;
+  glm::vec3 accumPush(0.0f);
+  glm::vec3 bestContactPt = chassisCenter;
+  glm::vec3 bestNormal(0.0f, 0.0f, 1.0f);
+
+  for (const JPH::CollideShapeResult& hit : collector.mHits) {
+    if (hit.mPenetrationDepth <= 0.004f) continue;
+    const float axisLen = hit.mPenetrationAxis.Length();
+    if (axisLen < 1e-5f) continue;
+    // Outward normal pushing shape 1 (vehicle) away from shape 2 (world/body)
+    const JPH::Vec3 nJ = -hit.mPenetrationAxis / axisLen;
+    const glm::vec3 n(nJ.GetX(), nJ.GetY(), nJ.GetZ());
+
+    // Ignore walkable road/ground/ramp surfaces below the belly (handled by 4-corner suspension!)
+    if (n.y > 0.68f) continue;
+
+    const JPH::EMotionType motionType = bi.GetMotionType(hit.mBodyID2);
+    const glm::vec3 cPt(hit.mContactPointOn2.GetX(), hit.mContactPointOn2.GetY(), hit.mContactPointOn2.GetZ());
+
+    if (motionType == JPH::EMotionType::Dynamic) {
+      // Real rigid-body vehicle -> dynamic prop impact: hurl crates/barrels/cones out of the car's path!
+      out.hitDynamicBody = true;
+      const float approachSpd = std::max(2.5f, -glm::dot(vehicleLinearVel, n));
+      const float propImpulseMag = std::min(vehicleMassKg * 0.28f, 380.0f) * (0.35f + 0.16f * approachSpd);
+      const glm::vec3 propImp = (-n + glm::vec3(0.0f, 0.38f, 0.0f)) * propImpulseMag;
+      bi.ActivateBody(hit.mBodyID2);
+      bi.AddImpulse(hit.mBodyID2, JPH::Vec3(propImp.x, propImp.y, propImp.z), JPH::RVec3(cPt.x, cPt.y, cPt.z));
+      continue;
+    }
+
+    // Static building/wall/guardrail/tree contact: flatten slight vertical component so walls don't launch cars into orbit
+    glm::vec3 horizN(n.x, n.y * 0.18f, n.z);
+    const float hnLen = glm::length(horizN);
+    if (hnLen < 1e-4f) continue;
+    horizN /= hnLen;
+
+    if (hit.mPenetrationDepth > deepestStaticPen) {
+      deepestStaticPen = hit.mPenetrationDepth;
+      bestNormal = horizN;
+      bestContactPt = cPt;
+    }
+    // Max-projection depenetration across simultaneous corner walls
+    const float alreadyPushed = glm::dot(accumPush, horizN);
+    if (hit.mPenetrationDepth > alreadyPushed) {
+      accumPush += horizN * (hit.mPenetrationDepth - std::max(0.0f, alreadyPushed));
+    }
+  }
+
+  if (deepestStaticPen > 0.004f) {
+    out.hit = true;
+    out.penetrationDepth = deepestStaticPen;
+    out.depenetration = accumPush;
+    out.contactPoint = bestContactPt;
+    out.contactNormal = bestNormal;
+  }
+  return out;
 }
 
 bool PhysicsWorld::resolveVehicleCollision(const glm::vec3& center, float radius, glm::vec3& outPushXZ, float& outImpactSpeedScale) const {
@@ -839,7 +1187,6 @@ bool PhysicsWorld::resolveVehicleCollision(const glm::vec3& center, float radius
   outImpactSpeedScale = 1.0f;
   if (!impl_->initialized) return false;
 
-  // 8-direction horizontal perimeter raycasts against NON_MOVING world geometry (buildings, trees, pit walls)
   bool hitAny = false;
   const glm::vec3 probeOrig = center + glm::vec3(0.0f, 0.95f, 0.0f);
   const JPH::SpecifiedObjectLayerFilter staticFilter(Layers::NON_MOVING);
@@ -865,21 +1212,28 @@ bool PhysicsWorld::resolveVehicleCollision(const glm::vec3& center, float radius
 
 void PhysicsWorld::gatherDynamicProps(std::vector<DynamicPropPose>& outProps) const {
   outProps.clear();
-  if (!impl_->initialized || impl_->dynamicBodies.empty()) return;
-  outProps.reserve(impl_->dynamicBodies.size());
+  if (!impl_->initialized) return;
+  outProps.reserve(impl_->dynamicBodies.size() + impl_->transientDebris.size());
   const JPH::BodyInterface& bi = impl_->physicsSystem->GetBodyInterface();
-  for (const auto& entry : impl_->dynamicBodies) {
-    JPH::RVec3 pos;
-    JPH::Quat rot;
-    bi.GetPositionAndRotation(entry.id, pos, rot);
-    DynamicPropPose p;
-    p.kind = entry.kind;
-    p.position = glm::vec3(static_cast<float>(pos.GetX()), static_cast<float>(pos.GetY()), static_cast<float>(pos.GetZ()));
-    p.rotation = glm::quat(rot.GetW(), rot.GetX(), rot.GetY(), rot.GetZ());
-    p.halfExtents = entry.halfExtents;
-    p.color = entry.color;
-    outProps.push_back(p);
-  }
+  auto appendPool = [&](const std::vector<DynamicBodyEntry>& pool) {
+    for (const auto& entry : pool) {
+      if (entry.id.IsInvalid()) continue;
+      JPH::RVec3 pos;
+      JPH::Quat rot;
+      bi.GetPositionAndRotation(entry.id, pos, rot);
+      DynamicPropPose p;
+      p.kind = entry.kind;
+      p.position = glm::vec3(static_cast<float>(pos.GetX()), static_cast<float>(pos.GetY()), static_cast<float>(pos.GetZ()));
+      p.rotation = glm::quat(rot.GetW(), rot.GetX(), rot.GetY(), rot.GetZ());
+      p.halfExtents = entry.halfExtents;
+      p.color = entry.color;
+      p.emissive = entry.emissive;
+      p.roughness = entry.roughness;
+      outProps.push_back(p);
+    }
+  };
+  appendPool(impl_->dynamicBodies);
+  appendPool(impl_->transientDebris);
 }
 
 } // namespace westgate

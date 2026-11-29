@@ -363,9 +363,13 @@ void GameSession::detonateExplosiveProp(
   ep.respawnTimer = 45.0f;
 
   const glm::vec3 blastPos = ep.pos + glm::vec3(0.0f, 0.65f, 0.0f);
-  spawnSparks(blastPos, glm::vec3(0.0f, 1.0f, 0.0f), glm::vec3(1.0f, 0.52f, 0.12f), 42);
+  vfx_.spawnExplosion(blastPos, ep.pos.y, 1.05f);
   if (audio) audio->playExplosion(blastPos);
-  if (physics) physics->applyImpulseNear(blastPos, glm::vec3(0.0f, 14.0f, 0.0f), 9.5f);
+  PhysicsWorld* physUse = physics ? physics : physics_;
+  if (physUse) {
+    physUse->spawnDebrisBurst(blastPos, 14, 7.5f, 18.5f, glm::vec3(0.16f, 0.06f, 0.22f), glm::vec3(0.18f, 0.14f, 0.12f), 1.6f);
+    physUse->applyExplosionBlast(blastPos, 12.5f, 440.0f);
+  }
   alertWildlifeNear(blastPos, 34.0f);
   playerCash_ += 75;
 
@@ -574,41 +578,49 @@ void GameSession::updateLivingWorld(
     const glm::vec3 bedPos     = apt.interiorOrigin + glm::vec3(-5.5f, 0.0f, -2.5f);
     const glm::vec3 closetPos  = apt.interiorOrigin + glm::vec3( 5.8f, 0.0f, -2.5f);
     const glm::vec3 armoryPos  = apt.interiorOrigin + glm::vec3( 5.8f, 0.0f,  2.8f);
+    const glm::vec3 garagePos  = apt.interiorOrigin + glm::vec3(-5.5f, 0.0f,  2.8f);
     const glm::vec3 exitDoor   = apt.interiorOrigin + glm::vec3( 0.0f, 0.0f,  6.4f);
+    const bool useTrig = input.actionPressed || input.interactPressed;
 
     if (glm::distance(player.position(), exitDoor) < 2.4f) {
-      contextPrompt_ = "[B] Exit " + apt.name + " to " + apt.district;
-      if (input.actionPressed) {
+      contextPrompt_ = "[F / B] Exit " + apt.name + " to " + apt.district;
+      if (useTrig) {
         exitApartment(player, audio);
       }
     } else if (glm::distance(player.position(), bedPos) < 2.6f) {
-      contextPrompt_ = "[B] Rest in King Bed (+6h, Full Heal & Clear Heat)";
-      if (input.actionPressed) {
+      contextPrompt_ = "[F / B] Rest in King Bed (+6h, Full Heal & Clear Heat)";
+      if (useTrig) {
         useApartmentBed(audio);
       }
     } else if (glm::distance(player.position(), closetPos) < 2.5f) {
-      contextPrompt_ = "[B] Open Walk-In Wardrobe (Outfits & Tailored Gear)";
-      if (input.actionPressed) {
+      contextPrompt_ = "[F / B] Open Walk-In Wardrobe (Outfits & Tailored Gear)";
+      if (useTrig) {
         useApartmentWardrobe(audio);
       }
     } else if (glm::distance(player.position(), armoryPos) < 2.5f) {
-      contextPrompt_ = "[B] Use Armory Gunsmith Bench (Resupply & Customize 3D Weapons)";
-      if (input.actionPressed) {
+      contextPrompt_ = "[F / B] Use Armory Gunsmith Bench (Resupply & Customize 3D Weapons)";
+      if (useTrig) {
         useApartmentArmoryBench(audio);
+      }
+    } else if (glm::distance(player.position(), garagePos) < 2.6f) {
+      contextPrompt_ = "[F / B] Open Penthouse Fleet & Customs Terminal";
+      if (useTrig) {
+        setGarageOpen(true, &player, &world, audio);
       }
     }
   } else if (activeVehicleIdx_ < 0) {
     for (size_t i = 0; i < apartments_.size(); ++i) {
       const auto& apt = apartments_[i];
       if (glm::distance(pPos, apt.doorPos) < 3.4f) {
+        const bool useTrig = input.actionPressed || input.interactPressed;
         if (apt.owned) {
-          contextPrompt_ = "[B] Enter " + apt.name + " (Luxury Safehouse)";
-          if (input.actionPressed) {
+          contextPrompt_ = "[F / B] Enter " + apt.name + " (Luxury Safehouse)";
+          if (useTrig) {
             enterApartment(static_cast<int>(i), player, audio);
           }
         } else {
-          contextPrompt_ = "[B] Buy " + apt.name + " ($" + std::to_string(apt.price) + ")";
-          if (input.actionPressed && buyApartment(static_cast<int>(i), audio)) {
+          contextPrompt_ = "[F / B] Buy " + apt.name + " ($" + std::to_string(apt.price) + ")";
+          if (useTrig && buyApartment(static_cast<int>(i), audio)) {
             enterApartment(static_cast<int>(i), player, audio);
           }
         }

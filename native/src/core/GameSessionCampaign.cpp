@@ -1091,7 +1091,9 @@ void GameSession::updateAllyAndBossCombat(
   for (auto& mz : activeMission_.mortarZones) {
     mz.fuseTimer -= dt;
     if (mz.fuseTimer <= 0.0f) {
-      spawnSparks(mz.pos + glm::vec3(0.0f, 0.8f, 0.0f), {0.0f, 1.0f, 0.0f}, {1.0f, 0.36f, 0.10f}, 36);
+      vfx_.spawnExplosion(mz.pos + glm::vec3(0.0f, 0.45f, 0.0f), mz.pos.y, 1.0f);
+      physics.spawnDebrisBurst(mz.pos + glm::vec3(0.0f, 0.5f, 0.0f), 10, 6.5f, 16.0f, glm::vec3(0.14f, 0.06f, 0.18f), glm::vec3(0.22f, 0.18f, 0.15f), 1.4f);
+      physics.applyExplosionBlast(mz.pos, mz.radius * 2.0f, 380.0f);
       if (audio) audio->playExplosion(mz.pos);
       if (glm::distance(pPos, mz.pos) <= mz.radius) {
         damagePlayer(30.0f * difficultyDamageMult(), world, player, audio);
