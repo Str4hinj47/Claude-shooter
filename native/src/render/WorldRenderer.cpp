@@ -1478,16 +1478,21 @@ void WorldRenderer::releaseOffscreenTargets() {
   relTex(smaaEdgesTex_);
   relView(smaaBlendView_);
   relTex(smaaBlendTex_);
+  relView(sceneDepthView_);
+  relTex(sceneDepthTex_);
   offscreenW_ = 0;
   offscreenH_ = 0;
   boundDepthView_ = nullptr;
 }
 
 void WorldRenderer::ensureOffscreenTargets(WgpuContext& ctx) {
-  const uint32_t w = std::max(1u, ctx.width());
-  const uint32_t h = std::max(1u, ctx.height());
+  const uint32_t w = std::max(1u, static_cast<uint32_t>(std::lround(
+    static_cast<float>(std::max(1u, ctx.width())) * renderScale_)));
+  const uint32_t h = std::max(1u, static_cast<uint32_t>(std::lround(
+    static_cast<float>(std::max(1u, ctx.height())) * renderScale_)));
   const bool sizeSame = (w == offscreenW_ && h == offscreenH_ && hdrView_ && ssaoView_ && volFogView_ &&
-                         bloomViewA_ && bloomViewB_ && ldrView_ && smaaEdgesView_ && smaaBlendView_);
+                         bloomViewA_ && bloomViewB_ && ldrView_ && smaaEdgesView_ && smaaBlendView_ &&
+                         sceneDepthView_);
   if (sizeSame && boundDepthView_ == ctx.depthView()) return;
 
   if (!sizeSame) {
@@ -1522,6 +1527,26 @@ void WorldRenderer::ensureOffscreenTargets(WgpuContext& ctx) {
     makeTarget(w, h, WGPUTextureFormat_RGBA8Unorm, ldrTex_, ldrView_);
     makeTarget(w, h, WGPUTextureFormat_RGBA8Unorm, smaaEdgesTex_, smaaEdgesView_);
     makeTarget(w, h, WGPUTextureFormat_RGBA8Unorm, smaaBlendTex_, smaaBlendView_);
+
+    // Scene depth lives at the supersampled size so the 3D pass colour/depth attachments match.
+    {
+      WGPUTextureDescriptor dtd = WGPU_TEXTURE_DESCRIPTOR_INIT;
+      dtd.usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_TextureBinding;
+      dtd.dimension = WGPUTextureDimension_2D;
+      dtd.size = {w, h, 1};
+      dtd.format = ctx.depthFormat();
+      dtd.mipLevelCount = 1;
+      dtd.sampleCount = 1;
+      sceneDepthTex_ = wgpuDeviceCreateTexture(ctx.device(), &dtd);
+
+      WGPUTextureViewDescriptor dvd = WGPU_TEXTURE_VIEW_DESCRIPTOR_INIT;
+      dvd.format = ctx.depthFormat();
+      dvd.dimension = WGPUTextureViewDimension_2D;
+      dvd.mipLevelCount = 1;
+      dvd.arrayLayerCount = 1;
+      dvd.aspect = WGPUTextureAspect_DepthOnly;
+      sceneDepthView_ = wgpuTextureCreateView(sceneDepthTex_, &dvd);
+    }
   } else {
     auto relBg = [](WGPUBindGroup& bg) {
       if (bg) { wgpuBindGroupRelease(bg); bg = nullptr; }
@@ -1537,7 +1562,7 @@ void WorldRenderer::ensureOffscreenTargets(WgpuContext& ctx) {
     relBg(postBgSmaaResolve_);
   }
 
-  boundDepthView_ = ctx.depthView();
+  boundDepthView_ = sceneDepthView_ ? sceneDepthView_ : ctx.depthView();
   WGPUTextureView dummy = defaultWhiteTex_.view;
   postBgSSAO_        = createPostBindGroup(ctx, dummy, dummy, boundDepthView_, dummy, dummy);
   postBgVolFog_      = createPostBindGroup(ctx, dummy, dummy, boundDepthView_, dummy, dummy);
@@ -4315,7 +4340,7 @@ void WorldRenderer::render(
     colorAtt.clearValue = {sky.clearColor.r, sky.clearColor.g, sky.clearColor.b, 1.0};
 
     WGPURenderPassDepthStencilAttachment depthAtt = WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
-    depthAtt.view = ctx.depthView();
+    depthAtt.view = sceneDepthView_ ? sceneDepthView_ : ctx.depthView();
     depthAtt.depthLoadOp = WGPULoadOp_Clear;
     depthAtt.depthStoreOp = WGPUStoreOp_Store;
     depthAtt.depthClearValue = 1.0f;

@@ -172,6 +172,14 @@ private:
   double enginePhaseA_ = 0.0;
   double enginePhaseB_ = 0.0;
   double enginePhaseC_ = 0.0;
+  // Engine voicing state: pitch/load are slewed sample-accurately so gear changes glide instead of
+  // stepping, and the exhaust is a filtered firing-pulse train rather than a bare sine stack.
+  float engineBaseHzSmooth_ = 0.0f;
+  float engineThrSmooth_ = 0.0f;
+  float engineLpA_ = 0.0f;
+  float engineLpB_ = 0.0f;
+  float engineNoiseLp_ = 0.0f;
+  float engineRumbleLp_ = 0.0f;
   double skidPhaseA_ = 0.0;
   double skidPhaseB_ = 0.0;
   uint32_t ambientRng_ = 0x9E3779B9u;

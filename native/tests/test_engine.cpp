@@ -1370,8 +1370,10 @@ int main() {
       westgate::WeaponSystem3D::generateProceduralTextures(wepTex);
       for (size_t mi = 0; mi < westgate::kWeaponSurfaceMatCount; ++mi) {
         const auto& ts = wepTex[mi];
-        WG_CHECK(ts.width == 512 && ts.height == 512);
-        const size_t expectedBytes = 512u * 512u * 4u;
+        // Surface maps are baked at 256/512/1024 (serial plates are 1024x400 widescreen), so
+        // assert a sane minimum and exactly W*H*4 bytes rather than pinning one resolution.
+        WG_CHECK(ts.width >= 256u && ts.height >= 256u);
+        const size_t expectedBytes = static_cast<size_t>(ts.width) * static_cast<size_t>(ts.height) * 4u;
         WG_CHECK(ts.albedoRgba.size() == expectedBytes);
         WG_CHECK(ts.normalRgba.size() == expectedBytes);
         WG_CHECK(ts.ormRgba.size() == expectedBytes);
@@ -1379,7 +1381,8 @@ int main() {
         // Verify real tangent-space micro-normal relief & albedo/AO variance (never a flat sheet!)
         uint32_t nonFlatNormals = 0;
         uint8_t minLuma = 255, maxLuma = 0;
-        for (size_t px = 0; px < 512u * 512u; ++px) {
+        const size_t texels = static_cast<size_t>(ts.width) * static_cast<size_t>(ts.height);
+        for (size_t px = 0; px < texels; ++px) {
           const int nx = static_cast<int>(ts.normalRgba[px * 4 + 0]) - 128;
           const int ny = static_cast<int>(ts.normalRgba[px * 4 + 1]) - 128;
           if (std::abs(nx) >= 3 || std::abs(ny) >= 3) ++nonFlatNormals;
@@ -1387,7 +1390,7 @@ int main() {
           minLuma = std::min(minLuma, lum);
           maxLuma = std::max(maxLuma, lum);
         }
-        WG_CHECK(nonFlatNormals > (mi < 3 ? 80000u : 2000u));
+        WG_CHECK(nonFlatNormals > static_cast<uint32_t>(texels / (mi < 3 ? 4u : 32u)));
         WG_CHECK(static_cast<int>(maxLuma) - static_cast<int>(minLuma) >= 16);
       }
 

@@ -1277,36 +1277,71 @@ void buildTectonicBuilding(Builder& B, const BldgSpec& s) {
   }
 
   // --- zig-zag steel fire escape (side face) ------------------------------
+  // Fully attached to the flank: landings sit flush on the wall, the cage has real rails and
+  // posts, and the stair flights run along the wall instead of poking out into open air.
+  // The old version used a 1.70 m deep landing with 0.06 m black rails and stair "stringers"
+  // that were rotated about the wrong axis, so at street level it read as black plates hanging
+  // off the facade with bars floating in the sky.
   if (s.fireEscape && floors >= 3 && d >= 8.0f) {
-    const float ax = w * 0.5f + 0.85f;
-    const float span = std::min(d * 0.72f, 8.0f);
+    const float span = std::min(d - 1.20f, 7.0f);
+    const float depth = 1.25f;
+    const float wallX = w * 0.5f;
+    const float cxr = wallX + depth * 0.5f;
+    const float outX = wallX + depth;
     for (int fl = 1; fl < floors; ++fl) {
       const float fy = 0.88f + static_cast<float>(fl) * fh;
-      // landing platform with grating + rail
-      B.lbox(o, yaw, ax, fy + 0.06f, 0.0f, 1.70f, 0.10f, span, kSteelDark);
-      B.lbox(o, yaw, ax + 0.82f, fy + 0.56f, 0.0f, 0.06f, 0.06f, span, kSteelDark);
-      B.lbox(o, yaw, ax + 0.82f, fy + 0.56f, span * 0.5f, 0.06f, 1.02f, 0.06f, kSteelDark);
-      B.lbox(o, yaw, ax + 0.82f, fy + 0.56f, -span * 0.5f, 0.06f, 1.02f, 0.06f, kSteelDark);
-      for (int rp = 0; rp < 6; ++rp) {
-        B.lbox(o, yaw, ax + 0.82f, fy + 0.58f, -span * 0.5f + span * (static_cast<float>(rp) + 0.5f) / 6.0f,
-               0.05f, 1.00f, 0.05f, kSteelDark);
+      // landing slab + toe board + wall brackets
+      B.lbox(o, yaw, cxr, fy, 0.0f, depth, 0.10f, span, kSteel);
+      B.lbox(o, yaw, outX, fy + 0.09f, 0.0f, 0.07f, 0.20f, span, kSteelDark);
+      for (float bz : {-span * 0.38f, 0.0f, span * 0.38f}) {
+        B.boxLocalQ(o, yaw, wallX + depth * 0.34f, fy - 0.40f, bz, 0.09f, 0.10f, depth * 0.88f,
+                    glm::angleAxis(-0.62f, glm::vec3(0.0f, 0.0f, 1.0f)), kSteelDark);
       }
-      // diagonal stair stringers alternating direction
+      // outer cage: two rails, posts, and return rails at both ends
+      for (float ry : {0.52f, 1.02f}) {
+        B.lbox(o, yaw, outX, fy + ry, 0.0f, 0.06f, 0.06f, span, kSteelDark);
+      }
+      const int posts = std::max(2, static_cast<int>(span / 1.10f));
+      for (int rp = 0; rp <= posts; ++rp) {
+        const float bz = -span * 0.5f + span * static_cast<float>(rp) / static_cast<float>(posts);
+        B.lbox(o, yaw, outX, fy + 0.55f, bz, 0.05f, 1.10f, 0.05f, kSteelDark);
+      }
+      for (float bz : {-span * 0.5f, span * 0.5f}) {
+        B.lbox(o, yaw, cxr, fy + 0.52f, bz, depth, 0.05f, 0.05f, kSteelDark);
+        B.lbox(o, yaw, cxr, fy + 1.02f, bz, depth, 0.05f, 0.05f, kSteelDark);
+      }
+      // inclined flight up to the landing above, zig-zagging along the flank
       if (fl + 1 < floors) {
         const float dir = (fl % 2 == 0) ? 1.0f : -1.0f;
-        for (float side : {-0.72f, 0.72f}) {
-          B.boxLocalQ(o, yaw, ax + side, fy + fh * 0.5f, dir * span * 0.28f, 0.10f, 0.14f, fh * 1.12f,
-                      glm::angleAxis(dir * 0.42f, glm::vec3(0.0f, 1.0f, 0.0f)), kSteelDark);
+        const float runZ = std::min(span * 0.46f, fh * 0.92f);
+        const float len = std::sqrt(fh * fh + runZ * runZ);
+        const float tilt = std::atan2(runZ, fh);
+        for (float sx : {-0.46f, 0.46f}) {
+          B.boxLocalQ(o, yaw, cxr + sx, fy + fh * 0.5f, dir * runZ * 0.5f, 0.08f, len, 0.14f,
+                      glm::angleAxis(dir * tilt, glm::vec3(1.0f, 0.0f, 0.0f)), kSteelDark);
         }
-        for (int st = 0; st < 7; ++st) {
-          const float t = (static_cast<float>(st) + 0.5f) / 7.0f;
-          B.lbox(o, yaw, ax, fy + fh * t, dir * span * (0.28f - 0.56f * t), 1.40f, 0.05f, 0.34f, kSteel);
+        constexpr int kSteps = 7;
+        for (int st = 1; st < kSteps; ++st) {
+          const float t = static_cast<float>(st) / static_cast<float>(kSteps);
+          B.lbox(o, yaw, cxr, fy + fh * t, dir * runZ * t, 0.92f, 0.05f, 0.30f, kSteel);
         }
+        // hand rail alongside the flight
+        B.boxLocalQ(o, yaw, outX - 0.10f, fy + fh * 0.5f + 0.92f, dir * runZ * 0.5f, 0.06f,
+                    len, 0.06f, glm::angleAxis(dir * tilt, glm::vec3(1.0f, 0.0f, 0.0f)), kSteelDark);
       }
     }
-    // drop ladder to grade
-    B.lbox(o, yaw, ax + 0.60f, fh * 0.55f, span * 0.30f, 0.06f, fh * 0.92f, 0.06f, kSteelDark);
-    B.lbox(o, yaw, ax + 1.05f, fh * 0.55f, span * 0.30f, 0.06f, fh * 0.92f, 0.06f, kSteelDark);
+    // drop ladder to grade from the lowest landing
+    {
+      const float fy = 0.88f + fh;
+      for (float sx : {-0.42f, 0.42f}) {
+        B.lbox(o, yaw, cxr + sx, fy * 0.5f + 0.05f, -span * 0.30f, 0.07f, fy, 0.07f, kSteelDark);
+      }
+      const int rungs = std::max(3, static_cast<int>(fy / 0.34f));
+      for (int r = 1; r < rungs; ++r) {
+        B.lbox(o, yaw, cxr, fy * static_cast<float>(r) / static_cast<float>(rungs), -span * 0.30f,
+               0.86f, 0.05f, 0.05f, kSteelDark);
+      }
+    }
   }
 
   // --- rooftop mechanical plant ------------------------------------------
@@ -1511,9 +1546,23 @@ void buildInfillBlock(Builder& B, float x, float z, float yaw, uint32_t seed, Di
   }
 
   // sidewalk-level canopy over the shop doors on the street face
+  // A bare 0.16 m black slab with a red stripe on its lip read as a plate hovering off the
+  // facade, so the canopy is now a paler deck with a fascia band, wall brackets and posts.
   if (hashf(seed * 29u) > 0.45f) {
-    B.lbox(o, yaw, 0.0f, 3.05f, (dd * 0.5f + 0.9f), std::min(w * 0.8f, 11.0f), 0.16f, 1.8f, kSteelDark);
-    B.lbox(o, yaw, 0.0f, 3.14f, (dd * 0.5f + 1.75f), std::min(w * 0.8f, 11.0f), 0.30f, 0.10f, kSignRed);
+    const float cw = std::min(w * 0.8f, 11.0f);
+    const float cz = dd * 0.5f + 0.8f;
+    B.lbox(o, yaw, 0.0f, 3.05f, cz, cw, 0.16f, 1.6f, kSteel);
+    B.lbox(o, yaw, 0.0f, 3.20f, cz, cw + 0.10f, 0.12f, 1.70f, matShade(kSteel, 1.12f));
+    B.lbox(o, yaw, 0.0f, 3.10f, cz + 0.78f, cw, 0.30f, 0.10f, kSignRed);
+    for (float sx : {-0.5f, 0.0f, 0.5f}) {
+      B.boxLocalQ(o, yaw, sx * (cw - 0.5f), 2.72f, cz + 0.45f, 0.09f, 0.09f, 1.10f,
+                  glm::angleAxis(-0.72f, glm::vec3(1.0f, 0.0f, 0.0f)), kSteelDark);
+    }
+    if (cw > 6.0f) {
+      for (float sx : {-0.5f, 0.5f}) {
+        B.lbox(o, yaw, sx * (cw - 0.9f), 1.52f, cz + 0.70f, 0.10f, 3.04f, 0.10f, kSteelDark);
+      }
+    }
   }
   B.markRect(x, z, yaw, w + 3.0f, dd + 3.0f);
   B.markMassRect(x, z, yaw, w + 4.0f, dd + 4.0f);
@@ -2985,12 +3034,19 @@ void buildSuburbanHouse(Builder& B, float x, float z, float yaw, uint32_t seed, 
             static_cast<float>(side) * pitch);
   }
   // gable end walls (triangular prism approximated by stepped slabs)
+  // 4 fat steps read as a single dark diagonal band slapped across the facade, so the triangle is
+  // stepped finely enough to resolve as a slope from the street.
+  constexpr int kGableSteps = 18;
   for (int sx = -1; sx <= 1; sx += 2) {
-    for (int k = 0; k < 4; ++k) {
-      const float t = static_cast<float>(k) / 4.0f;
-      const float segH = rise * 0.25f;
-      B.lbox(o, yaw, static_cast<float>(sx) * (w * 0.5f - 0.12f), eaveY + segH * (static_cast<float>(k) + 0.5f), 0.0f,
-             0.24f, segH * 1.02f, dd * (1.0f - t) + 0.05f, siding);
+    for (int k = 0; k < kGableSteps; ++k) {
+      const float t0 = static_cast<float>(k) / static_cast<float>(kGableSteps);
+      const float t1 = static_cast<float>(k + 1) / static_cast<float>(kGableSteps);
+      const float segH = rise / static_cast<float>(kGableSteps);
+      const float segD = dd * (1.0f - 0.5f * (t0 + t1)) + 0.05f;
+      if (segD < 0.10f) continue;
+      B.lbox(o, yaw, static_cast<float>(sx) * (w * 0.5f - 0.12f),
+             eaveY + segH * (static_cast<float>(k) + 0.5f), 0.0f,
+             0.24f, segH * 1.04f, segD, siding);
     }
   }
   B.lbox(o, yaw, 0.0f, ridgeY + 0.06f, 0.0f, w + 2.0f * overhang, 0.14f, 0.30f, matShade(roof, 0.86f));

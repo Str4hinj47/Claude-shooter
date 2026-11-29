@@ -757,6 +757,10 @@ void AudioEngine::mixSamples(float* output, uint32_t frameCount) {
   }
 
   constexpr double kTwoPi = 6.283185307179586;
+  // One-pole slew rates for engine pitch/load and exhaust filtering (sample-rate derived).
+  const float kEngPitchK = static_cast<float>(1.0 - std::exp(-dt * 12.0));
+  const float kEngThrK   = static_cast<float>(1.0 - std::exp(-dt * 7.0));
+  const bool engAircraft = (arch == 4 || arch == 5);
 
   for (uint32_t i = 0; i < frameCount; ++i) {
     float left = 0.0f;
@@ -840,24 +844,46 @@ void AudioEngine::mixSamples(float* output, uint32_t frameCount) {
       right += rR * musicMul * rDuck;
     }
 
-    // Multi-harmonic Vehicle / Helicopter Engine Synthesis
+    // Vehicle / helicopter engine: filtered firing-order pulse train.
+    // The old voicing was three bare sines plus a hard saw, which read as a buzzing synth tone.
+    // Now each power stroke is a pressure pulse through a load-dependent exhaust lowpass, with an
+    // intake rush bed and cabin rumble underneath, and the pitch slews so shifts glide.
     if (engGain > 0.0008f) {
-      enginePhaseA_ += dt * baseHz;
-      enginePhaseB_ += dt * (baseHz * harmRatioB);
-      enginePhaseC_ += dt * (baseHz * harmRatioC);
-      if (enginePhaseA_ > 1.0) enginePhaseA_ -= std::floor(enginePhaseA_);
-      if (enginePhaseB_ > 1.0) enginePhaseB_ -= std::floor(enginePhaseB_);
-      if (enginePhaseC_ > 1.0) enginePhaseC_ -= std::floor(enginePhaseC_);
+      engineBaseHzSmooth_ += (static_cast<float>(baseHz) - engineBaseHzSmooth_) * kEngPitchK;
+      engineThrSmooth_ += (engThr - engineThrSmooth_) * kEngThrK;
+      const float hz = std::max(6.0f, engineBaseHzSmooth_);
+      const float thrS = std::clamp(engineThrSmooth_, 0.0f, 1.0f);
+      const float load = 0.45f + 0.55f * thrS;
 
-      const float sA = static_cast<float>(std::sin(kTwoPi * enginePhaseA_));
-      const float sB = static_cast<float>(std::sin(kTwoPi * enginePhaseB_));
-      const float sC = static_cast<float>(std::sin(kTwoPi * enginePhaseC_));
-      // Soft-clipped saw/exhaust bite scales with throttle load
-      const float saw = static_cast<float>(2.0 * enginePhaseA_ - 1.0);
-      const float rawEng = sA * 0.52f + sB * 0.28f + sC * (0.10f + 0.18f * engThr) + saw * (0.12f * engThr);
-      const float shaped = std::tanh(rawEng * (1.2f + 0.9f * engThr)) * engGain;
-      left += shaped;
-      right += shaped;
+      enginePhaseA_ += dt * hz;
+      if (enginePhaseA_ > 1.0) enginePhaseA_ -= std::floor(enginePhaseA_);
+      const double cyl = enginePhaseA_ * 4.0;
+      const double frac = cyl - std::floor(cyl);
+      float pulse = static_cast<float>(std::exp(-frac * 7.0));
+      float pulseSlow = static_cast<float>(std::exp(-frac * 2.1));
+      if (engAircraft) { pulse = 1.0f; pulseSlow = 1.0f; }
+
+      const float toneA = static_cast<float>(std::sin(kTwoPi * enginePhaseA_));
+      const float toneB = static_cast<float>(std::sin(kTwoPi * enginePhaseA_ * harmRatioB));
+      const float toneC = static_cast<float>(std::sin(kTwoPi * enginePhaseA_ * harmRatioC));
+
+      ambientRng_ = ambientRng_ * 1664525u + 1013904223u;
+      const float nse = (static_cast<float>((ambientRng_ >> 9) & 0x7FFF) / 16384.0f) - 1.0f;
+      engineNoiseLp_ += (nse - engineNoiseLp_) * (0.030f + 0.170f * load);
+
+      const float raw = toneA * 0.40f * pulseSlow
+                      + toneB * 0.22f * pulse
+                      + toneC * (0.05f + 0.10f * load) * pulseSlow
+                      + engineNoiseLp_ * (0.30f + 0.55f * load) * pulseSlow;
+
+      const float cut = std::clamp(0.055f + 0.30f * load + 0.16f * std::min(1.0f, hz / 120.0f), 0.02f, 0.85f);
+      engineLpA_ += (raw - engineLpA_) * cut;
+      engineLpB_ += (engineLpA_ - engineLpB_) * cut;
+      engineRumbleLp_ += (engineLpB_ - engineRumbleLp_) * 0.008f;
+
+      const float voiced = std::tanh((engineLpB_ + engineRumbleLp_ * 2.4f) * (1.35f + 1.1f * load)) * engGain;
+      left += voiced;
+      right += voiced * (0.985f + 0.015f * load);
     }
 
     // Continuous Pacejka Tire-Slip Drift Squeal

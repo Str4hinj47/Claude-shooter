@@ -425,6 +425,24 @@ std::array<RealVehicleSpec, kVehicleModelCount> buildCatalogSpecs() {
     s.numGears = 1; s.gearRatios = {1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
   }
 
+  // --- shared handling model -------------------------------------------------
+  // Every street vehicle drives with the same grip, differential and handbrake behaviour. Mass,
+  // engine and gearing stay per-car (that is what makes a car feel like itself in a straight
+  // line), but nothing in the catalogue may slide or break traction differently from the rest.
+  // This replaces the old per-car tuning, where the Challenger was set up to drift while the
+  // rest of the garage gripped.
+  for (auto& s : t) {
+    s.tireFrictionFront = 1.42f;
+    s.tireFrictionRear = 1.45f;
+    s.corneringStiffnessFront = 18.5f;
+    s.corneringStiffnessRear = 19.5f;
+    s.maxSteerRad = 0.52f;
+    s.lsdPreloadNm = 110.0f;
+    s.lsdPowerLock = 0.40f;
+    s.lsdViscous = 16.0f;
+    s.handbrakeTorque = 2600.0f;
+  }
+
   return t;
 }
 
@@ -662,15 +680,17 @@ void stepRealVehiclePhysics(
       splitAxleLsdTorque(totalWheelDriveTorque * (1.0f - spec.awdFrontSplit), state.wheels[2].omega, state.wheels[3].omega, spec.lsdPreloadNm, spec.lsdPowerLock, spec.lsdViscous, driveTorque[2], driveTorque[3]);
     }
 
-    // 4. Drift-aware ESC yaw-rate controller (leaves player free to handbrake-drift, stabilizes unintentional spinouts!)
+    // 4. Stability controller. Runs whatever the driver does with the handbrake: the street cars all
+    // share one handling model, so no car is allowed to break away into a drift just because the
+    // handbrake is held.
     float escBrake[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-    if (ctrl.escEnabled && handbrakeIn < 0.15f && state.vz > 8.0f) {
+    if (ctrl.escEnabled && state.vz > 8.0f) {
       const float understeerK = 0.0018f;
       const float desiredYawRate = (state.vz / L) * std::tan(state.steerAngle) / (1.0f + understeerK * state.vz * state.vz);
       const float yawErr = state.yawRate - desiredYawRate;
-      if (std::abs(yawErr) > 0.28f) {
+      if (std::abs(yawErr) > 0.20f) {
         anyEsc = true;
-        const float escTorque = std::min(1650.0f, (std::abs(yawErr) - 0.28f) * 2400.0f);
+        const float escTorque = std::min(1900.0f, (std::abs(yawErr) - 0.20f) * 2600.0f);
         // Over-rotating left (yawErr > 0) -> brake front-right outer wheel (index 1) to create right-restoring yaw moment!
         if (yawErr > 0.0f) escBrake[1] = escTorque;
         else escBrake[0] = escTorque;
@@ -709,7 +729,10 @@ void stepRealVehiclePhysics(
         anyAbs = true;
       }
 
-      const float hbLatPenalty = (!isFront && handbrakeIn > 0.15f) ? (1.0f - 0.34f * handbrakeIn) : 1.0f;
+      // Shared handling model: the handbrake is a brake, not a drift lever. Every car keeps its
+      // lateral grip when the handbrake is pulled (previously the rear axle lost 34% lateral grip,
+      // which turned any RWD car - the Challenger worst of all - into a drift machine).
+      const float hbLatPenalty = 1.0f;
       const TireEvalOut tire = evaluateCombinedSlipTire(
         w.omega,
         spec.wheelRadius,
