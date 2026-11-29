@@ -778,7 +778,7 @@ bool WorldData::loadFromDirectory(const std::string& worldDir, std::string* err)
       us.landscapedParkCount, us.urbanPlazaAndApronCount, (unsigned)streetSignalNodes.size(),
       stopSignStops.size(), us.customStreetlightCount, us.roadsideFoliageAdded,
       us.grammarUpgradedCount);
-    std::fprintf(stderr, "[urban] laneArrows=%u\n", us.laneArrowCount);
+    std::fprintf(stderr, "[urban] laneArrows=%u suburbanHouses=%u\n", us.laneArrowCount, us.suburbanHouseCount);
 
   }
 

@@ -2915,6 +2915,166 @@ bool placeParcelLot(Builder& B, const WorldData& W, LotType type, float x, float
 
 } // namespace
 
+
+// ---------------------------------------------------------------------------
+// Suburban fabric: detached houses with pitched roofs, garages, picket fences,
+// driveways and planted front gardens. The outlying districts were bare lawn;
+// this fills them the way real sprawl is built, plot by plot.
+// ---------------------------------------------------------------------------
+void buildSuburbanHouse(Builder& B, float x, float z, float yaw, uint32_t seed, District d) {
+  const float g = B.groundAt(x, z);
+  const float h1 = hashf(seed), h2 = hashf(seed * 7u + 13u), h3 = hashf(seed * 31u + 5u);
+  const float w = 8.5f + 3.2f * h1;              // body width (local X)
+  const float dd = 8.0f + 2.6f * h2;             // body depth (local Z)
+  const int storeys = (h3 > 0.42f) ? 2 : 1;
+  const float floorH = 2.95f;
+  const float h = 0.35f + floorH * static_cast<float>(storeys);
+
+  // palettes: warm siding, shingle roofs — never white boxes
+  const Mat sidingChoices[6] = {
+    matHex(0xd9cfbe, 0.86f, 0.02f, 5), matHex(0x9fb4c4, 0.84f, 0.03f, 5),
+    matHex(0xc9b18f, 0.87f, 0.02f, 5), matHex(0xb7c9a8, 0.86f, 0.02f, 5),
+    matHex(0xd6b7a6, 0.85f, 0.02f, 5), matHex(0x8f9aa3, 0.84f, 0.04f, 5)};
+  const Mat roofChoices[4] = {
+    matHex(0x3b3f45, 0.90f, 0.03f, 4), matHex(0x5a3a2e, 0.90f, 0.03f, 4),
+    matHex(0x44484d, 0.90f, 0.03f, 4), matHex(0x2f3338, 0.90f, 0.03f, 4)};
+  const Mat siding = sidingChoices[static_cast<size_t>(h1 * 5.99f)];
+  const Mat roof = roofChoices[static_cast<size_t>(h2 * 3.99f)];
+  const Mat trim = matHex(0xf0ece2, 0.80f, 0.02f, 5);
+  const glm::vec3 o(x, g, z);
+
+  // lot ground: mown lawn + kerbed edge, so the plot reads as private land
+  const float lawnY = 0.018f + 0.006f * hashf(seed * 9u);
+  B.lbox(o, yaw, 0.0f, lawnY, -1.4f, w + 8.6f, 0.04f, dd + 13.0f, kGrass);
+  if (hashf(seed * 3u) > 0.4f) {
+    B.lbox(o, yaw, 0.0f, lawnY + 0.005f, -1.4f, w + 7.4f, 0.04f, dd + 11.6f, kGrassDeep);
+  }
+
+  // foundation skirt + body
+  B.lbox(o, yaw, 0.0f, 0.16f, 0.0f, w + 0.5f, 0.32f, dd + 0.5f, kConcreteDk);
+  B.lbox(o, yaw, 0.0f, 0.35f + h * 0.5f, 0.0f, w, h, dd, siding);
+  // corner boards
+  for (int sx = -1; sx <= 1; sx += 2) {
+    for (int sz = -1; sz <= 1; sz += 2) {
+      B.lbox(o, yaw, static_cast<float>(sx) * (w * 0.5f - 0.06f), 0.35f + h * 0.5f,
+             static_cast<float>(sz) * (dd * 0.5f - 0.06f), 0.22f, h, 0.22f, trim);
+    }
+  }
+  // floor band between storeys
+  if (storeys == 2) {
+    B.lbox(o, yaw, 0.0f, 0.35f + floorH, 0.0f, w + 0.18f, 0.16f, dd + 0.18f, trim);
+  }
+
+  // gable roof: two pitched slabs meeting at a ridge along local X
+  const float rise = 1.70f + 1.10f * h2;
+  const float overhang = 0.55f;
+  const float halfD = dd * 0.5f + overhang;
+  const float slope = std::sqrt(halfD * halfD + rise * rise);
+  const float pitch = std::atan2(rise, halfD);
+  const float eaveY = 0.35f + h + 0.10f;
+  const float ridgeY = eaveY + rise;
+  for (int side = -1; side <= 1; side += 2) {
+    const float midZ = static_cast<float>(side) * halfD * 0.5f;
+    const float midY = eaveY + rise * 0.5f;
+    B.ltilt(o, yaw, 0.0f, midY, midZ, w + 2.0f * overhang, 0.22f, slope, roof,
+            static_cast<float>(side) * pitch);
+  }
+  // gable end walls (triangular prism approximated by stepped slabs)
+  for (int sx = -1; sx <= 1; sx += 2) {
+    for (int k = 0; k < 4; ++k) {
+      const float t = static_cast<float>(k) / 4.0f;
+      const float segH = rise * 0.25f;
+      B.lbox(o, yaw, static_cast<float>(sx) * (w * 0.5f - 0.12f), eaveY + segH * (static_cast<float>(k) + 0.5f), 0.0f,
+             0.24f, segH * 1.02f, dd * (1.0f - t) + 0.05f, siding);
+    }
+  }
+  B.lbox(o, yaw, 0.0f, ridgeY + 0.06f, 0.0f, w + 2.0f * overhang, 0.14f, 0.30f, matShade(roof, 0.86f));
+  // chimney
+  const float chX = (h1 > 0.5f ? 1.0f : -1.0f) * (w * 0.32f);
+  B.lbox(o, yaw, chX, ridgeY + 0.55f, dd * 0.18f, 0.62f, 1.90f, 0.62f, kBrick);
+  B.lbox(o, yaw, chX, ridgeY + 1.52f, dd * 0.18f, 0.78f, 0.14f, 0.78f, kConcreteDk);
+
+  // garage wing on one side, with a ribbed door facing the street
+  const float gw = 5.4f, gd = dd * 0.82f, gh = 3.05f;
+  const float gx = (h3 > 0.5f ? 1.0f : -1.0f) * (w * 0.5f + gw * 0.5f - 0.05f);
+  B.lbox(o, yaw, gx, 0.35f + gh * 0.5f, 0.35f, gw, gh, gd, siding);
+  B.lbox(o, yaw, gx, 0.35f + gh + 0.16f, 0.35f, gw + 0.5f, 0.30f, gd + 0.5f, matShade(roof, 1.05f));
+  B.lbox(o, yaw, gx, 0.35f + 1.25f, 0.35f + gd * 0.5f + 0.02f, gw - 0.9f, 2.25f, 0.10f, kGalv);
+  for (int r = 0; r < 6; ++r) {
+    B.lbox(o, yaw, gx, 0.50f + 0.34f * static_cast<float>(r), 0.35f + gd * 0.5f + 0.08f, gw - 1.0f, 0.05f, 0.06f,
+           matShade(kGalv, 0.72f));
+  }
+
+  // windows: dark glass, white surrounds, shutters where the style fits
+  auto window2 = [&](float lx, float ly, float lz, float ww, float wh, bool shutters) {
+    B.lbox(o, yaw, lx, ly, lz, ww, wh, 0.10f, kGlass);
+    B.lbox(o, yaw, lx, ly + wh * 0.5f + 0.08f, lz, ww + 0.22f, 0.16f, 0.20f, trim);
+    B.lbox(o, yaw, lx, ly - wh * 0.5f - 0.07f, lz, ww + 0.30f, 0.14f, 0.26f, trim);
+    for (int sx = -1; sx <= 1; sx += 2) {
+      B.lbox(o, yaw, lx + static_cast<float>(sx) * (ww * 0.5f + 0.09f), ly, lz, 0.16f, wh, 0.16f, trim);
+      if (shutters) {
+        B.lbox(o, yaw, lx + static_cast<float>(sx) * (ww * 0.5f + 0.30f), ly, lz - 0.04f, 0.30f, wh, 0.09f,
+               matShade(siding, 0.78f));
+      }
+    }
+    // muntin bars
+    B.lbox(o, yaw, lx, ly, lz + 0.03f, ww, 0.05f, 0.05f, trim);
+    B.lbox(o, yaw, lx, ly, lz + 0.03f, 0.05f, wh, 0.05f, trim);
+  };
+  const bool shutters = hashf(seed * 5u) > 0.45f;
+  const int bayCols = (w > 10.0f) ? 3 : 2;
+  for (int st = 0; st < storeys; ++st) {
+    const float ly = 0.35f + static_cast<float>(st) * floorH + 1.55f;
+    for (int b = 0; b < bayCols; ++b) {
+      const float lx = (static_cast<float>(b) - static_cast<float>(bayCols - 1) * 0.5f) * (w / static_cast<float>(bayCols + 1) + 1.0f);
+      window2(lx, ly, dd * 0.5f + 0.03f, 1.25f, 1.45f, shutters);
+      window2(lx * 0.85f, ly, -dd * 0.5f - 0.03f, 1.10f, 1.35f, shutters);
+    }
+    // side elevations get fewer, smaller openings
+    window2(w * 0.5f + 0.03f, ly, 0.0f, 0.09f, 1.20f, false);
+    window2(-w * 0.5f - 0.03f, ly, 0.0f, 0.09f, 1.20f, false);
+  }
+
+  // front door, steps and porch canopy
+  const float dx = -gx * 0.55f;
+  B.lbox(o, yaw, dx, 0.35f + 1.05f, dd * 0.5f + 0.03f, 1.10f, 2.10f, 0.14f, matHex(0x53332a, 0.72f, 0.03f, 5));
+  B.lbox(o, yaw, dx, 0.35f + 2.20f, dd * 0.5f + 0.06f, 1.45f, 0.16f, 0.26f, trim);
+  B.lbox(o, yaw, dx, 0.22f, dd * 0.5f + 0.55f, 1.75f, 0.44f, 0.85f, kConcrete);
+  B.lbox(o, yaw, dx, 0.05f, dd * 0.5f + 1.05f, 1.90f, 0.22f, 0.60f, kConcrete);
+  B.lbox(o, yaw, dx, 2.62f, dd * 0.5f + 0.80f, 2.60f, 0.16f, 1.50f, roof);
+  for (int px2 = -1; px2 <= 1; px2 += 2) {
+    B.lbox(o, yaw, dx + static_cast<float>(px2) * 1.10f, 1.45f, dd * 0.5f + 1.35f, 0.14f, 2.30f, 0.14f, trim);
+  }
+
+  // driveway from the garage to the kerb, in asphalt with a concrete apron
+  B.lbox(o, yaw, gx, 0.03f, gd * 0.5f + 5.4f, gw - 1.0f, 0.07f, 10.6f, kAsphalt);
+  B.lbox(o, yaw, gx, 0.035f, gd * 0.5f + 0.55f, gw + 0.4f, 0.08f, 1.30f, kConcrete);
+  // front path in pavers
+  B.lbox(o, yaw, dx, 0.03f, dd * 0.5f + 4.2f, 1.30f, 0.06f, 7.4f, kPavers);
+
+  // picket fence along the front boundary, with a gap for the path
+  const float fenceZ = dd * 0.5f + 9.2f;
+  for (float lx = -(w * 0.5f + 3.6f); lx <= (w * 0.5f + 3.6f); lx += 0.34f) {
+    if (std::fabs(lx - dx) < 1.05f) continue;
+    if (hashf(seed + static_cast<uint32_t>(lx * 53.0f + 900.0f)) < 0.06f) continue;   // weather-beaten gaps
+    B.lbox(o, yaw, lx, 0.60f, fenceZ, 0.11f, 1.05f, 0.06f, trim);
+  }
+  B.lbox(o, yaw, 0.0f, 0.94f, fenceZ, w + 7.2f, 0.09f, 0.10f, trim);
+  B.lbox(o, yaw, 0.0f, 0.46f, fenceZ, w + 7.2f, 0.09f, 0.10f, trim);
+  // shrub row against the facade
+  for (int b = -1; b <= 1; b += 2) {
+    B.lbox(o, yaw, static_cast<float>(b) * (w * 0.5f - 0.9f), 0.55f, dd * 0.5f + 0.55f, 1.60f, 0.70f, 0.80f, kHedge);
+  }
+
+  // mailbox on a post at the kerb
+  const float mbX = dx + 1.9f;
+  B.lbox(o, yaw, mbX, 0.62f, fenceZ + 0.35f, 0.10f, 1.24f, 0.10f, kWhite);
+  B.lbox(o, yaw, mbX, 1.34f, fenceZ + 0.35f, 0.30f, 0.28f, 0.46f, kSteel);
+
+  B.markRect(x, z, yaw, w + gw + 3.0f, dd + 2.0f);
+  B.markMassRect(x, z, yaw, w + gw, dd);
+}
+
 void buildRealUrbanArchitecture(WorldData& world) {
   if (world.chunks.empty() || world.roads.empty()) return;
   Builder B(world);
@@ -3189,7 +3349,7 @@ void buildRealUrbanArchitecture(WorldData& world) {
           int kind = 0;
           if (arterial && lane == 0) kind = 3;                  // through + left
           else if (arterial && lane == lanes - 1 && lanes > 1) kind = 2;   // right turn
-          for (int row = 0; row < 2; ++row) {
+          for (int row = 0; row < 3; ++row) {
             const glm::vec2 ap = lp - dir * (6.0f + static_cast<float>(row) * 6.5f);
             paintLaneArrow(B, ap.x, ap.y, gy, roadYaw + (sgn == 0 ? kPi : 0.0f), kind);
             ++st.laneArrowCount;
@@ -3835,6 +3995,96 @@ void buildRealUrbanArchitecture(WorldData& world) {
       B.markRect(jx, jz, yawP, sz, sz);
       ++st.urbanPlazaAndApronCount;
       --paveLeft;
+    }
+  }
+
+  // --- 14. Suburban fabric: fill the outlying districts with real houses ----
+  // Districts beyond the core were bare mown lawn. Real sprawl is plot after
+  // plot along every residential street: picket fences, pitched roofs, garages,
+  // driveways, front paths and street trees.
+  {
+    int housesLeft = 760;
+    int dbgSubTry = 0, dbgSubSkip = 0, dbgSubDist = 0, dbgSubWater = 0, dbgSubSlope = 0,
+        dbgSubFlat = 0, dbgSubOcc = 0, dbgSubMass = 0;
+    for (size_t ri = 0; ri < world.roads.size() && housesLeft > 0; ++ri) {
+      const auto& seg = world.roads[ri];
+      if (seg.samples.size() < 4 || seg.isBridge || seg.tier == "freeway") continue;
+      float acc = 0.0f;
+      for (size_t i = 0; i + 1 < seg.samples.size() && housesLeft > 0; ++i) {
+        const auto& a = seg.samples[i];
+        const auto& b = seg.samples[i + 1];
+        const float segLen = std::hypot(b.pos.x - a.pos.x, b.pos.z - a.pos.z);
+        acc += segLen;
+        if (acc < 23.0f) continue;
+        acc = 0.0f;
+        const District sd = districtAt(a.pos.x, a.pos.z);
+        if (sd != District::Suburb && sd != District::Hillside && sd != District::Airport &&
+            sd != District::Midtown) continue;
+        const float yaw = std::atan2(b.pos.x - a.pos.x, b.pos.z - a.pos.z);
+        const glm::vec2 right(std::cos(yaw), -std::sin(yaw));
+        const glm::vec2 fwd((b.pos.x - a.pos.x) / std::max(0.001f, segLen),
+                            (b.pos.z - a.pos.z) / std::max(0.001f, segLen));
+        // two rows of lots per frontage: a street-facing row and a back row
+        for (int row = 0; row < 2; ++row) {
+          if (housesLeft <= 0) break;
+          const float setback = seg.width * 0.5f + (row == 0 ? 19.5f : (row == 1 ? 41.0f : 63.0f));
+          for (int side = -1; side <= 1; side += 2) {
+            if (housesLeft <= 0) break;
+            const uint32_t seed = roadSeed(seg.id) + static_cast<uint32_t>(i) * 2654435761u +
+                                  static_cast<uint32_t>(row * 7 + side + 3) * 40503u;
+            ++dbgSubTry;
+            if (hashf(seed) < 0.18f) { ++dbgSubSkip; continue; }   // not every lot is built
+            const float jitter = (hashf(seed * 3u) - 0.5f) * 6.0f;
+            const float faceYaw = std::atan2(right.x * static_cast<float>(-side), right.y * static_cast<float>(-side));
+            const float baseX = a.pos.x + right.x * static_cast<float>(side) * setback + fwd.x * jitter;
+            const float baseZ = a.pos.z + right.y * static_cast<float>(side) * setback + fwd.y * jitter;
+            // Nudge the lot along the street and in depth before giving up: existing
+            // authored geometry leaves ragged gaps that a fixed offset always misses.
+            const float nudgeAlong[5] = {0.0f, 9.0f, -9.0f, 17.0f, -17.0f};
+            const float nudgeDeep[3] = {0.0f, 6.0f, -4.0f};
+            float px = baseX, pz = baseZ;
+            bool found = false;
+            for (int na = 0; na < 5 && !found; ++na) {
+              for (int nd = 0; nd < 3 && !found; ++nd) {
+                px = baseX + fwd.x * nudgeAlong[na] + right.x * static_cast<float>(side) * nudgeDeep[nd];
+                pz = baseZ + fwd.y * nudgeAlong[na] + right.y * static_cast<float>(side) * nudgeDeep[nd];
+                const District dd2 = districtAt(px, pz);
+                if (dd2 != District::Suburb && dd2 != District::Hillside && dd2 != District::Airport &&
+                    dd2 != District::Midtown) continue;
+                if (world.heightfield.sampleHeight(px, pz) < 2.1f) continue;
+                if (world.heightfield.sampleNormal(px, pz).y < 0.95f) continue;
+                if (onCarriageway(px, pz, nullptr)) continue;
+                if (!B.terrainFlat(px, pz, faceYaw, 15.0f, 16.0f, 3.4f)) continue;
+                // The authored occupancy grid is coarse and grossly conservative out
+                // here; measure real clearance to authored blocks instead.
+                if (nearestBuildingGap(px, pz) < 9.0f) continue;
+                found = true;
+              }
+            }
+            if (!found) {
+              if (!B.terrainFlat(baseX, baseZ, faceYaw, 15.0f, 16.0f, 3.2f)) { ++dbgSubFlat; continue; }
+              ++dbgSubOcc;
+              continue;
+            }
+            const District d = districtAt(px, pz);
+            if (d != District::Suburb && d != District::Hillside && d != District::Airport &&
+                d != District::Midtown) { ++dbgSubDist; continue; }
+            // front faces the street
+            buildSuburbanHouse(B, px, pz, faceYaw, seed, d);
+            addTree(B, px - std::sin(faceYaw) * 14.0f, pz - std::cos(faceYaw) * 14.0f, d, 0.92f);
+            if (hashf(seed * 11u) > 0.55f) {
+              addTree(B, px + std::cos(faceYaw) * 11.0f, pz - std::sin(faceYaw) * 11.0f, d, 0.82f);
+            }
+            ++st.suburbanHouseCount;
+            --housesLeft;
+          }
+        }
+      }
+    }
+    if (std::getenv("WESTGATE_URBAN_STATS")) {
+      std::fprintf(stderr, "[suburb] try=%d skip=%d dist=%d water=%d slope=%d flat=%d occ=%d mass=%d built=%u\n",
+                   dbgSubTry, dbgSubSkip, dbgSubDist, dbgSubWater, dbgSubSlope, dbgSubFlat, dbgSubOcc,
+                   dbgSubMass, st.suburbanHouseCount);
     }
   }
 
