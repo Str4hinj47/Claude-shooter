@@ -1279,7 +1279,7 @@ void GameSession::init(const WorldData& world, PlayerController* player, Physics
       {0.93f, 0.95f, 0.98f}, {0.18f, 0.44f, 0.88f}, {0.84f, 0.16f, 0.19f}, {0.17f, 0.19f, 0.23f},
       {0.18f, 0.66f, 0.42f}, {0.70f, 0.73f, 0.78f}, {0.92f, 0.68f, 0.15f}, {0.42f, 0.25f, 0.72f},
     };
-    // 240 ambient vehicles, district-weighted: Downtown/Midtown/Freeway carry the
+    // 460 ambient vehicles, district-weighted: Downtown/Midtown/Freeway carry the
     // bulk of the city's traffic, while the hillside and seaport stay quiet.
     std::vector<float> roadWeight(longRoads.size(), 0.05f);
     float weightSum = 0.0f;
@@ -1309,7 +1309,7 @@ void GameSession::init(const WorldData& world, PlayerController* player, Physics
       }
       return longRoads.back();
     };
-    for (int i = 0; i < 240; ++i) {
+    for (int i = 0; i < 460; ++i) {
       VehicleEntity v;
       v.id = nextVehicleId_++;
       v.kind = trafficKinds[i % 18];
@@ -6785,7 +6785,7 @@ void GameSession::streamActiveNeighborhoodPopulation(
   // District-based traffic volume: heavy Downtown/Midtown/freeway flow, moderate
   // commercial & coastal, and genuinely quiet hillside/industrial streets.
   const float districtDensity = districtTrafficDensity(pPos.x, pPos.z);
-  const int kTargetNearCars = 38 + static_cast<int>(std::lround(districtDensity * 92.0f));
+  const int kTargetNearCars = 64 + static_cast<int>(std::lround(districtDensity * 168.0f));
 
   int nearPeds = 0;
   int nearInnerPeds = 0;
@@ -6940,7 +6940,7 @@ void GameSession::streamActiveNeighborhoodPopulation(
     int movedCars = 0;
     uint32_t pickSalt = static_cast<uint32_t>(animClock_ * 19.0f) + 31u;
     for (size_t vi = 0; vi < vehicles_.size(); ++vi) {
-      if (movedCars >= 8 || nearCars + movedCars >= kTargetNearCars) break;
+      if (movedCars >= 14 || nearCars + movedCars >= kTargetNearCars) break;
       if (static_cast<int>(vi) == activeVehicleIdx_) continue;
       auto& v = vehicles_[vi];
       if (!v.isAmbientTraffic || v.destroyed || v.isPolicePursuit) continue;

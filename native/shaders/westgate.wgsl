@@ -806,7 +806,15 @@ fn sampleWorldPbr(
   let perturbedN = normalize(geomN + (tOrtho * nrm.x + bOrtho * nrm.y) * bumpStrength);
 
   var res : WorldSurfSample;
-  res.detailMul = clamp(alb * 2.0, vec3<f32>(0.42), vec3<f32>(1.65));
+  // The world PBR albedo used to be folded in as a brightness-only term, which is
+  // why grass/sand/stone read as flat plastic. Recover the texture's CHROMA as a
+  // neutral-mean multiplier and keep its luminance as a value term, so surfaces
+  // gain real grain without double-darkening the vertex colour.
+  let texAlb = clamp(alb, vec3<f32>(0.02), vec3<f32>(1.0));
+  let texLum = dot(texAlb, vec3<f32>(0.2126, 0.7152, 0.0722));
+  let chroma = clamp(texAlb / max(texLum, 0.055), vec3<f32>(0.55), vec3<f32>(1.85));
+  let valueT = clamp(texLum * 2.35, 0.52, 1.58);
+  res.detailMul = clamp(chroma * valueT, vec3<f32>(0.40), vec3<f32>(1.72));
   res.normal = perturbedN;
   res.ao = clamp(orm.r, 0.35, 1.0);
   res.roughness = clamp(orm.g, 0.08, 0.98);
@@ -965,15 +973,19 @@ fn fsMain(in : VSOut) -> @location(0) vec4<f32> {
       let surf = sampleWorldPbr(8, in.worldPos, N, dp1, dp2, 0.45, 0.62);
       N = surf.normal;
       texAo = surf.ao;
-      // Two-scale turf variation: a ~1 m blade-scale octave plus a ~25 m / ~70 m
-      // macro octave so lawn boxes and medians stop reading as flat neon green.
-      let lush = 0.90 + 0.20 * noise2D(in.worldPos.xz * 0.28);
-      let macroA = 0.86 + 0.26 * noise2D(in.worldPos.xz * 0.041);
-      let macroB = 0.90 + 0.18 * noise2D(in.worldPos.xz * 0.013 + vec2<f32>(31.7, -12.3));
-      let turfTone = mix(vec3<f32>(0.82, 0.90, 0.72), vec3<f32>(1.06, 0.98, 0.82),
-                         clamp(macroA * 1.05 - 0.42, 0.0, 1.0));
-      albedo = vtxLin * surf.detailMul * lush * macroA * macroB * turfTone *
-               mix(1.0, 0.68, wetness * 0.5);
+      // Four-octave turf: clump-scale, blade-scale, mown stripes and a broad
+      // moisture/soil gradient. Without this a lawn is one flat green value.
+      let p = in.worldPos.xz;
+      let clump = 0.86 + 0.28 * noise2D(p * 0.09);
+      let blade = 0.90 + 0.20 * noise2D(p * 0.62 + vec2<f32>(7.3, -3.1));
+      let fine = 0.94 + 0.12 * noise2D(p * 2.35);
+      let stripes = 0.965 + 0.055 * sin(dot(p, vec2<f32>(0.42, -0.28)) * 3.1);
+      let soil = noise2D(p * 0.021 + vec2<f32>(41.0, 17.0));
+      let turfTone = mix(vec3<f32>(0.78, 0.86, 0.66), vec3<f32>(1.08, 1.02, 0.84), soil);
+      let dry = smoothstep(0.62, 0.92, noise2D(p * 0.035 + vec2<f32>(-9.0, 22.0)));
+      albedo = vtxLin * surf.detailMul * clump * blade * fine * stripes * turfTone *
+               mix(vec3<f32>(1.0), vec3<f32>(1.16, 1.02, 0.72), dry * 0.55) *
+               mix(1.0, 0.66, wetness * 0.5);
       metallic = 0.0;
       roughness = mix(surf.roughness, 0.42, wetness);
     } else if (fam < 8.5) {
@@ -994,9 +1006,21 @@ fn fsMain(in : VSOut) -> @location(0) vec4<f32> {
         let roomVar = 0.80 + 0.35 * noise2D(vec2<f32>((in.worldPos.x + in.worldPos.z) * 0.9, in.worldPos.y * 0.7));
         let isLitWindow = in.emissiveBoost > 0.15;
         let nightGlow = smoothstep(0.06, 0.68, nightFactor);
-        albedo = select(vtxLin * 0.55, mix(vtxLin * 0.18, vtxLin, nightGlow * 0.75), isLitWindow);
+        // per-window character: real curtain wall never reads as one flat sheen
+        let winId = floor(in.worldPos.xz * 0.55) + vec2<f32>(floor(in.worldPos.y * 0.62));
+        let winVar = hash21(winId);
+        albedo = select(vtxLin * (0.42 + 0.30 * winVar),
+                        mix(vtxLin * 0.18, vtxLin, nightGlow * 0.75), isLitWindow);
         metallic = select(0.72, mix(0.68, 0.20, nightGlow), isLitWindow);
-        roughness = 0.065;
+        roughness = mix(0.045, 0.115, winVar);
+        // Fresnel sky reflection: at grazing angles a window mirrors the sky, which
+        // is what makes real glass read as glass instead of a dark painted panel.
+        let glassFres = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 5.0);
+        let skyUp = mix(fogLin, vec3<f32>(0.40, 0.56, 0.82), 0.42);
+        let reflAmt = clamp(0.10 + 0.80 * glassFres, 0.0, 0.82) * (1.0 - nightGlow * 0.86);
+        albedo = mix(albedo, skyUp * (0.92 + 0.22 * winVar), reflAmt);
+        // a vertical tint gradient sells the reflected building/sky above the street
+        albedo *= mix(0.92, 1.06, clamp((in.worldPos.y - 4.0) / 60.0, 0.0, 1.0));
         if (isLitWindow) {
           emissive = vtxLin * (in.emissiveBoost * roomVar * mix(0.04, 1.25, nightGlow));
         }
@@ -1189,8 +1213,8 @@ fn fsMain(in : VSOut) -> @location(0) vec4<f32> {
     // metal instead of an ocean: the 1.15 m octave was steeper than the 41 m
     // swell.  Now the big swell carries the silhouette and the fine trains are
     // only a few percent, fading out completely before they can alias.
-    let aaFade = 1.0 - smoothstep(30.0, 260.0, camDistW);
-    let swellFade = 1.0 - smoothstep(120.0, 720.0, camDistW) * 0.55;
+    let aaFade = 1.0 - smoothstep(24.0, 900.0, camDistW) * 0.72;
+    let swellFade = 1.0 - smoothstep(200.0, 2200.0, camDistW) * 0.34;
     var slope = vec2<f32>(0.0);
     // wave 1 -- 41 m ocean swell
     let k1 = 6.2831853 / 41.0;
@@ -1203,7 +1227,7 @@ fn fsMain(in : VSOut) -> @location(0) vec4<f32> {
     // wave 3 -- 7.4 m chop
     let k3 = 6.2831853 / 7.4;
     let ph3 = dot(vec2<f32>(px, pz), vec2<f32>(0.64, -0.77)) * k3 - tSec * (7.6 * k3);
-    slope = slope + vec2<f32>(0.64, -0.77) * (cos(ph3) * k3 * 0.040 * aaFade);
+    slope = slope + vec2<f32>(0.64, -0.77) * (cos(ph3) * k3 * 0.048 * aaFade);
     // wave 4 -- 3.1 m ripples
     let k4 = 6.2831853 / 3.1;
     let ph4 = dot(vec2<f32>(px, pz), vec2<f32>(-0.91, -0.28)) * k4 - tSec * (11.5 * k4);
@@ -1229,10 +1253,10 @@ fn fsMain(in : VSOut) -> @location(0) vec4<f32> {
     let seabed = mix(vec3<f32>(0.32, 0.30, 0.22), vec3<f32>(0.10, 0.19, 0.14), smoothstep(0.0, 3.0, -in.uv.x) * 0.2);
     // sun-lit shallow sand/rock visible through the column, deep water = navy
     var waterBase = seabed * vec3<f32>(transR, transG, transB) * 0.85;
-    let deepCol = vec3<f32>(0.0035, 0.0170, 0.0480);
+    let deepCol = vec3<f32>(0.0022, 0.0105, 0.0405);
     waterBase = mix(deepCol, waterBase, shallowT * 0.92);
     // suspended sediment in the harbour / canal mouths
-    let turbidity = clamp(shallowT * 0.45 + 0.10 * noise2D(vec2<f32>(px * 0.05, pz * 0.05)), 0.0, 0.55);
+    let turbidity = clamp(shallowT * 0.32 + 0.12 * noise2D(vec2<f32>(px * 0.05, pz * 0.05)), 0.0, 0.42);
     waterBase = mix(waterBase, vec3<f32>(0.055, 0.115, 0.105), turbidity);
 
     // --- Shoreline foam, swash and breaking crests ----------------------
@@ -1243,7 +1267,7 @@ fn fsMain(in : VSOut) -> @location(0) vec4<f32> {
                   + noise2D(vec2<f32>(px * 6.1, pz * 6.1)) * 0.35;
     let foamMask = clamp(shoreBand * (0.34 + 0.78 * swash) * (0.45 + 0.9 * foamNoise), 0.0, 1.0);
     // whitecaps on steep crests
-    let whitecap = smoothstep(0.80, 0.99, slopeLen) * smoothstep(120.0, 20.0, camDistW);
+    let whitecap = smoothstep(0.72, 0.96, slopeLen) * smoothstep(420.0, 30.0, camDistW);
     waterBase = mix(waterBase, vec3<f32>(0.80, 0.86, 0.90), clamp(foamMask * 0.86 + whitecap * 0.35, 0.0, 0.92));
 
     // --- Fresnel sky/sun reflection + specular glints -------------------
@@ -1251,11 +1275,16 @@ fn fsMain(in : VSOut) -> @location(0) vec4<f32> {
     let cosTheta = clamp(dot(N, V), 0.0, 1.0);
     let F0 = 0.020;
     let fresnel = F0 + (1.0 - F0) * pow(1.0 - cosTheta, 5.0);
-    let skyRefl = mix(fogLin, vec3<f32>(0.42, 0.58, 0.80), 0.35);
+    // Reflected sky gradient: the horizon band is hazy, the zenith is saturated
+    // blue, so glassy water reads as a mirror of the sky dome instead of a flat tint.
+    let reflDir = reflect(-V, N);
+    let skyT = clamp(reflDir.y * 1.35, 0.0, 1.0);
+    let skyRefl = mix(fogLin * 0.86, vec3<f32>(0.15, 0.31, 0.70), pow(skyT, 0.62) * 0.95);
+    let horizonGlow = clamp(1.0 - abs(reflDir.y) * 3.2, 0.0, 1.0);
     let H = normalize(sunL + V);
     let spec = pow(max(dot(N, H), 0.0), select(820.0, 260.0, whitecap > 0.02));
     let glint = spec * 7.5 * smoothstep(0.2, 1.0, max(dot(N, sunL), 0.0));
-    albedo = mix(waterBase, skyRefl, clamp(fresnel * 1.05, 0.0, 0.94));
+    albedo = mix(waterBase, skyRefl + fogLin * horizonGlow * 0.14, clamp(fresnel * 1.02, 0.0, 0.88));
     // bright sun glitter path
     let glitter = pow(max(dot(N, H), 0.0), 2600.0) * 14.0;
     // Horizon convergence: without it the sea keeps its near-field sheen all the

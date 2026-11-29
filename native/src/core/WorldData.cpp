@@ -768,7 +768,7 @@ bool WorldData::loadFromDirectory(const std::string& worldDir, std::string* err)
 
   loadMeshPack(meshBinPath);
   expandProceduralArchitecture();
-  buildRealUrbanArchitecture(*this);
+  if (!std::getenv("WESTGATE_NO_URBAN")) buildRealUrbanArchitecture(*this);
   if (std::getenv("WESTGATE_URBAN_STATS")) {
     const auto& us = urbanStats;
     std::fprintf(stderr,
@@ -778,6 +778,8 @@ bool WorldData::loadFromDirectory(const std::string& worldDir, std::string* err)
       us.landscapedParkCount, us.urbanPlazaAndApronCount, (unsigned)streetSignalNodes.size(),
       stopSignStops.size(), us.customStreetlightCount, us.roadsideFoliageAdded,
       us.grammarUpgradedCount);
+    std::fprintf(stderr, "[urban] laneArrows=%u\n", us.laneArrowCount);
+
   }
 
   return true;

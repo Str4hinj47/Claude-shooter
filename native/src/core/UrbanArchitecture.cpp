@@ -77,15 +77,15 @@ uint64_t cellKey(int32_t ix, int32_t iz) {
 // ---------------------------------------------------------------------------
 // Shared material palette
 // ---------------------------------------------------------------------------
-const Mat kConcrete    = matHex(0xb9b6ad, 0.88f, 0.03f, 2);
-const Mat kConcreteDk  = matHex(0x8d8b85, 0.90f, 0.03f, 2);
+const Mat kConcrete    = matHex(0xa5a29a, 0.88f, 0.03f, 2);
+const Mat kConcreteDk  = matHex(0x7c7a75, 0.90f, 0.03f, 2);
 const Mat kAsphalt     = matHex(0x2b2d30, 0.92f, 0.02f, 1);
 const Mat kAsphaltDk   = matHex(0x212327, 0.94f, 0.02f, 1);
 const Mat kPavers      = matHex(0xa9a396, 0.82f, 0.02f, 10);
 const Mat kCutStone    = matHex(0xc8c2b3, 0.80f, 0.02f, 9);
-const Mat kGrass       = matHex(0x3f7b31, 0.94f, 0.00f, 7);
-const Mat kGrassDeep   = matHex(0x2f5f27, 0.95f, 0.00f, 7);
-const Mat kHedge       = matHex(0x2f5c2a, 0.92f, 0.00f, 7);
+const Mat kGrass       = matHex(0x396d2c, 0.94f, 0.00f, 7);
+const Mat kGrassDeep   = matHex(0x2b5622, 0.95f, 0.00f, 7);
+const Mat kHedge       = matHex(0x285024, 0.92f, 0.00f, 7);
 const Mat kSteel       = matHex(0x39424c, 0.40f, 0.74f, 6);
 const Mat kSteelDark   = matHex(0x22282e, 0.44f, 0.70f, 6);
 const Mat kGalv        = matHex(0x9aa3ab, 0.42f, 0.66f, 6);
@@ -638,6 +638,63 @@ void addStreetlight(Builder& B, float x, float z, float yaw, District d) {
   B.markCircle(x, z, 0.7f);
 }
 
+// --- Painted lane arrows & crosswalks (MUTCD marking geometry) -------------
+// kind: 0 = through, 1 = left turn, 2 = right turn, 3 = through + left
+void paintLaneArrow(Builder& B, float x, float z, float gy, float yaw, int kind) {
+  const glm::vec3 o(x, gy, z);
+  const Mat paint = kMarkerWhite;
+  auto seg = [&](float lx, float lz, float lw, float ll, float localYaw) {
+    B.boxLocalQ(o, yaw, lx, 0.225f, lz, lw, 0.020f, ll,
+                glm::angleAxis(localYaw, glm::vec3(0.0f, 1.0f, 0.0f)), paint);
+  };
+  const float shaftW = 0.32f;
+  if (kind == 0) {
+    seg(0.0f, 1.45f, shaftW, 2.90f, 0.0f);
+    seg(-0.28f, 2.92f, 0.22f, 1.10f, 0.58f);
+    seg(0.28f, 2.92f, 0.22f, 1.10f, -0.58f);
+  } else if (kind == 1) {
+    seg(0.10f, 0.85f, shaftW, 1.70f, 0.0f);
+    seg(-0.16f, 1.72f, shaftW, 0.92f, 0.72f);
+    seg(-0.68f, 2.02f, shaftW, 0.95f, 1.25f);
+    seg(-1.22f, 2.10f, 0.24f, 0.72f, 1.57f);
+    seg(-1.40f, 2.28f, 0.22f, 0.66f, 0.80f);
+    seg(-1.40f, 1.92f, 0.22f, 0.66f, -0.80f);
+  } else if (kind == 2) {
+    seg(-0.10f, 0.85f, shaftW, 1.70f, 0.0f);
+    seg(0.16f, 1.72f, shaftW, 0.92f, -0.72f);
+    seg(0.68f, 2.02f, shaftW, 0.95f, -1.25f);
+    seg(1.22f, 2.10f, 0.24f, 0.72f, -1.57f);
+    seg(1.40f, 2.28f, 0.22f, 0.66f, -0.80f);
+    seg(1.40f, 1.92f, 0.22f, 0.66f, 0.80f);
+  } else {
+    seg(0.16f, 1.45f, shaftW, 2.90f, 0.0f);
+    seg(0.16f, 2.92f, 0.22f, 1.10f, 0.58f);
+    seg(0.44f, 2.92f, 0.22f, 1.10f, -0.58f);
+    seg(-0.30f, 1.10f, shaftW, 0.90f, 0.80f);
+    seg(-0.72f, 1.52f, shaftW, 0.88f, 1.30f);
+    seg(-1.18f, 1.62f, 0.24f, 0.72f, 1.57f);
+    seg(-1.36f, 1.80f, 0.22f, 0.66f, 0.80f);
+    seg(-1.36f, 1.44f, 0.22f, 0.66f, -0.80f);
+  }
+}
+
+// Continental (ladder-free) crosswalk: bars parallel to the travel direction.
+void paintCrosswalk(Builder& B, float cx, float cz, float gy, float yaw,
+                    float span, float depth) {
+  const int bars = std::max(4, static_cast<int>(span / 1.20f));
+  const float step = span / static_cast<float>(bars);
+  const glm::vec3 o(cx, gy, cz);
+  for (int i = 0; i < bars; ++i) {
+    const float lx = -span * 0.5f + step * (static_cast<float>(i) + 0.5f);
+    B.boxLocalQ(o, yaw, lx, 0.225f, 0.0f, step * 0.56f, 0.020f, depth, glm::quat(1, 0, 0, 0), kMarkerWhite);
+  }
+}
+
+void paintStopBar(Builder& B, float cx, float cz, float gy, float yaw, float span, float thick) {
+  B.boxLocalQ(glm::vec3(cx, gy, cz), yaw, 0.0f, 0.225f, 0.0f, span, 0.020f, thick,
+              glm::quat(1, 0, 0, 0), kMarkerWhite);
+}
+
 // --- MUTCD sign builders ---------------------------------------------------
 void addStopSign(Builder& B, float x, float z, float yawFacing) {
   const float gy = B.groundAt(x, z);
@@ -1052,6 +1109,7 @@ void buildTectonicBuilding(Builder& B, const BldgSpec& s) {
   const float fh = h / static_cast<float>(floors);
   const Mat wallDk = matShade(s.wall, 0.82f);
   const Mat wallLt = matShade(s.wall, 1.12f);
+  const Mat trimSoft = matShade(s.trim, 0.74f);   // sills/lintels: never near-white
   const Mat glassDk = s.glass;
 
   // --- foundation & plinth ------------------------------------------------
@@ -1130,8 +1188,8 @@ void buildTectonicBuilding(Builder& B, const BldgSpec& s) {
           const auto [gx, gz] = facePos(face, lx, -0.07f);
           B.lbox(o, yaw, gx, wy, gz, cw, winH, 0.07f, lit ? kGlassLit : glassDk, fyaw);
           const auto [sx, sz] = facePos(face, lx, 0.05f);
-          B.lbox(o, yaw, sx, fy + spandrelH + 0.04f, sz, cw + 0.20f, 0.14f, 0.26f, s.trim, fyaw);
-          B.lbox(o, yaw, sx, fy + spandrelH + winH + 0.04f, sz, cw + 0.18f, 0.16f, 0.22f, s.trim, fyaw);
+          B.lbox(o, yaw, sx, fy + spandrelH + 0.04f, sz, cw + 0.20f, 0.14f, 0.26f, trimSoft, fyaw);
+          B.lbox(o, yaw, sx, fy + spandrelH + winH + 0.04f, sz, cw + 0.18f, 0.16f, 0.22f, trimSoft, fyaw);
           // recessed reveal jambs
           B.lbox(o, yaw, sx - cw * 0.5f - 0.07f, wy, sz, 0.10f, winH, 0.18f, wallLt, fyaw);
           B.lbox(o, yaw, sx + cw * 0.5f + 0.07f, wy, sz, 0.10f, winH, 0.18f, wallLt, fyaw);
@@ -3079,6 +3137,110 @@ void buildRealUrbanArchitecture(WorldData& world) {
     }
   }
 
+  auto roadDeckY = [&world](float px, float pz, float fb) -> float {
+    float best = 1e9f;
+    float y = fb;
+    for (const auto& seg : world.roads) {
+      for (const auto& smp : seg.samples) {
+        const float dx = smp.pos.x - px;
+        const float dz = smp.pos.z - pz;
+        const float d2 = dx * dx + dz * dz;
+        if (d2 < best) { best = d2; y = smp.pos.y; }
+      }
+    }
+    return y;
+  };
+
+  // --- 4b. Intersection approaches: crosswalks, stop bars & lane arrows ---
+  // Real junctions carry a marked pedestrian crossing, a stop bar behind it, and
+  // per-lane arrows telling drivers which movements are allowed from that lane.
+  for (const auto& xn : xs) {
+    const float gy = roadDeckY(xn.x, xn.z, world.heightfield.sampleHeight(xn.x, xn.z));
+    if (gy < 1.9f) continue;
+    for (int axis = 0; axis < 2; ++axis) {
+      const float roadYaw = (axis == 0) ? xn.yawA : xn.yawB;
+      const float wOwn = (axis == 0) ? xn.wA : xn.wB;
+      const float wCross = (axis == 0) ? xn.wB : xn.wA;
+      if (wOwn < 9.0f) continue;
+      const glm::vec2 d(std::sin(roadYaw), std::cos(roadYaw));
+      const glm::vec2 right(d.y, -d.x);
+      const int lanes = std::clamp(static_cast<int>(wOwn / 3.6f), 1, 4);
+      const float laneW = (wOwn * 0.5f) / static_cast<float>(lanes);
+      for (int sgn = 0; sgn < 2; ++sgn) {
+        const float s = (sgn == 0) ? 1.0f : -1.0f;
+        const glm::vec2 dir = d * s;
+        const glm::vec2 rt = right * s;
+        // own carriageway centre (right-hand traffic)
+        const glm::vec2 laneOrigin = glm::vec2(xn.x, xn.z) + rt * (wOwn * 0.25f) - dir * (wCross * 0.5f);
+        // stop bar 3.0 m behind the crossing
+        const glm::vec2 barPos = laneOrigin - dir * 3.0f;
+        paintStopBar(B, barPos.x, barPos.y, gy, roadYaw + (sgn == 0 ? kPi : 0.0f),
+                     wOwn * 0.5f - 0.5f, 0.45f);
+        // crosswalk just inside the junction mouth
+        const glm::vec2 cwPos = laneOrigin - dir * 0.9f;
+        paintCrosswalk(B, cwPos.x, cwPos.y, gy, roadYaw + (sgn == 0 ? kPi : 0.0f),
+                       wOwn * 0.5f - 0.4f, 3.0f);
+        // per-lane arrows, repeated twice so they read at speed
+        const bool arterial = (wOwn >= 14.0f);
+        for (int lane = 0; lane < lanes; ++lane) {
+          // lane 0 = innermost (next to the centreline)
+          const float inward = wOwn * 0.25f - laneW * (static_cast<float>(lane) + 0.5f);
+          const glm::vec2 lp = laneOrigin - rt * inward;
+          int kind = 0;
+          if (arterial && lane == 0) kind = 3;                  // through + left
+          else if (arterial && lane == lanes - 1 && lanes > 1) kind = 2;   // right turn
+          for (int row = 0; row < 2; ++row) {
+            const glm::vec2 ap = lp - dir * (6.0f + static_cast<float>(row) * 6.5f);
+            paintLaneArrow(B, ap.x, ap.y, gy, roadYaw + (sgn == 0 ? kPi : 0.0f), kind);
+            ++st.laneArrowCount;
+          }
+        }
+        // pedestrian crossing warning diamond on the approach verge
+        if (arterial) {
+          const float px = xn.x + rt.x * (wOwn * 0.5f + 4.6f) - dir.x * (wCross * 0.5f + 26.0f);
+          const float pz = xn.z + rt.y * (wOwn * 0.5f + 4.6f) - dir.y * (wCross * 0.5f + 26.0f);
+          if (world.heightfield.sampleHeight(px, pz) > 1.9f) {
+            addWarningDiamond(B, px, pz, std::atan2(-dir.x, -dir.y), 0);
+          }
+        }
+      }
+    }
+  }
+
+  // Road-coverage grid: lets the streetscape passes refuse to pave a sidewalk or
+  // plant a median across *another* carriageway (which used to leave concrete
+  // sheets slicing through junctions).
+  struct RoadCoverCell { float x, z, halfW; const RoadSegmentData* seg; };
+  std::unordered_map<int64_t, std::vector<RoadCoverCell>> roadCover;
+  auto coverKey = [](int ix, int iz) {
+    return (static_cast<int64_t>(ix) << 32) ^ static_cast<int64_t>(static_cast<uint32_t>(iz));
+  };
+  for (const auto& rs : world.roads) {
+    const float halfW = rs.width * 0.5f;
+    for (const auto& smp : rs.samples) {
+      const int ix = static_cast<int>(std::floor(smp.pos.x / 8.0f));
+      const int iz = static_cast<int>(std::floor(smp.pos.z / 8.0f));
+      roadCover[coverKey(ix, iz)].push_back({smp.pos.x, smp.pos.z, halfW, &rs});
+    }
+  }
+  auto onCarriageway = [&](float px, float pz, const RoadSegmentData* skip) -> bool {
+    const int ix = static_cast<int>(std::floor(px / 8.0f));
+    const int iz = static_cast<int>(std::floor(pz / 8.0f));
+    for (int dz = -1; dz <= 1; ++dz) {
+      for (int dx = -1; dx <= 1; ++dx) {
+        auto it = roadCover.find(coverKey(ix + dx, iz + dz));
+        if (it == roadCover.end()) continue;
+        for (const auto& rc : it->second) {
+          if (rc.seg == skip) continue;
+          const float ddx = rc.x - px;
+          const float ddz = rc.z - pz;
+          if (ddx * ddx + ddz * ddz < (rc.halfW + 1.6f) * (rc.halfW + 1.6f)) return true;
+        }
+      }
+    }
+    return false;
+  };
+
   // --- 5. Raised grass median islands, verges, lights & signs ------------
   const Mat curbMat = kConcrete;
   for (const auto& seg : world.roads) {
@@ -3099,6 +3261,7 @@ void buildRealUrbanArchitecture(WorldData& world) {
       const float yaw = std::atan2(dx, dz);
       const glm::vec2 d(dx / len, dz / len);
       const glm::vec2 p(-d.y, d.x);
+      if (onCarriageway(a.pos.x, a.pos.z, &seg)) continue;
       bool nearX = false;
       for (const auto& xn : xs) {
         if ((xn.x - a.pos.x) * (xn.x - a.pos.x) + (xn.z - a.pos.z) * (xn.z - a.pos.z) < 26.0f * 26.0f) { nearX = true; break; }
@@ -3118,9 +3281,22 @@ void buildRealUrbanArchitecture(WorldData& world) {
           const glm::vec3 tp(a.pos.x, 0.0f, a.pos.z);
           addTree(B, tp.x, tp.z, dist, 0.95f);
         }
+        // median planting: clipped shrub run along the island, flowers at the nose
+        for (int mi = 0; mi < 2; ++mi) {
+          const float ml = (static_cast<float>(mi) - 0.5f) * 0.55f;
+          B.box(a.pos.x + p.x * ml, cy + 0.36f, a.pos.z + p.y * ml, 0.30f, 0.26f, len * 0.92f, yaw, kHedge);
+        }
         if ((i % 3) == 0) {
-          B.prop("bush", a.pos.x + p.x * 7.0f, world.heightfield.sampleHeight(a.pos.x + p.x * 7.0f, a.pos.z + p.y * 7.0f),
-                 a.pos.z + p.y * 7.0f, yaw, 0.8f);
+          const float bx = a.pos.x + p.x * 0.55f;
+          const float bz = a.pos.z + p.y * 0.55f;
+          B.prop("bush", bx, world.heightfield.sampleHeight(bx, bz), bz, yaw, 0.8f);
+        }
+        if ((i % 5) == 2) {
+          for (int f = 0; f < 4; ++f) {
+            const float fl = (static_cast<float>(f) - 1.5f) * 0.42f;
+            B.box(a.pos.x + p.y * fl, cy + 0.40f, a.pos.z - p.x * fl, 0.26f, 0.18f, 0.26f, yaw,
+                  (f % 2 == 0) ? kSignYellow : matHex(0xc23f6a, 0.80f, 0.02f, 7));
+          }
         }
       } else if (wide && (i % 4) == 0) {
         // yellow KEEP RIGHT bullnose at the island nose
@@ -3140,6 +3316,7 @@ void buildRealUrbanArchitecture(WorldData& world) {
         const float wx = a.pos.x + p.x * midOff * static_cast<float>(side);
         const float wz = a.pos.z + p.y * midOff * static_cast<float>(side);
         if (world.heightfield.sampleHeight(wx, wz) < 1.9f) continue;
+        if (onCarriageway(wx, wz, &seg)) continue;
         const float wy = a.pos.y;
         B.box(wx, wy + 0.045f, wz, walkW, 0.09f, len + 0.5f, yaw, kConcrete);
         // kerb face
@@ -3150,6 +3327,27 @@ void buildRealUrbanArchitecture(WorldData& world) {
         if ((i % 2) == 0) {
           B.box(wx, wy + 0.095f, wz, walkW - 0.3f, 0.02f, 0.09f, yaw, kConcreteDk);
         }
+        // street trees in the planting strip behind the kerb, every ~11 m
+        if ((i % 4) == 1) {
+          const float trOff = innerOff + walkW + 0.85f;
+          const float tx = a.pos.x + p.x * trOff * static_cast<float>(side);
+          const float tz = a.pos.z + p.y * trOff * static_cast<float>(side);
+          if (world.heightfield.sampleHeight(tx, tz) > 1.9f &&
+              B.rectFree(tx, tz, 0.0f, 1.2f, 1.2f, 0.1f)) {
+            addTree(B, tx, tz, dist, 0.85f + 0.25f * hashf(static_cast<uint32_t>(i * 31 + side + 7)));
+            ++st.roadsideFoliageAdded;
+          }
+        }
+        // low shrub hedge along the property line, broken for driveways
+        if ((i % 2) == 0 && dist != District::Industrial) {
+          const float hx = a.pos.x + p.x * (innerOff + walkW + 2.1f) * static_cast<float>(side);
+          const float hz = a.pos.z + p.y * (innerOff + walkW + 2.1f) * static_cast<float>(side);
+          if (world.heightfield.sampleHeight(hx, hz) > 1.9f &&
+              B.rectFree(hx, hz, yaw, 0.8f, len * 0.7f, 0.05f)) {
+            B.box(hx, world.heightfield.sampleHeight(hx, hz) + 0.30f, hz, 0.80f, 0.60f, len * 0.7f, yaw, kHedge);
+            ++st.roadsideFoliageAdded;
+          }
+        }
         // landscaped yard / forecourt behind the walk, where nothing is built
         const float yardOff = innerOff + walkW + 4.0f;
         const float yx = a.pos.x + p.x * yardOff * static_cast<float>(side);
@@ -3159,7 +3357,7 @@ void buildRealUrbanArchitecture(WorldData& world) {
           const bool pavedYard = (dist == District::Downtown || dist == District::Midtown);
           B.box(yx, world.heightfield.sampleHeight(yx, yz) + 0.03f, yz, 7.4f, 0.07f, len + 0.4f, yaw,
                 pavedYard ? kPavers : kGrass);
-          if (!pavedYard && (i % 7) == 0) {
+          if (!pavedYard && (i % 3) == 0) {
             addTree(B, yx, yz, dist, 0.95f);
             ++st.roadsideFoliageAdded;
           }
@@ -3501,19 +3699,34 @@ void buildRealUrbanArchitecture(WorldData& world) {
     const float band = dense ? 11.0f : 6.0f;
     // front / back bands run the full width; side bands run only the depth so
     // the four slabs never share a coplanar face (no z-fighting at the corners)
+    // Test the band at three stations along its length: a single centre probe
+    // lets a long skirt reach across a road that converges further down the block.
+    const float cosY = std::cos(gb.yaw);
+    const float sinY = std::sin(gb.yaw);
+    auto bandClear = [&](float lx, float lz, float halfLen, float halfPerp) -> bool {
+      for (int k = -1; k <= 1; ++k) {
+        const float ox = lx + static_cast<float>(k) * halfLen * 0.92f;
+        const float px = o.x + cosY * ox + sinY * lz;
+        const float pz = o.z - sinY * ox + cosY * lz;
+        float roadHalf = 6.0f;
+        const float gap = nearestRoadGap(px, pz, roadHalf);
+        if (gap < roadHalf + halfPerp + 1.2f) return false;
+      }
+      return true;
+    };
+    const float halfLenFB = (w + band * 2.0f) * 0.5f - band * 0.5f;
+    const float halfLenLR = dd * 0.5f - band * 0.5f;
     for (int fb = 0; fb < 2; ++fb) {
       const float lz = (fb == 0 ? 1.0f : -1.0f) * (dd * 0.5f + band * 0.5f - 0.30f);
-      float roadHalf = 6.0f;
-      const float gap = nearestRoadGap(o.x + std::sin(gb.yaw) * lz, o.z + std::cos(gb.yaw) * lz, roadHalf);
-      if (gap < roadHalf + band * 0.5f + 1.2f) continue;
+      if (!bandClear(0.0f, lz, halfLenFB, band * 0.5f)) continue;
+      if (onCarriageway(o.x + sinY * lz, o.z + cosY * lz, nullptr)) continue;
       B.lbox(o, gb.yaw, 0.0f, 0.045f, lz, w + band * 2.0f, 0.09f, band, apron);
       B.lbox(o, gb.yaw, 0.0f, 0.10f, lz + (fb == 0 ? 1.0f : -1.0f) * (band * 0.5f), w + band * 2.0f, 0.14f, 0.20f, kConcreteDk);
     }
     for (int lr = 0; lr < 2; ++lr) {
       const float lx = (lr == 0 ? 1.0f : -1.0f) * (w * 0.5f + band * 0.5f - 0.30f);
-      float roadHalf = 6.0f;
-      const float gap = nearestRoadGap(o.x + std::cos(gb.yaw) * lx, o.z - std::sin(gb.yaw) * lx, roadHalf);
-      if (gap < roadHalf + band * 0.5f + 1.2f) continue;
+      if (!bandClear(lx, 0.0f, halfLenLR, band * 0.5f)) continue;
+      if (onCarriageway(o.x + cosY * lx, o.z - sinY * lx, nullptr)) continue;
       B.lbox(o, gb.yaw, lx, 0.045f, 0.0f, band, 0.09f, dd, apron);
     }
   }
@@ -3521,7 +3734,6 @@ void buildRealUrbanArchitecture(WorldData& world) {
   // --- 12. Mid-block infill: close the street wall across the dense core --
   struct BldCand { float x, z, yaw, score; };
   std::vector<BldCand> bldCands;
-  int dbgFailTerrain = 0, dbgFailOcc = 0;
   for (float gx = -620.0f; gx <= 620.0f; gx += 12.0f) {
     for (float gz = -620.0f; gz <= 620.0f; gz += 12.0f) {
       const float jx = gx + (hashf(static_cast<uint32_t>(gx * 5.3f + 3.0f)) - 0.5f) * 7.0f;
@@ -3572,8 +3784,8 @@ void buildRealUrbanArchitecture(WorldData& world) {
     const uint32_t seed = static_cast<uint32_t>(c.x * 73.0f + c.z * 151.0f) ^ 0x2f13a7b5u;
     const float bw = 16.0f + 8.0f * hashf(seed);
     const float bd = 14.0f + 6.0f * hashf(seed * 3u);
-    if (!B.terrainFlat(c.x, c.z, c.yaw, bw, bd, 3.2f)) { ++dbgFailTerrain; continue; }
-    if (!B.rectFreeMass(c.x, c.z, c.yaw, bw + 2.0f, bd + 2.0f, 1.4f)) { ++dbgFailOcc; continue; }
+    if (!B.terrainFlat(c.x, c.z, c.yaw, bw, bd, 3.2f)) { continue; }
+    if (!B.rectFreeMass(c.x, c.z, c.yaw, bw + 2.0f, bd + 2.0f, 1.4f)) { continue; }
     buildInfillBlock(B, c.x, c.z, c.yaw, seed, d);
     ++st.commercialInfillCount;
     --infillLeft;
@@ -3605,9 +3817,11 @@ void buildRealUrbanArchitecture(WorldData& world) {
         }
       }
       const float gap = std::sqrt(bestRoad);
-      if (gap < halfW + 4.2f || gap > 54.0f) continue;
       const uint32_t seed = static_cast<uint32_t>(gx * 37.0f + gz * 91.0f) ^ 0x7ac31f29u;
       const float sz = 15.0f + 4.0f * hashf(seed);
+      // clearance is measured from the slab centre, so the slab's own half-diagonal
+      // has to be included or the paving reaches out over the asphalt
+      if (gap < halfW + 3.2f + sz * 0.72f || gap > 54.0f) continue;
       const float yawP = (hashf(seed * 3u) > 0.5f) ? 0.0f : kPi * 0.5f;
       if (!B.terrainFlat(jx, jz, yawP, sz, sz, 2.2f)) continue;
       if (!B.rectFreeMass(jx, jz, yawP, sz, sz, 0.4f)) continue;
@@ -3622,10 +3836,6 @@ void buildRealUrbanArchitecture(WorldData& world) {
       ++st.urbanPlazaAndApronCount;
       --paveLeft;
     }
-  }
-  if (std::getenv("WESTGATE_URBAN_STATS")) {
-    std::fprintf(stderr, "[urban-dbg] infill cands=%zu failTerrain=%d failOcc=%d\n",
-                 bldCands.size(), dbgFailTerrain, dbgFailOcc);
   }
 
 }
