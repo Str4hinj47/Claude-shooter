@@ -164,6 +164,9 @@ int main(int argc, char** argv) {
   int headlessStartChapter = -1;
   int headlessEnterApartment = -1;
   int headlessSpawnVehKind = -1;
+  bool headlessShowcase = false;
+  float headlessShowcaseYaw = 0.0f;
+  float headlessShowcaseZoom = 0.0f;
   int headlessPaintIdx = -1;
   bool headlessBoardVeh = false;
   bool hasHeadlessDrive = false;
@@ -250,6 +253,9 @@ int main(int argc, char** argv) {
       headlessWardrobe = true;
     } else if (arg == "--spawn-vehicle" && i + 1 < argc) {
       headlessSpawnVehKind = std::atoi(argv[++i]);
+    } else if (arg == "--showcase") {
+      headlessShowcase = true;
+      if (i + 2 < argc && std::sscanf(argv[i + 1], "%f,%f", &headlessShowcaseYaw, &headlessShowcaseZoom) == 2) i += 1;
     } else if (arg == "--paint" && i + 1 < argc) {
       headlessPaintIdx = std::atoi(argv[++i]);
     } else if (arg == "--board-vehicle") {
@@ -731,6 +737,13 @@ int main(int argc, char** argv) {
     const auto hk = static_cast<westgate::VehicleModelKind>(headlessSpawnVehKind);
     session.grantVehicleOwnership(hk);
     session.spawnPersonalVehicle(hk, session.selectedPaintIdx(), player, world, nullptr, headlessBoardVeh);
+  }
+  if (headlessShowcase) {
+    // Model-review orbit: park the camera on the player's vehicle and let the showcase camera
+    // frame it, so a capture can be used to judge the actual car model instead of a chase view.
+    session.setShowcaseOrbitOpen(true);
+    if (headlessShowcaseYaw != 0.0f) session.orbitShowcase(headlessShowcaseYaw, 0.0f, 0.0f);
+    if (headlessShowcaseZoom != 0.0f) session.orbitShowcase(0.0f, 0.0f, headlessShowcaseZoom);
   }
   if (headlessDriveCam > 0) {
     for (int ci = 0; ci < headlessDriveCam; ++ci) session.cycleDriveCameraMode();
@@ -1956,11 +1969,11 @@ int main(int argc, char** argv) {
           std::fprintf(stderr, "saveOffscreenPng failed: %s\n", err.c_str());
           running = false;
         } else {
-          std::printf("[headless-shot] Wrote %ux%u PNG -> %s (GPU: %s, visChunks=%u, bldgs=%u, props=%u, veh=%u, chars=%u)\n",
+          std::printf("[headless-shot] Wrote %ux%u PNG -> %s (GPU: %s, visChunks=%u, bldgs=%u, props=%u, veh=%u, chars=%u, sessionVeh=%zu)\n",
                       gpu.width(), gpu.height(), headlessShotPath.c_str(), gpu.adapterName().c_str(),
                       renderer.telemetry().visibleChunks, renderer.telemetry().drawnBuildings,
                       renderer.telemetry().drawnProps, renderer.telemetry().drawnVehicles,
-                      renderer.telemetry().drawnCharacters);
+                      renderer.telemetry().drawnCharacters, session.vehicles().size());
           running = false;
         }
       }

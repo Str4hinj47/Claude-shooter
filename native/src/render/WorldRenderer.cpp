@@ -1903,7 +1903,7 @@ bool WorldRenderer::loadGlbBatch(
           } else if (startsWith(mn, "plate__")) {
             metallic = 0.34f; roughness = 0.28f;
             if (!hasTexture && matCol.r > 0.88f && matCol.g > 0.88f && matCol.b > 0.88f) matCol = glm::vec3(0.84f, 0.87f, 0.91f);
-          } else if (startsWith(mn, "tire__")) {
+          } else if (startsWith(mn, "tire__") || startsWith(mn, "tyre__") || startsWith(mn, "rubber__")) {
             metallic = 0.02f; roughness = 0.86f;
             if (!hasTexture && (matCol.r > 0.25f || matCol.g > 0.25f || matCol.b > 0.25f)) matCol = glm::vec3(0.085f, 0.095f, 0.11f);
           } else if (startsWith(mn, "trim__") || startsWith(mn, "carbon__")) {
@@ -2153,9 +2153,15 @@ bool WorldRenderer::loadVehicleAsset(
         } else if (startsWith(mn, "plate__")) {
           metallic = 0.34f; roughness = 0.28f;
           if (!hasTexture && matCol.r > 0.88f && matCol.g > 0.88f && matCol.b > 0.88f) matCol = glm::vec3(0.84f, 0.87f, 0.91f);
-        } else if (startsWith(mn, "tire__")) {
+        } else if (startsWith(mn, "tire__") || startsWith(mn, "tyre__") || startsWith(mn, "rubber__")) {
+          // Tyres are black rubber, period. Some car GLBs ship a sidewall photo texture with a
+          // light background; sampling it (or sampling a single texel of it) painted the wheels
+          // white, which is what made the cars read as toy models. Force the rubber look and let
+          // the procedural micro-surface supply the grain.
           metallic = 0.02f; roughness = 0.86f;
-          if (!hasTexture && (matCol.r > 0.25f || matCol.g > 0.25f || matCol.b > 0.25f)) matCol = glm::vec3(0.085f, 0.095f, 0.11f);
+          matCol = glm::vec3(0.062f, 0.066f, 0.074f);
+          hasTexture = false;
+          texBg = defaultWhiteTex_.bindGroup;
           isSpinningWheelMat = true;
         } else if (startsWith(mn, "trim__") || startsWith(mn, "carbon__")) {
           metallic = 0.16f; roughness = 0.42f;

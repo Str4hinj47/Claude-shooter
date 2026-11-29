@@ -426,7 +426,9 @@ if(WESTGATE_BUILD_DESKTOP)
       "$<TARGET_FILE_DIR:WestgateBay>/westgate_engine$<TARGET_FILE_SUFFIX:WestgateBay>"
   )
   if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../public/characters/fighter/base_body.glb")
-    if(WIN32)
+    # Model/texture/audio staging used to be Windows-only, which left Linux/macOS builds without
+    # assets/models entirely (no vehicles, no GLB props). Stage them on every platform.
+    if(TRUE)
       add_custom_command(TARGET WestgateBay POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E make_directory
           "$<TARGET_FILE_DIR:WestgateBay>/assets/characters/fighter"
