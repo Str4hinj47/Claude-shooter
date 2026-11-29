@@ -17,7 +17,7 @@
 
 namespace westgate {
 
-constexpr size_t kMaxSkinSlots = 192;
+constexpr size_t kMaxSkinSlots = 384;
 constexpr size_t kMaxPointLights = 24;
 constexpr size_t kNumHouseGlbs = 12;
 

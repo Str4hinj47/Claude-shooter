@@ -1,5 +1,6 @@
 #pragma once
 #include "westgate/AudioEngine.hpp"
+#include "westgate/NpcBehaviorAndDialogue.hpp"
 #include "westgate/PhysicsWorld.hpp"
 #include "westgate/PlayerController.hpp"
 #include "westgate/VehiclePhysicsReal.hpp"
@@ -384,6 +385,18 @@ struct NpcEntity {
   CivilianActivity activity = CivilianActivity::Strolling;
   float activityTimer = 0.0f;
   int socialPartnerId = -1;
+
+  // Living-Crowd Personality, Street Brawling & Reactive Voice Bark State
+  NpcPersonality personality = NpcPersonality::Friendly;
+  float voicePitch = 1.0f;
+  bool brawlingPlayer = false;
+  bool meleeHitApplied = false;
+  float stareAngerTimer = 0.0f;
+  float barkCooldown = 0.0f;
+  float barkTimer = 0.0f;
+  NpcVoiceTone barkTone = NpcVoiceTone::CalmChat;
+  std::string barkSpeakerTag = "CITIZEN";
+  std::string barkText;
 };
 
 struct IronPitFighterDef {
@@ -1410,11 +1423,16 @@ public:
   int oceanDisposalsCount() const { return oceanDisposalsCount_; }
   bool tryCarryOrDisposeBody(const PlayerController& player, const WorldData& world, AudioEngine* audio);
 
-  // Tactical Comms, Radio Subtitles & Ballistics Stats
+  // Tactical Comms, Street NPC Voice Subtitles & Ballistics Stats
   const std::string& commsSpeaker() const { return commsSpeaker_; }
   const std::string& commsSubtitle() const { return commsSubtitle_; }
   float commsTimer() const { return commsTimer_; }
   void triggerCommsLine(const std::string& speaker, const std::string& subtitle, const std::string& relMp3, AudioEngine* audio, const glm::vec3* spatialPos = nullptr);
+  void triggerNpcBark(NpcEntity& npc, NpcReactionEvent event, AudioEngine* audio, bool forceInterrupt = false);
+  const std::string& streetBarkSpeaker() const { return streetBarkSpeaker_; }
+  const std::string& streetBarkText() const { return streetBarkText_; }
+  float streetBarkTimer() const { return streetBarkTimer_; }
+  NpcVoiceTone streetBarkTone() const { return streetBarkTone_; }
   int totalHeadshots() const { return totalHeadshots_; }
   int shotsFired() const { return shotsFired_; }
   int shotsHit() const { return shotsHit_; }
@@ -1758,6 +1776,15 @@ private:
   std::string commsSubtitle_;
   float commsTimer_ = 0.0f;
   float commsCooldown_ = 0.0f;
+
+  std::string streetBarkSpeaker_;
+  std::string streetBarkText_;
+  float streetBarkTimer_ = 0.0f;
+  NpcVoiceTone streetBarkTone_ = NpcVoiceTone::CalmChat;
+  float globalAmbientBarkCooldown_ = 0.0f;
+  float playerHornPulseTimer_ = 0.0f;
+  float playerCrashPulseTimer_ = 0.0f;
+  glm::vec3 playerCrashPulsePos_{0.0f};
 
   // Milestone 4: Campaign, Surveillance, Currencies, Tech Upgrades & BodyStats
   void initCampaignAndProgression(const WorldData& world);

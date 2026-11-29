@@ -483,7 +483,7 @@ bool GameSession::startStoryChapter(int chapter, PlayerController& player, const
 
     VehicleModelKind vehKind = VehicleModelKind::Golf;
     glm::vec3 vehTint(0.80f, 0.84f, 0.89f);
-    NpcModelKind targetModel = NpcModelKind::Business;
+    NpcModelKind targetModel = NpcModelKind::Civilian;
     glm::vec3 startPos(-265.0f, 4.0f, 502.0f);
     float startYaw = 3.14159f;
     glm::vec3 witnessPos(-261.0f, 4.0f, -106.0f);
@@ -778,7 +778,7 @@ bool GameSession::startStoryChapter(int chapter, PlayerController& player, const
                  cyberNavy, 125.0f, sniper ? "NVG Overwatch Sniper" : "Cyber-Spy Detail", 0.0f);
     }
     m.bossName = "Viktor Kroll";
-    m.bossNpcId = spawnEnemy(0.0f, 0.0f, -24.0f, EnemyRole::Boss, NpcModelKind::Business,
+    m.bossNpcId = spawnEnemy(0.0f, 0.0f, -24.0f, EnemyRole::Boss, NpcModelKind::Security,
                              {0.16f, 0.72f, 0.96f}, 280.0f, "Viktor Kroll", 0.0f);
     m.extractionPos = siteLocalToWorld(site, world, 0.0f, 0.0f, 46.0f);
     playerSpawnWorld = siteLocalToWorld(site, world, 0.0f, 0.8f, 46.0f);
@@ -841,7 +841,7 @@ bool GameSession::startStoryChapter(int chapter, PlayerController& player, const
     m.allyNpcId = spawnEnemy(-4.0f, 0.0f, 40.0f, EnemyRole::Ally, NpcModelKind::Military,
                              {0.28f, 0.72f, 0.42f}, 340.0f, "Sgt. Brick Horvat", 180.0f);
     m.bossName = "Viktor Sorin";
-    m.bossNpcId = spawnEnemy(0.0f, 0.0f, -26.0f, EnemyRole::Boss, NpcModelKind::Business,
+    m.bossNpcId = spawnEnemy(0.0f, 0.0f, -26.0f, EnemyRole::Boss, NpcModelKind::Security,
                              {0.95f, 0.20f, 0.24f}, 340.0f, "Viktor Sorin", 0.0f);
     m.extractionPos = siteLocalToWorld(site, world, 0.0f, 0.0f, -43.0f);
     playerSpawnWorld = siteLocalToWorld(site, world, 0.0f, 0.8f, 44.0f);

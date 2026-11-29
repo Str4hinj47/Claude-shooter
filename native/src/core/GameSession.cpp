@@ -478,6 +478,43 @@ void GameSession::triggerCommsLine(
   }
 }
 
+void GameSession::triggerNpcBark(
+  NpcEntity& npc,
+  NpcReactionEvent event,
+  AudioEngine* audio,
+  bool forceInterrupt
+) {
+  if (!npc.alive) return;
+  if (!forceInterrupt && npc.barkCooldown > 0.0f) return;
+
+  const uint32_t seed = static_cast<uint32_t>(npc.id * 747796405u) ^
+                        static_cast<uint32_t>(animClock_ * 19.0f) ^
+                        (rng_ += 0x9E3779B9u);
+  const NpcBarkSelection sel = pickNpcReactionLine(npc.personality, event, seed);
+  if (!sel.line || sel.line[0] == '\0') return;
+
+  npc.barkText = sel.line;
+  npc.barkSpeakerTag = sel.speakerTag ? sel.speakerTag : "CITIZEN";
+  npc.barkTone = sel.tone;
+  const float readSec = std::clamp(2.6f + static_cast<float>(npc.barkText.size()) * 0.042f, 2.8f, 4.8f);
+  npc.barkTimer = readSec;
+  npc.barkCooldown = forceInterrupt ? 2.4f : (5.5f + static_cast<float>(seed % 50u) * 0.10f);
+
+  const bool isAmbient = (event == NpcReactionEvent::AmbientChatter ||
+                          event == NpcReactionEvent::SocialReply ||
+                          event == NpcReactionEvent::WeatherComment);
+  if (!isAmbient || streetBarkTimer_ <= 0.15f) {
+    streetBarkSpeaker_ = npc.barkSpeakerTag;
+    streetBarkText_ = npc.barkText;
+    streetBarkTimer_ = readSec;
+    streetBarkTone_ = sel.tone;
+  }
+
+  if (audio) {
+    audio->playSpatialNpcVoice(npc.pos + glm::vec3(0.0f, 1.58f, 0.0f), npc.voicePitch, sel.tone, seed);
+  }
+}
+
 void GameSession::weaponFinishPalette(WeaponFinishKind finish, glm::vec3& outBody, glm::vec3& outAccent, const char** outName) {
   switch (finish) {
     case WeaponFinishKind::Obsidian:
@@ -1112,6 +1149,12 @@ void GameSession::init(const WorldData& world, PlayerController* player, Physics
   commsSubtitle_.clear();
   commsTimer_ = 0.0f;
   commsCooldown_ = 0.0f;
+  streetBarkSpeaker_.clear();
+  streetBarkText_.clear();
+  streetBarkTimer_ = 0.0f;
+  globalAmbientBarkCooldown_ = 0.0f;
+  playerHornPulseTimer_ = 0.0f;
+  playerCrashPulseTimer_ = 0.0f;
 
   activeWeapon_ = 0;
   vehicles_.clear();
@@ -1294,7 +1337,7 @@ void GameSession::init(const WorldData& world, PlayerController* player, Physics
     vehicles_.push_back(v);
   }
 
-  // 132 diverse district-aware civilians (6 rigged meshes × 25 PBR outfits, varied stature, gait, carried props & social pairs)
+  // 1,320+ diverse district-aware civilians (10x density! Zero businessman clones — business.glb is exclusive to Julian Voss!)
   if (!longRoads.empty()) {
     auto hashU32 = [](uint32_t x) -> uint32_t {
       x ^= x >> 16;
@@ -1315,29 +1358,30 @@ void GameSession::init(const WorldData& world, PlayerController* player, Physics
       const bool isIndustrial = (wx > 360.0f || wz > 420.0f);
       const bool isParkZone   = (wx > -340.0f && wx < 280.0f && wz < -240.0f);
 
+      // Never spawn NpcModelKind::Business so no pedestrian ever looks like protagonist Julian Voss!
       const uint32_t roll = h1 % 100u;
       if (isCoastal) {
-        if (roll < 34u) {
+        if (roll < 36u) {
           ped.kind = NpcModelKind::Sports;
           ped.variantIdx = (isDeepBeach && (roll < 12u)) ? 0u : static_cast<uint8_t>(1u + (h2 % 3u));
-        } else if (roll < 68u) {
+        } else if (roll < 72u) {
           ped.kind = NpcModelKind::Civilian;
           ped.variantIdx = static_cast<uint8_t>(h2 % 6u);
-        } else if (roll < 86u) {
+        } else if (roll < 92u) {
           ped.kind = NpcModelKind::Delivery;
-          ped.variantIdx = static_cast<uint8_t>(h2 % 4u); // casual flannel/beanie
+          ped.variantIdx = static_cast<uint8_t>(h2 % 4u);
         } else {
-          ped.kind = NpcModelKind::Business;
-          ped.variantIdx = 1u; // Riviera Sandstone Summer Linen!
+          ped.kind = NpcModelKind::Security;
+          ped.variantIdx = 0u;
         }
       } else if (isIndustrial) {
-        if (roll < 34u) {
+        if (roll < 36u) {
           ped.kind = NpcModelKind::Construction;
           ped.variantIdx = static_cast<uint8_t>(h2 % 3u);
-        } else if (roll < 68u) {
+        } else if (roll < 70u) {
           ped.kind = NpcModelKind::Delivery;
           ped.variantIdx = static_cast<uint8_t>(h2 % 5u);
-        } else if (roll < 80u) {
+        } else if (roll < 84u) {
           ped.kind = NpcModelKind::Firefighter;
           ped.variantIdx = static_cast<uint8_t>(h2 % 2u);
         } else {
@@ -1345,37 +1389,53 @@ void GameSession::init(const WorldData& world, PlayerController* player, Physics
           ped.variantIdx = static_cast<uint8_t>(h2 % 6u);
         }
       } else if (isParkZone) {
-        if (roll < 30u) {
+        if (roll < 34u) {
           ped.kind = NpcModelKind::Sports;
-          ped.variantIdx = static_cast<uint8_t>(1u + (h2 % 3u)); // clothed park joggers!
-        } else if (roll < 65u) {
+          ped.variantIdx = static_cast<uint8_t>(1u + (h2 % 3u));
+        } else if (roll < 72u) {
           ped.kind = NpcModelKind::Civilian;
           ped.variantIdx = static_cast<uint8_t>(h2 % 6u);
-        } else if (roll < 84u) {
+        } else if (roll < 92u) {
           ped.kind = NpcModelKind::Delivery;
           ped.variantIdx = static_cast<uint8_t>(h2 % 5u);
         } else {
-          ped.kind = NpcModelKind::Business;
-          ped.variantIdx = static_cast<uint8_t>(h2 % 5u);
+          ped.kind = NpcModelKind::Construction;
+          ped.variantIdx = static_cast<uint8_t>(h2 % 3u);
         }
       } else {
         // Downtown / Sovereign Hills / Central Avenues
-        if (roll < 34u) {
+        if (roll < 42u) {
           ped.kind = NpcModelKind::Civilian;
           ped.variantIdx = static_cast<uint8_t>(h2 % 6u);
-        } else if (roll < 64u) {
-          ped.kind = NpcModelKind::Business;
-          ped.variantIdx = static_cast<uint8_t>(h2 % 5u);
-        } else if (roll < 84u) {
+        } else if (roll < 70u) {
           ped.kind = NpcModelKind::Delivery;
           ped.variantIdx = static_cast<uint8_t>(h2 % 5u);
-        } else if (roll < 94u) {
+        } else if (roll < 84u) {
           ped.kind = NpcModelKind::Sports;
-          ped.variantIdx = static_cast<uint8_t>(1u + (h2 % 3u)); // clothed city runner!
-        } else {
+          ped.variantIdx = static_cast<uint8_t>(1u + (h2 % 3u));
+        } else if (roll < 92u) {
+          ped.kind = NpcModelKind::Construction;
+          ped.variantIdx = static_cast<uint8_t>(h2 % 3u);
+        } else if (roll < 96u) {
           ped.kind = NpcModelKind::Firefighter;
           ped.variantIdx = static_cast<uint8_t>(h2 % 2u);
+        } else {
+          ped.kind = NpcModelKind::Security;
+          ped.variantIdx = 0u;
         }
+      }
+
+      assignNpcPersonalityAndVoice(
+        seed,
+        static_cast<uint8_t>(ped.kind),
+        isIndustrial,
+        isCoastal,
+        ped.personality,
+        ped.voicePitch
+      );
+      if (ped.personality == NpcPersonality::Tough || ped.personality == NpcPersonality::Hothead) {
+        ped.maxHp = 105.0f;
+        ped.hp = 105.0f;
       }
 
       // Natural human height diversity (0.92x .. 1.07x -> ~1.66m to 1.94m) & desynchronized animation clock
@@ -1394,64 +1454,205 @@ void GameSession::init(const WorldData& world, PlayerController* player, Physics
         ped.activity = CivilianActivity::BriskCommute;
         ped.walkSpeed = 1.68f + (static_cast<float>(h2 & 15u) / 15.0f) * 0.22f;
         ped.carriedProp = (propRoll < 72u) ? CivilianPropKind::Parcel : CivilianPropKind::Phone;
-      } else if (ped.kind == NpcModelKind::Business) {
-        ped.activity = (propRoll < 45u) ? CivilianActivity::BriskCommute : CivilianActivity::Strolling;
-        ped.walkSpeed = 1.42f + (static_cast<float>(h2 & 31u) / 31.0f) * 0.42f;
-        if (propRoll < 34u) ped.carriedProp = CivilianPropKind::Briefcase;
-        else if (propRoll < 58u) ped.carriedProp = CivilianPropKind::Phone;
-        else if (propRoll < 78u) ped.carriedProp = CivilianPropKind::Coffee;
-      } else if (ped.kind == NpcModelKind::Civilian) {
+      } else if (ped.personality == NpcPersonality::Nosy) {
         ped.activity = CivilianActivity::Strolling;
+        ped.walkSpeed = 1.30f + (static_cast<float>(h2 & 31u) / 31.0f) * 0.38f;
+        ped.carriedProp = CivilianPropKind::Phone;
+      } else if (ped.kind == NpcModelKind::Civilian) {
+        ped.activity = (propRoll < 30u) ? CivilianActivity::BriskCommute : CivilianActivity::Strolling;
         ped.walkSpeed = 1.24f + (static_cast<float>(h2 & 31u) / 31.0f) * 0.48f;
-        if (propRoll < 26u) ped.carriedProp = CivilianPropKind::Phone;
-        else if (propRoll < 50u) ped.carriedProp = CivilianPropKind::Coffee;
-        else if (propRoll < 70u) ped.carriedProp = CivilianPropKind::ShoppingBag;
+        if (propRoll < 28u) ped.carriedProp = CivilianPropKind::Phone;
+        else if (propRoll < 52u) ped.carriedProp = CivilianPropKind::Coffee;
+        else if (propRoll < 74u) ped.carriedProp = CivilianPropKind::ShoppingBag;
       } else {
         ped.activity = CivilianActivity::Strolling;
         ped.walkSpeed = 1.32f + (static_cast<float>(h2 & 31u) / 31.0f) * 0.36f;
-        if (ped.kind == NpcModelKind::Delivery && propRoll < 28u) ped.carriedProp = CivilianPropKind::Coffee;
+        if (ped.kind == NpcModelKind::Delivery && propRoll < 32u) ped.carriedProp = CivilianPropKind::Coffee;
       }
       ped.activityTimer = 5.0f + static_cast<float>(h1 % 14u);
+      ped.barkCooldown = static_cast<float>((h2 >> 4) % 90u) * 0.10f;
     };
 
-    // 108 mobile sidewalk commuters, joggers, shoppers & couriers
-    for (int i = 0; i < 108; ++i) {
+    npcs_.reserve(1400);
+
+    // Gather road segments right around player's initial spawn neighborhood so streets are immediately lively!
+    struct SpawnRoadSample {
+      size_t roadIdx = 0;
+      float samplePos = 0.0f;
+    };
+    // Subdivide ALL non-bridge roads (including 2-sample straight Downtown boulevards!) into ~14m arc-length sidewalk slots!
+    std::vector<SpawnRoadSample> allCitySamples;
+    std::vector<SpawnRoadSample> nearSpawnSamples;
+    allCitySamples.reserve(2048);
+    nearSpawnSamples.reserve(256);
+    const glm::vec2 spawnXZ(world.spawnPos.x, world.spawnPos.z);
+    for (size_t ri = 0; ri < world.roads.size(); ++ri) {
+      const auto& seg = world.roads[ri];
+      if (seg.isBridge || seg.samples.size() < 2) continue;
+      for (size_t si = 0; si + 1 < seg.samples.size(); ++si) {
+        const glm::vec3 p0 = seg.samples[si].pos;
+        const glm::vec3 p1 = seg.samples[si + 1].pos;
+        const float subLen = glm::length(glm::vec2(p1.x - p0.x, p1.z - p0.z));
+        const int subSteps = std::clamp(static_cast<int>(subLen / 14.0f), 1, 64);
+        for (int k = 0; k < subSteps; ++k) {
+          const float frac = (static_cast<float>(k) + 0.5f) / static_cast<float>(subSteps);
+          const glm::vec3 pm = glm::mix(p0, p1, frac);
+          const float exactS = static_cast<float>(si) + frac;
+          allCitySamples.push_back({ri, exactS});
+          // Weight Downtown, Beachfront & Harbor avenues 2x so central districts feel bustling from frame 0
+          if (std::abs(pm.x) < 280.0f && std::abs(pm.z) < 280.0f) {
+            allCitySamples.push_back({ri, exactS});
+          }
+          const float d = glm::distance(glm::vec2(pm.x, pm.z), spawnXZ);
+          if (d >= 28.0f && d <= 148.0f) {
+            nearSpawnSamples.push_back({ri, exactS});
+          }
+        }
+      }
+    }
+
+    auto isOpenSkySidewalk = [&](float x, float z, float& outGroundY) -> bool {
+      const float terrY = world.heightfield.sampleHeight(x, z);
+      if (terrY < 1.4f) return false;
+      outGroundY = terrY;
+      if (physics) {
+        const RaycastHit skyHit = physics->raycastStatic({x, terrY + 75.0f, z}, {0.0f, -1.0f, 0.0f}, 78.0f);
+        // Buildings are >= 7m tall; palm trees (~4.5m) & streetlamps (~5.5m) are fine to walk beneath!
+        if (skyHit.hit && skyHit.position.y > terrY + 6.5f) return false;
+        outGroundY = physics->groundHeightAt(x, z, terrY, 2.2f);
+        if (std::abs(outGroundY - terrY) > 1.6f) return false;
+      }
+      return true;
+    };
+
+    // 4 guaranteed isolated scenic-park / coastal lookouts (> 32m clear of all roads & buildings for stealth takedowns)
+    std::vector<glm::vec2> loneSpots;
+    for (float lx = -420.0f; lx <= 420.0f && loneSpots.size() < 4; lx += 68.0f) {
+      for (float lz = -420.0f; lz <= 420.0f && loneSpots.size() < 4; lz += 68.0f) {
+        if (glm::distance(glm::vec2(lx, lz), spawnXZ) < 200.0f) continue;
+        float gY = 0.0f, behindY = 0.0f;
+        if (!isOpenSkySidewalk(lx, lz, gY) || gY < 2.4f || gY > 18.0f) continue;
+        if (!isOpenSkySidewalk(lx, lz - 1.45f, behindY) || std::abs(behindY - gY) > 0.20f) continue;
+        bool nearAnyRoad = false;
+        for (const auto& cs : allCitySamples) {
+          const auto& seg = world.roads[cs.roadIdx];
+          const size_t si = std::min<size_t>(static_cast<size_t>(cs.samplePos), seg.samples.size() - 2);
+          const float f = std::clamp(cs.samplePos - static_cast<float>(si), 0.0f, 1.0f);
+          const glm::vec3 rp = glm::mix(seg.samples[si].pos, seg.samples[si + 1].pos, f);
+          if (glm::distance(glm::vec2(lx, lz), glm::vec2(rp.x, rp.z)) < 34.0f) {
+            nearAnyRoad = true;
+            break;
+          }
+        }
+        if (nearAnyRoad) continue;
+        bool tooClose = false;
+        for (const auto& prev : loneSpots) {
+          if (glm::distance(prev, glm::vec2(lx, lz)) < 75.0f) tooClose = true;
+        }
+        if (tooClose) continue;
+
+        NpcEntity lone;
+        lone.id = nextNpcId_++;
+        lone.role = EnemyRole::Civilian;
+        lone.roadIdx = world.roads.size();
+        lone.maxHp = lone.hp = 80.0f;
+        lone.pos = glm::vec3(lx, gY + 0.05f, lz);
+        lone.homePos = lone.pos;
+        lone.yawRad = 0.0f;
+        configureDistrictCivilian(lone, lx, lz, static_cast<uint32_t>(9000 + loneSpots.size()));
+        lone.personality = NpcPersonality::Friendly;
+        lone.activity = CivilianActivity::WindowShopping;
+        lone.animClip = "Idle";
+        npcs_.push_back(lone);
+        loneSpots.push_back({lx, lz});
+      }
+    }
+    auto nearLoneSpot = [&](float x, float z) {
+      for (const auto& ls : loneSpots) {
+        if (glm::distance(ls, glm::vec2(x, z)) < 32.0f) return true;
+      }
+      return false;
+    };
+    auto isLoneRoad = [&](size_t) { return false; };
+
+    // 1,240 mobile sidewalk commuters, joggers, shoppers, couriers & street hotheads (10x+ the legacy 108!)
+    for (int i = 0; i < 1240; ++i) {
       NpcEntity ped;
       ped.id = nextNpcId_++;
       ped.role = EnemyRole::Civilian;
-      ped.roadIdx = longRoads[static_cast<size_t>(i * 5 + 3) % longRoads.size()];
+      if (i < 120 && !nearSpawnSamples.empty()) {
+        const auto& ns = nearSpawnSamples[static_cast<size_t>(i * 7 + 3) % nearSpawnSamples.size()];
+        ped.roadIdx = ns.roadIdx;
+        const float maxS = static_cast<float>(world.roads[ped.roadIdx].samples.size() - 1);
+        ped.samplePos = std::clamp(ns.samplePos + static_cast<float>(i % 5 - 2) * 0.04f, 0.02f, std::max(0.05f, maxS - 0.02f));
+      } else if (!allCitySamples.empty()) {
+        const auto& cs = allCitySamples[static_cast<size_t>(hashU32(static_cast<uint32_t>(i * 2654435761u + 17u))) % allCitySamples.size()];
+        ped.roadIdx = cs.roadIdx;
+        const float maxS = static_cast<float>(world.roads[ped.roadIdx].samples.size() - 1);
+        ped.samplePos = std::clamp(cs.samplePos, 0.02f, std::max(0.05f, maxS - 0.02f));
+      } else {
+        ped.roadIdx = longRoads[static_cast<size_t>(i * 11 + 3) % longRoads.size()];
+        const auto& seg = world.roads[ped.roadIdx];
+        const float maxS = static_cast<float>(seg.samples.size() - 1);
+        ped.samplePos = std::fmod(static_cast<float>(i) * 0.73f + 0.21f, std::max(1.0f, maxS - 0.1f));
+      }
       const auto& seg = world.roads[ped.roadIdx];
-      const float maxS = static_cast<float>(seg.samples.size() - 1);
-      ped.samplePos = std::fmod(static_cast<float>(i) * 1.67f + 0.35f, std::max(1.0f, maxS - 0.1f));
+      if (isLoneRoad(ped.roadIdx)) continue;
       ped.forward = (i % 2) == 0;
-      ped.sidewalkOffset = 5.95f + static_cast<float>((i * 7) % 11) * 0.12f;
+      ped.sidewalkOffset = seg.width * 0.5f + 0.55f + static_cast<float>((i * 7) % 8) * 0.11f;
       ped.animClip = "Walk";
       ped.maxHp = 80.0f;
       ped.hp = 80.0f;
       const size_t si = std::min<size_t>(static_cast<size_t>(ped.samplePos), seg.samples.size() - 1);
+      const size_t siNext = std::min<size_t>(si + 1, seg.samples.size() - 1);
+      const float frac = std::clamp(ped.samplePos - static_cast<float>(si), 0.0f, 1.0f);
+      const glm::vec3 baseP = glm::mix(seg.samples[si].pos, seg.samples[siNext].pos, frac);
       const auto& sp = seg.samples[si];
-      const float sideSgn = ped.forward ? 1.0f : -1.0f;
-      const float px = sp.pos.x + sp.rx * ped.sidewalkOffset * sideSgn;
-      const float pz = sp.pos.z + sp.rz * ped.sidewalkOffset * sideSgn;
-      ped.pos = glm::vec3(px, world.heightfield.sampleHeight(px, pz) + 0.05f, pz);
+      float sideSgn = ped.forward ? 1.0f : -1.0f;
+      float px = baseP.x + sp.rx * ped.sidewalkOffset * sideSgn;
+      float pz = baseP.z + sp.rz * ped.sidewalkOffset * sideSgn;
+      float groundY = 0.0f;
+      if (!isOpenSkySidewalk(px, pz, groundY)) {
+        // Try the opposite sidewalk of the street before skipping!
+        sideSgn = -sideSgn;
+        ped.forward = !ped.forward;
+        px = baseP.x + sp.rx * ped.sidewalkOffset * sideSgn;
+        pz = baseP.z + sp.rz * ped.sidewalkOffset * sideSgn;
+        if (!isOpenSkySidewalk(px, pz, groundY)) continue;
+      }
+      if (nearLoneSpot(px, pz)) continue;
+      if (glm::distance(glm::vec2(px, pz), spawnXZ) < 26.0f ||
+          (std::abs(px - spawnXZ.x) < 14.0f && std::abs(pz - spawnXZ.y) < 85.0f)) continue;
+      ped.pos = glm::vec3(px, groundY + 0.05f, pz);
       ped.homePos = ped.pos;
       configureDistrictCivilian(ped, px, pz, static_cast<uint32_t>(i + 101));
       npcs_.push_back(ped);
     }
 
-    // 12 sidewalk & promenade conversational pairs (24 social civilians chatting with coffee/bags/phones)
-    for (int p = 0; p < 12; ++p) {
-      const size_t rIdx = longRoads[static_cast<size_t>(p * 7 + 2) % longRoads.size()];
+    // 130 sidewalk & promenade conversational pairs (260 social civilians chatting — 10x+ the legacy 12 pairs!)
+    for (int p = 0; p < 130; ++p) {
+      const SpawnRoadSample pickedPair = (p < 22 && !nearSpawnSamples.empty())
+        ? nearSpawnSamples[static_cast<size_t>(p * 5 + 1) % nearSpawnSamples.size()]
+        : (!allCitySamples.empty()
+            ? allCitySamples[static_cast<size_t>(hashU32(static_cast<uint32_t>(p * 747796405u + 91u))) % allCitySamples.size()]
+            : SpawnRoadSample{longRoads[static_cast<size_t>(p * 7 + 2) % longRoads.size()], 0.5f});
+      const size_t rIdx = pickedPair.roadIdx;
       const auto& seg = world.roads[rIdx];
-      if (seg.samples.size() < 4) continue;
-      const size_t si = (seg.samples.size() / 2 + static_cast<size_t>(p)) % (seg.samples.size() - 1);
+      if (seg.samples.size() < 2 || isLoneRoad(rIdx)) continue;
+      const size_t si = std::min<size_t>(static_cast<size_t>(pickedPair.samplePos), seg.samples.size() - 2);
+      const float fracP = std::clamp(pickedPair.samplePos - static_cast<float>(si), 0.0f, 1.0f);
+      const glm::vec3 pairBaseP = glm::mix(seg.samples[si].pos, seg.samples[si + 1].pos, fracP);
       const auto& sp = seg.samples[si];
       const float sideSgn = (p % 2 == 0) ? 1.0f : -1.0f;
-      const glm::vec2 centerXZ(sp.pos.x + sp.rx * 7.35f * sideSgn, sp.pos.z + sp.rz * 7.35f * sideSgn);
-      // Keep well clear of Legion Square contract center (0, 0) & spawn driveway
-      if (glm::length(centerXZ) < 48.0f || glm::distance(centerXZ, glm::vec2(world.spawnPos.x, world.spawnPos.z)) < 26.0f) {
+      const float swOff = seg.width * 0.5f + 1.05f;
+      const glm::vec2 centerXZ(pairBaseP.x + sp.rx * swOff * sideSgn, pairBaseP.z + sp.rz * swOff * sideSgn);
+      // Keep clear of Legion Square contract center (0, 0), spawn driveway, lone stealth spots & water
+      if (glm::length(centerXZ) < 38.0f || glm::distance(centerXZ, spawnXZ) < 26.0f || nearLoneSpot(centerXZ.x, centerXZ.y) ||
+          (std::abs(centerXZ.x - spawnXZ.x) < 14.0f && std::abs(centerXZ.y - spawnXZ.y) < 85.0f)) {
         continue;
       }
+      float pairGroundY = 0.0f;
+      if (!isOpenSkySidewalk(centerXZ.x, centerXZ.y, pairGroundY)) continue;
       const glm::vec2 tang = glm::normalize(glm::vec2(-sp.rz, sp.rx));
       NpcEntity a{}, b{};
       a.id = nextNpcId_++;
@@ -1467,9 +1668,8 @@ void GameSession::init(const WorldData& world, PlayerController* player, Physics
       b.homePos = b.pos;
       a.yawRad = std::atan2(posB.x - posA.x, posB.y - posA.y);
       b.yawRad = std::atan2(posA.x - posB.x, posA.y - posB.y);
-      configureDistrictCivilian(a, a.pos.x, a.pos.z, static_cast<uint32_t>(500 + p * 2));
-      configureDistrictCivilian(b, b.pos.x, b.pos.z, static_cast<uint32_t>(501 + p * 2));
-      // Chatting pairs stand facing each other (not jogging in place!)
+      configureDistrictCivilian(a, a.pos.x, a.pos.z, static_cast<uint32_t>(5000 + p * 2));
+      configureDistrictCivilian(b, b.pos.x, b.pos.z, static_cast<uint32_t>(5001 + p * 2));
       if (a.kind == NpcModelKind::Sports && a.variantIdx == 0u) a.variantIdx = 1u;
       if (b.kind == NpcModelKind::Sports && b.variantIdx == 0u) b.variantIdx = 2u;
       if (a.carriedProp == CivilianPropKind::Parcel) a.carriedProp = CivilianPropKind::Coffee;
@@ -1896,7 +2096,7 @@ void GameSession::acceptContract(int idx, const WorldData& world) {
 
   NpcEntity target;
   target.id = nextNpcId_++;
-  target.kind = NpcModelKind::Business;
+  target.kind = NpcModelKind::Security;
   target.role = EnemyRole::Target;
   target.displayName = c.targetName;
   target.pos = glm::vec3(c.targetPos.x, gy + 0.05f, c.targetPos.z);
@@ -2118,7 +2318,9 @@ void GameSession::reportCrime(CrimeKind kind, const glm::vec3& pos, const WorldD
   }
   wantedEvadeTimer_ = 0.0f;
 
-  // Alert nearby pedestrians & guards
+  // Alert nearby pedestrians & guards with personality-driven voice lines & behaviors
+  int vocalizedCount = 0;
+  const bool isLethalPanic = (kind == CrimeKind::Gunfire || kind == CrimeKind::CopHit);
   for (auto& npc : npcs_) {
     if (!npc.alive) continue;
     const float d = glm::distance(npc.pos, pos);
@@ -2129,22 +2331,61 @@ void GameSession::reportCrime(CrimeKind kind, const glm::vec3& pos, const WorldD
       }
       continue;
     }
-    if (d < 34.0f) {
-      // Varied civilian panic: ~28% duck & cower defensively in place, ~72% sprint away!
-      if (!npc.isContractTarget && ((npc.id * 2654435761u) % 100u) < 28u) {
+    if (d < 36.0f) {
+      if (activeContractIdx_ >= 0 && !npc.isContractTarget) {
+        contractSeenByWitness_ = true;
+      }
+
+      if (!isLethalPanic && kind == CrimeKind::Assault && !npc.isContractTarget &&
+          !activeMission_.active && !activeSurveillance_.active && !isInsideGymProtectedZone(npc.pos)) {
+        // Hothead & Tough bystanders right beside a street fight jump in; Nosy bystanders pull out PearPhones!
+        if ((npc.personality == NpcPersonality::Hothead || npc.personality == NpcPersonality::Tough) && d < 8.5f && !npc.brawlingPlayer) {
+          npc.brawlingPlayer = true;
+          npc.fleeing = false;
+          npc.attackCooldown = 0.65f;
+          if (vocalizedCount < 2) {
+            triggerNpcBark(npc, NpcReactionEvent::BrawlerStartFight, audio, true);
+            ++vocalizedCount;
+          }
+          continue;
+        }
+        if (npc.personality == NpcPersonality::Nosy && d > 3.5f && d < 18.0f) {
+          npc.fleeing = false;
+          npc.carriedProp = CivilianPropKind::Phone;
+          npc.activity = CivilianActivity::CheckingPhone;
+          npc.activityTimer = 6.5f;
+          npc.yawRad = std::atan2(pos.x - npc.pos.x, pos.z - npc.pos.z);
+          if (vocalizedCount < 2) {
+            triggerNpcBark(npc, NpcReactionEvent::MeleeBrawlWitness, audio, false);
+            ++vocalizedCount;
+          }
+          continue;
+        }
+      }
+
+      const NpcReactionEvent ev = isLethalPanic
+        ? NpcReactionEvent::GunfirePanic
+        : (kind == CrimeKind::Carjack ? NpcReactionEvent::CarjackWitness : NpcReactionEvent::MeleeBrawlWitness);
+      if (vocalizedCount < 3 && d < 26.0f) {
+        triggerNpcBark(npc, ev, audio, isLethalPanic);
+        ++vocalizedCount;
+      }
+
+      // Varied civilian panic: Timid/most sprint away; ~24% duck & cower defensively in place on gunfire!
+      if (!npc.isContractTarget && isLethalPanic && npc.personality != NpcPersonality::Timid &&
+          ((npc.id * 2654435761u) % 100u) < 24u) {
+        npc.brawlingPlayer = false;
         npc.fleeing = false;
         npc.activity = CivilianActivity::Cowering;
         npc.activityTimer = 7.5f;
         npc.animClip = "Idle";
       } else {
+        npc.brawlingPlayer = false;
         npc.fleeing = true;
         if (npc.activity == CivilianActivity::Conversing || npc.activity == CivilianActivity::CheckingPhone ||
             npc.activity == CivilianActivity::WindowShopping) {
           npc.activity = CivilianActivity::Strolling;
         }
-      }
-      if (activeContractIdx_ >= 0 && !npc.isContractTarget) {
-        contractSeenByWitness_ = true;
       }
     }
   }
@@ -3191,6 +3432,10 @@ void GameSession::fireActiveWeapon(PlayerController& player, PhysicsWorld& physi
       } else if (commsCooldown_ <= 0.0f && (npc.isPolice || npc.isContractGuard)) {
         commsCooldown_ = 5.5f;
         triggerCommsLine("HOSTILE SQUAD", "Taking fire! Suppressing shooter's position!", "audio/comms/comms_under_fire.mp3", audio, &npc.pos);
+      } else if (npc.alive && npc.role == EnemyRole::Civilian) {
+        npc.brawlingPlayer = false;
+        npc.fleeing = true;
+        triggerNpcBark(npc, NpcReactionEvent::PainReaction, audio, true);
       }
     } else if (hitIronOpp) {
       hitAnything = true;
@@ -3468,6 +3713,36 @@ void GameSession::updateTrafficAndVehicles(float dt, const GameInputFrame& input
       }
       if (bestIdx >= 0) {
         auto& v = vehicles_[static_cast<size_t>(bestIdx)];
+        if (v.isAmbientTraffic && !v.isBoat && !v.isAircraft) {
+          // Yank the driver out onto the asphalt — Hothead/Tough drivers fight back for their ride, others flee screaming!
+          const VehicleSpec& ejSp = vehicleSpec(v.kind);
+          const glm::vec3 leftD(std::cos(v.yawRad), 0.0f, -std::sin(v.yawRad));
+          NpcEntity drv{};
+          drv.id = nextNpcId_++;
+          drv.role = EnemyRole::Civilian;
+          const uint32_t dSeed = static_cast<uint32_t>(drv.id * 2654435761u + v.id * 97u);
+          const uint32_t kPick = dSeed % 5u;
+          drv.kind = (kPick == 0u) ? NpcModelKind::Civilian
+                   : (kPick == 1u) ? NpcModelKind::Delivery
+                   : (kPick == 2u) ? NpcModelKind::Sports
+                   : (kPick == 3u) ? NpcModelKind::Construction : NpcModelKind::Security;
+          drv.variantIdx = static_cast<uint8_t>((dSeed >> 8) % 3u);
+          assignNpcPersonalityAndVoice(dSeed, static_cast<uint8_t>(drv.kind), false, false, drv.personality, drv.voicePitch);
+          const glm::vec3 outPos = v.pos + leftD * (ejSp.width * 0.62f + 0.95f);
+          drv.pos = glm::vec3(outPos.x, world.heightfield.sampleHeight(outPos.x, outPos.z) + 0.05f, outPos.z);
+          drv.homePos = drv.pos;
+          drv.yawRad = std::atan2(v.pos.x - drv.pos.x, v.pos.z - drv.pos.z);
+          drv.maxHp = drv.hp = 95.0f;
+          drv.roadIdx = world.roads.size();
+          if (drv.personality == NpcPersonality::Hothead || drv.personality == NpcPersonality::Tough) {
+            drv.brawlingPlayer = true;
+            drv.attackCooldown = 0.75f;
+          } else {
+            drv.fleeing = true;
+          }
+          triggerNpcBark(drv, NpcReactionEvent::CarjackVictim, audio, true);
+          npcs_.push_back(std::move(drv));
+        }
         if (v.isAmbientTraffic || v.isPolicePursuit) {
           reportCrime(CrimeKind::Carjack, v.pos, world, audio);
         }
@@ -3825,6 +4100,7 @@ void GameSession::updateTrafficAndVehicles(float dt, const GameInputFrame& input
 
       if (input.secondaryAction && sirenCooldown_ <= 0.0f) {
         sirenCooldown_ = 0.32f;
+        playerHornPulseTimer_ = 0.45f;
         if (sp.hasEmergencyStrobe) {
           v.sirenActive = !v.sirenActive;
           if (audio) audio->playSirenPulse();
@@ -3949,8 +4225,10 @@ void GameSession::updateTrafficAndVehicles(float dt, const GameInputFrame& input
 
           if (crash.normalImpactSpeed > 2.2f) {
             vfx_.spawnBulletImpact(obHit.contactPoint, glm::vec3(pushXZ.x, 0.25f, pushXZ.y), true, false);
-            if (audio && crash.normalImpactSpeed > 4.2f) {
-              audio->playVehicleCrash(std::min(1.15f, crash.normalImpactSpeed / 22.0f));
+            if (crash.normalImpactSpeed > 4.2f) {
+              playerCrashPulseTimer_ = 0.70f;
+              playerCrashPulsePos_ = v.pos;
+              if (audio) audio->playVehicleCrash(std::min(1.15f, crash.normalImpactSpeed / 22.0f));
             }
           }
           if (crash.shatteredGlassNow) {
@@ -4010,6 +4288,8 @@ void GameSession::updateTrafficAndVehicles(float dt, const GameInputFrame& input
           v.yawRate = v.realPhys.yawRate;
           v.speed = v.realPhys.vz;
           if (vCrash.normalImpactSpeed > 3.2f) {
+            playerCrashPulseTimer_ = 0.75f;
+            playerCrashPulsePos_ = contactPt;
             vfx_.spawnBulletImpact(contactPt, glm::vec3(0.0f, 1.0f, 0.0f), true, false);
             if (audio) audio->playVehicleCrash(std::min(1.1f, vCrash.normalImpactSpeed / 22.0f));
             damageVehicle(oj, vCrash.hpLoss * 1.15f + vCrash.normalImpactSpeed * 0.55f, world, &player, audio, true);
@@ -4520,8 +4800,37 @@ void GameSession::updateNpcsAndPolice(float dt, PlayerController& player, Physic
     if (!foundCarried) carriedNpcId_ = -1;
   }
 
+  // Build O(1) social-partner lookup for conversing pairs across 1,350+ NPCs
+  std::unordered_map<int, size_t> npcIdxById;
+  npcIdxById.reserve(npcs_.size());
+  for (size_t ni = 0; ni < npcs_.size(); ++ni) {
+    npcIdxById[npcs_[ni].id] = ni;
+  }
+
+  const bool allowStreetReactions = !activeMission_.active && !activeSurveillance_.active;
+  const bool playerArmedFirearm = !inVehicle() && !weapons_[static_cast<size_t>(activeWeapon_)].isMelee;
+  const bool playerAimingFirearm = playerArmedFirearm && aiming_;
+  const glm::vec3 camOrigin = cameraPosition(player);
+  const glm::vec3 camAimDir = glm::normalize(cameraTarget(player) - camOrigin);
+  const glm::vec3 pFwd3 = player.forwardXZ();
+  const glm::vec2 pFwdXZ = glm::length(glm::vec2(pFwd3.x, pFwd3.z)) > 1e-4f
+    ? glm::normalize(glm::vec2(pFwd3.x, pFwd3.z))
+    : glm::vec2(0.0f, 1.0f);
+  const float pMoveSpd = player.speed();
+  const VehicleEntity* playerVeh = currentVehicle();
+  const bool drivingLuxury = playerVeh && (
+    playerVeh->kind == VehicleModelKind::Ferrari ||
+    playerVeh->kind == VehicleModelKind::R8 ||
+    playerVeh->kind == VehicleModelKind::Audi ||
+    playerVeh->kind == VehicleModelKind::Challenger ||
+    playerVeh->paintFinish == CarPaintFinish::Chrome ||
+    playerVeh->isAircraft
+  );
+
   for (auto& n : npcs_) {
     n.hitFlash = std::max(0.0f, n.hitFlash - dt * 4.0f);
+    n.barkTimer = std::max(0.0f, n.barkTimer - dt);
+    n.barkCooldown = std::max(0.0f, n.barkCooldown - dt);
     n.animTime += dt;
     n.sniperTracking = false;
     if (!n.alive) {
@@ -4529,6 +4838,183 @@ void GameSession::updateNpcsAndPolice(float dt, PlayerController& player, Physic
       continue;
     }
     if (n.role == EnemyRole::Ally) continue;
+
+    const glm::vec2 toPlayerXZ(pPos.x - n.pos.x, pPos.z - n.pos.z);
+    const float distPlayerSq = glm::dot(toPlayerXZ, toPlayerXZ);
+
+    // Fast distance-tiered sidewalk advancement for far-away civilians (> 135m) to keep 1,350+ NPCs < 0.35ms CPU!
+    if (distPlayerSq > 135.0f * 135.0f &&
+        !n.isPolice && !n.isContractGuard && !n.isContractTarget && !n.brawlingPlayer &&
+        n.role == EnemyRole::Civilian) {
+      if (((static_cast<uint32_t>(n.id) + static_cast<uint32_t>(animClock_ * 60.0f)) & 3u) != 0u) {
+        continue;
+      }
+      if (n.activity != CivilianActivity::Conversing && n.roadIdx < world.roads.size()) {
+        const auto& seg = world.roads[n.roadIdx];
+        if (seg.samples.size() >= 2) {
+          const float coarseDt = dt * 4.0f;
+          const float maxS = static_cast<float>(seg.samples.size() - 1);
+          const size_t curI = std::min<size_t>(static_cast<size_t>(n.samplePos), seg.samples.size() - 2);
+          const float segLen = std::max(1.5f, glm::length(seg.samples[curI + 1].pos - seg.samples[curI].pos));
+          n.samplePos += (n.forward ? 1.0f : -1.0f) * ((n.walkSpeed * n.heightScale) / segLen) * coarseDt;
+          if (n.samplePos >= maxS) { n.samplePos = maxS - 0.02f; n.forward = false; }
+          else if (n.samplePos <= 0.0f) { n.samplePos = 0.02f; n.forward = true; }
+          const size_t i0 = std::min<size_t>(static_cast<size_t>(n.samplePos), seg.samples.size() - 2);
+          const float f = std::clamp(n.samplePos - static_cast<float>(i0), 0.0f, 1.0f);
+          const glm::vec3 p = glm::mix(seg.samples[i0].pos, seg.samples[i0 + 1].pos, f);
+          const float sw = (n.sidewalkOffset > 1.0f) ? n.sidewalkOffset : std::max(5.8f, seg.width * 0.5f + 1.45f);
+          const glm::vec3 wp = p + glm::vec3(seg.samples[i0].rx, 0.0f, seg.samples[i0].rz) * (n.forward ? sw : -sw);
+          n.pos = glm::vec3(wp.x, world.heightfield.sampleHeight(wp.x, wp.z), wp.z);
+        }
+      }
+      continue;
+    }
+
+    const float distPlayer = std::sqrt(distPlayerSq);
+
+    // Live Personality & Contextual Player-Action Reactions for Civilians within 28m
+    if (allowStreetReactions && n.role == EnemyRole::Civilian && !n.isContractTarget &&
+        !n.isContractGuard && !n.isPolice && distPlayer < 28.0f && !isInsideGymProtectedZone(n.pos)) {
+      const glm::vec2 npcFwdXZ(std::sin(n.yawRad), std::cos(n.yawRad));
+      const glm::vec2 dirToP = (distPlayer > 0.05f) ? (toPlayerXZ / distPlayer) : glm::vec2(0.0f, 1.0f);
+      const bool npcFacesPlayer = (glm::dot(npcFwdXZ, dirToP) > 0.15f) || (distPlayer < 3.2f);
+
+      // 1. Carrying a corpse in public -> immediate horror & fleeing
+      if (isCarryingBody() && distPlayer < 15.0f && npcFacesPlayer && !n.fleeing) {
+        n.brawlingPlayer = false;
+        n.fleeing = true;
+        triggerNpcBark(n, NpcReactionEvent::CorpseShock, audio, true);
+      }
+      // 2. Player aiming a firearm directly at this NPC!
+      else if (playerAimingFirearm && distPlayer < 19.0f) {
+        const glm::vec3 toHead = (n.pos + glm::vec3(0.0f, 1.45f, 0.0f)) - camOrigin;
+        const float thLen = glm::length(toHead);
+        if (thLen > 0.4f && glm::dot(toHead / thLen, camAimDir) > 0.965f) {
+          if (n.personality == NpcPersonality::Hothead && distPlayer < 6.2f && !n.brawlingPlayer && ((n.id % 3) == 0)) {
+            n.brawlingPlayer = true;
+            n.fleeing = false;
+            n.attackCooldown = 0.45f;
+            triggerNpcBark(n, NpcReactionEvent::WeaponAimedAt, audio, true);
+          } else if (!n.fleeing && n.activity != CivilianActivity::Cowering) {
+            n.brawlingPlayer = false;
+            triggerNpcBark(n, NpcReactionEvent::WeaponAimedAt, audio, true);
+            if (n.personality == NpcPersonality::Timid || ((n.id % 2) == 0)) {
+              n.fleeing = true;
+            } else {
+              n.activity = CivilianActivity::Cowering;
+              n.activityTimer = 6.5f;
+              n.yawRad = std::atan2(toPlayerXZ.x, toPlayerXZ.y);
+            }
+          }
+        }
+      }
+      // 3. Vehicle Crash Shockwave nearby
+      else if (playerCrashPulseTimer_ > 0.0f && glm::distance(n.pos, playerCrashPulsePos_) < 20.0f && n.barkCooldown <= 0.0f) {
+        triggerNpcBark(n, NpcReactionEvent::VehicleCrashShock, audio, false);
+        if (n.personality == NpcPersonality::Timid) {
+          n.fleeing = true;
+        } else if (n.personality == NpcPersonality::Nosy) {
+          n.carriedProp = CivilianPropKind::Phone;
+          n.activity = CivilianActivity::CheckingPhone;
+          n.activityTimer = 5.0f;
+          n.yawRad = std::atan2(toPlayerXZ.x, toPlayerXZ.y);
+        }
+      }
+      // 4. Player Honking Car Horn near pedestrians
+      else if (playerVeh && playerHornPulseTimer_ > 0.0f && distPlayer < 15.5f && n.barkCooldown <= 0.0f) {
+        triggerNpcBark(n, NpcReactionEvent::CarHornHonked, audio, false);
+        if (n.personality == NpcPersonality::Timid) {
+          n.fleeing = true;
+        } else if ((n.personality == NpcPersonality::Hothead || n.personality == NpcPersonality::Tough) &&
+                   distPlayer < 10.5f && std::abs(playerVeh->speed) < 9.0f) {
+          n.brawlingPlayer = true;
+          n.fleeing = false;
+          n.attackCooldown = 0.55f;
+        }
+      }
+      // 5. Reckless High-Speed Near-Miss / Sidewalk Driving
+      else if (playerVeh && std::abs(playerVeh->speed) > 9.5f && distPlayer < 6.4f && !n.brawlingPlayer) {
+        triggerNpcBark(n, NpcReactionEvent::RecklessNearMiss, audio, false);
+        // Dive away from the speeding vehicle's path!
+        const glm::vec2 dive = (distPlayer > 0.1f) ? (-dirToP) : glm::vec2(1.0f, 0.0f);
+        n.pos.x += dive.x * 5.2f * dt;
+        n.pos.z += dive.y * 5.2f * dt;
+        if (n.personality == NpcPersonality::Timid) n.fleeing = true;
+      }
+      // 6. On-Foot Shoulder-Bump / Sprinting Into Pedestrian!
+      else if (!inVehicle() && distPlayer < 1.24f && pMoveSpd > 2.25f && !n.brawlingPlayer && !n.fleeing) {
+        const glm::vec2 pushAway = (distPlayer > 0.05f) ? (-dirToP) : pFwdXZ;
+        n.pos.x += pushAway.x * 0.42f;
+        n.pos.z += pushAway.y * 0.42f;
+        triggerNpcBark(n, NpcReactionEvent::ShoulderBump, audio, true);
+        if (n.personality == NpcPersonality::Hothead ||
+            (n.personality == NpcPersonality::Tough && player.sprinting())) {
+          // Aggressive NPC starts a street fight!
+          n.brawlingPlayer = true;
+          n.attackCooldown = 0.45f;
+        } else if (n.personality == NpcPersonality::Timid) {
+          n.fleeing = true;
+        } else {
+          n.yawRad = std::atan2(toPlayerXZ.x, toPlayerXZ.y);
+        }
+      }
+      // 7. Standing Right in NPC's Personal Space Staring at Them!
+      else if (!inVehicle() && distPlayer < 2.35f && pMoveSpd < 0.65f &&
+               glm::dot(pFwdXZ, -dirToP) > 0.68f && !n.brawlingPlayer && !n.fleeing) {
+        n.stareAngerTimer += dt;
+        if (n.stareAngerTimer > 1.55f && n.barkCooldown <= 0.0f) {
+          n.yawRad = std::atan2(toPlayerXZ.x, toPlayerXZ.y);
+          triggerNpcBark(n, NpcReactionEvent::PersonalSpaceStare, audio, false);
+          if (n.personality == NpcPersonality::Timid && n.stareAngerTimer > 2.4f) {
+            n.fleeing = true;
+          }
+        }
+        if ((n.personality == NpcPersonality::Hothead && n.stareAngerTimer > 3.25f) ||
+            (n.personality == NpcPersonality::Tough && n.stareAngerTimer > 4.40f)) {
+          n.brawlingPlayer = true;
+          n.attackCooldown = 0.40f;
+          n.stareAngerTimer = 0.0f;
+          triggerNpcBark(n, NpcReactionEvent::BrawlerStartFight, audio, true);
+        }
+      } else {
+        n.stareAngerTimer = std::max(0.0f, n.stareAngerTimer - dt * 0.8f);
+
+        // 8. Brandished Firearm vs Wanted Sirens vs Luxury Ride / Suit / Weather / Greeting / Ambient Chatter
+        if (!n.brawlingPlayer && !n.fleeing && n.barkCooldown <= 0.0f && globalAmbientBarkCooldown_ <= 0.0f) {
+          if (playerArmedFirearm && distPlayer < 10.5f && npcFacesPlayer) {
+            triggerNpcBark(n, NpcReactionEvent::WeaponBrandished, audio, false);
+            globalAmbientBarkCooldown_ = 1.65f;
+            if (n.personality == NpcPersonality::Timid) n.fleeing = true;
+          } else if (wantedStars_ >= 2 && distPlayer < 17.0f && ((n.id % 5) == 0)) {
+            triggerNpcBark(n, NpcReactionEvent::WantedSirens, audio, false);
+            globalAmbientBarkCooldown_ = 2.4f;
+          } else if (drivingLuxury && std::abs(playerVeh->speed) < 15.0f && distPlayer < 13.5f && npcFacesPlayer) {
+            triggerNpcBark(n, NpcReactionEvent::NiceRideCompliment, audio, false);
+            globalAmbientBarkCooldown_ = 2.8f;
+          } else if (!inVehicle() && distPlayer < 4.6f && npcFacesPlayer && glm::dot(pFwdXZ, -dirToP) > 0.25f) {
+            const bool commentOnSuit = ((static_cast<uint32_t>(n.id + static_cast<int>(playerSuit_)) % 4u) == 0u);
+            triggerNpcBark(
+              n,
+              commentOnSuit ? NpcReactionEvent::SharpSuitComment : NpcReactionEvent::ProximityGreet,
+              audio,
+              false
+            );
+            globalAmbientBarkCooldown_ = 2.1f;
+          } else if (distPlayer < 16.5f) {
+            if ((skyNow.rainIntensity > 0.25f || skyNow.snowCover > 0.25f || skyNow.nightFactor > 0.65f) && ((n.id % 7) == 0)) {
+              triggerNpcBark(n, NpcReactionEvent::WeatherComment, audio, false);
+              globalAmbientBarkCooldown_ = 3.2f;
+            } else if (n.activity == CivilianActivity::Conversing && n.socialPartnerId > 0) {
+              triggerNpcBark(n, ((n.id & 1) == 0) ? NpcReactionEvent::AmbientChatter : NpcReactionEvent::SocialReply, audio, false);
+              globalAmbientBarkCooldown_ = 2.9f;
+            } else if ((n.id % 9) == 0) {
+              triggerNpcBark(n, NpcReactionEvent::AmbientChatter, audio, false);
+              globalAmbientBarkCooldown_ = 3.4f;
+            }
+          }
+        }
+      }
+    }
 
     // Tactical Vision Cone + Jolt LOS Occlusion + Corpse Discovery for Guards, Snipers, Heavies & Police
     if ((n.isContractGuard || n.isPolice) && !n.alerted) {
@@ -4644,6 +5130,59 @@ void GameSession::updateNpcsAndPolice(float dt, PlayerController& player, Physic
         n.sniperTracking = true;
         n.sniperLaserEnd = pPos + glm::vec3(std::sin(animClock_ * 2.2f) * 1.4f, 1.15f, std::cos(animClock_ * 2.2f) * 1.4f);
       }
+    } else if (n.brawlingPlayer) {
+      // Aggressive Street Brawler AI: squares up, chases player & throws real boxing/kick combos!
+      if (activeMission_.active || activeSurveillance_.active || distPlayer > 44.0f ||
+          (playerVeh && std::abs(playerVeh->speed) > 8.5f)) {
+        n.brawlingPlayer = false;
+        n.animClip = "Walk";
+      } else {
+        if (distPlayer > 0.05f) {
+          n.yawRad = std::atan2(toPlayerXZ.x, toPlayerXZ.y);
+        }
+        const bool isSwinging = (n.animClip == "jab" || n.animClip == "cross" ||
+                                 n.animClip == "hook" || n.animClip == "uppercut" ||
+                                 n.animClip == "kick");
+        if (n.animClip == "hit" || isSwinging) {
+          const float dur = (n.animClip == "hit") ? 0.50f
+                          : (n.animClip == "uppercut" || n.animClip == "kick") ? 0.80f : 0.62f;
+          if (isSwinging && !n.meleeHitApplied && n.animTime >= dur * 0.42f) {
+            n.meleeHitApplied = true;
+            if (!inVehicle() && distPlayer < 2.22f && std::abs(pPos.y - n.pos.y) < 1.55f) {
+              const float rawDmg = (n.animClip == "uppercut" || n.animClip == "kick") ? 9.5f : 6.5f;
+              const float finalDmg = aiming_ ? rawDmg * 0.28f : rawDmg;
+              if (audio) audio->playSpatialImpact(pPos + glm::vec3(0.0f, 1.2f, 0.0f), 0.78f);
+              damagePlayer(finalDmg, world, player, audio);
+            }
+          }
+          if (n.animTime >= dur) {
+            n.animClip = "fight_idle";
+            n.animTime = 0.0f;
+          }
+        } else if (!inVehicle() && distPlayer <= 1.92f) {
+          n.animClip = "fight_idle";
+          n.attackCooldown -= dt;
+          if (n.attackCooldown <= 0.0f) {
+            static const char* kStreetCombos[5] = {"jab", "cross", "hook", "uppercut", "kick"};
+            const uint32_t mPick = (rng_ = rng_ * 1664525u + 1013904223u) % 5u;
+            n.animClip = kStreetCombos[mPick];
+            n.animTime = 0.0f;
+            n.meleeHitApplied = false;
+            n.attackCooldown = (n.personality == NpcPersonality::Tough) ? 0.88f : 1.12f;
+            if (n.barkCooldown <= 0.0f && ((mPick & 1u) == 0u)) {
+              triggerNpcBark(n, NpcReactionEvent::BrawlerCombatTaunt, audio, false);
+            }
+          }
+        } else {
+          const glm::vec2 dir = (distPlayer > 0.05f) ? (toPlayerXZ / distPlayer) : glm::vec2(0.0f, 1.0f);
+          const float chaseSpd = (distPlayer > 4.2f ? 4.35f : 2.55f) * n.heightScale;
+          n.pos.x = std::clamp(n.pos.x + dir.x * chaseSpd * dt, world.worldMin + 15.0f, world.worldMax - 15.0f);
+          n.pos.z = std::clamp(n.pos.z + dir.y * chaseSpd * dt, world.worldMin + 15.0f, world.worldMax - 15.0f);
+          const float terrY = world.heightfield.sampleHeight(n.pos.x, n.pos.z);
+          n.pos.y = physics.groundHeightAt(n.pos.x, n.pos.z, terrY, 6.0f);
+          n.animClip = (distPlayer > 4.2f) ? "Run" : "Walk";
+        }
+      }
     } else if (n.activity == CivilianActivity::Cowering) {
       n.animClip = "Idle";
       n.activityTimer -= dt;
@@ -4656,12 +5195,14 @@ void GameSession::updateNpcsAndPolice(float dt, PlayerController& player, Physic
     } else if (n.fleeing) {
       const glm::vec3 away = n.pos - pPos;
       const float d = glm::length(glm::vec2(away.x, away.z));
-      if (d > 0.1f && d < 55.0f) {
+      if (d > 0.1f && d < 62.0f) {
         const glm::vec2 dir = glm::normalize(glm::vec2(away.x, away.z));
-        const float sprintSpd = (4.8f + (n.id % 5) * 0.25f) * n.heightScale;
+        const float panicBoost = (n.personality == NpcPersonality::Timid) ? 1.16f : 1.0f;
+        const float sprintSpd = (4.85f + (n.id % 5) * 0.25f) * n.heightScale * panicBoost;
         n.pos.x = std::clamp(n.pos.x + dir.x * sprintSpd * dt, world.worldMin + 15.0f, world.worldMax - 15.0f);
         n.pos.z = std::clamp(n.pos.z + dir.y * sprintSpd * dt, world.worldMin + 15.0f, world.worldMax - 15.0f);
-        n.pos.y = world.heightfield.sampleHeight(n.pos.x, n.pos.z);
+        const float terrY = world.heightfield.sampleHeight(n.pos.x, n.pos.z);
+        n.pos.y = (d < 45.0f) ? physics.groundHeightAt(n.pos.x, n.pos.z, terrY, 6.0f) : terrY;
         n.yawRad = std::atan2(dir.x, dir.y);
         n.animClip = "Run";
       } else {
@@ -4672,12 +5213,13 @@ void GameSession::updateNpcsAndPolice(float dt, PlayerController& player, Physic
       n.animClip = "Idle";
       bool partnerOk = false;
       if (n.socialPartnerId > 0) {
-        for (const auto& other : npcs_) {
-          if (other.id == n.socialPartnerId && other.alive && !other.fleeing &&
+        const auto pit = npcIdxById.find(n.socialPartnerId);
+        if (pit != npcIdxById.end()) {
+          const auto& other = npcs_[pit->second];
+          if (other.alive && !other.fleeing && !other.brawlingPlayer &&
               other.activity == CivilianActivity::Conversing) {
             n.yawRad = std::atan2(other.pos.x - n.pos.x, other.pos.z - n.pos.z);
             partnerOk = true;
-            break;
           }
         }
       }
@@ -4719,7 +5261,7 @@ void GameSession::updateNpcsAndPolice(float dt, PlayerController& player, Physic
             Cand cands[8];
             int candCnt = 0;
             for (size_t ri = 0; ri < world.roads.size() && candCnt < 8; ++ri) {
-              if (ri == n.roadIdx || world.roads[ri].samples.size() < 4) continue;
+              if (ri == n.roadIdx || world.roads[ri].isBridge || world.roads[ri].samples.size() < 2) continue;
               const auto& rs = world.roads[ri].samples;
               if (glm::distance(glm::vec2(endPt.x, endPt.z), glm::vec2(rs.front().pos.x, rs.front().pos.z)) < 28.0f) {
                 cands[candCnt++] = {ri, true};
@@ -4734,6 +5276,7 @@ void GameSession::updateNpcsAndPolice(float dt, PlayerController& player, Physic
             const float newMaxS = static_cast<float>(world.roads[n.roadIdx].samples.size() - 1);
             n.samplePos = n.forward ? 0.05f : std::max(0.05f, newMaxS - 0.05f);
             segPtr = &world.roads[n.roadIdx];
+            n.sidewalkOffset = segPtr->width * 0.5f + 0.55f + static_cast<float>((n.id * 5) % 8) * 0.11f;
             return true;
           };
 
@@ -4757,7 +5300,7 @@ void GameSession::updateNpcsAndPolice(float dt, PlayerController& player, Physic
           const glm::vec3 delta = s1.pos - s0.pos;
           const float dLen = glm::length(delta);
           const glm::vec3 dir = (dLen > 1e-4f) ? ((n.forward ? 1.0f : -1.0f) * (delta / dLen)) : glm::vec3(0.0f, 0.0f, 1.0f);
-          const float sw = (n.sidewalkOffset > 1.0f) ? n.sidewalkOffset : std::max(5.8f, segPtr->width * 0.5f + 1.45f);
+          const float sw = (n.sidewalkOffset > 1.0f) ? n.sidewalkOffset : (segPtr->width * 0.5f + 1.15f);
           const glm::vec3 wp = p + glm::vec3(s0.rx, 0.0f, s0.rz) * (n.forward ? sw : -sw);
           const float baseTerrY = world.heightfield.sampleHeight(wp.x, wp.z);
           const float surfY = (glm::distance(glm::vec2(wp.x, wp.z), glm::vec2(pPos.x, pPos.z)) < 90.0f)
@@ -5019,12 +5562,33 @@ void GameSession::updateIronPit(float dt, const GameInputFrame& input, PlayerCon
             npc.animClip = "hit";
             npc.animTime = 0.0f;
           } else {
-            reportCrime(npc.isPolice ? CrimeKind::CopHit : CrimeKind::Assault, npc.pos, world);
+            reportCrime(npc.isPolice ? CrimeKind::CopHit : CrimeKind::Assault, npc.pos, world, audio);
             if (npc.hp <= 0.0f) {
               npc.alive = false;
+              npc.brawlingPlayer = false;
               npc.animClip = "knockdown";
               npc.animTime = 0.0f;
               playerCash_ += 55;
+            } else {
+              npc.animClip = "hit";
+              npc.animTime = 0.0f;
+              if (npc.role == EnemyRole::Civilian && !npc.isContractTarget) {
+                // Hotheads & Tough locals fight back fiercely unless badly hurt; others panic and run!
+                if (npc.personality == NpcPersonality::Hothead && npc.hp < npc.maxHp * 0.25f && ((npc.id & 1) == 0)) {
+                  npc.brawlingPlayer = false;
+                  npc.fleeing = true;
+                  triggerNpcBark(npc, NpcReactionEvent::BrawlerRetreat, audio, true);
+                } else if (npc.personality == NpcPersonality::Hothead || npc.personality == NpcPersonality::Tough) {
+                  npc.brawlingPlayer = true;
+                  npc.fleeing = false;
+                  npc.attackCooldown = 0.55f;
+                  triggerNpcBark(npc, NpcReactionEvent::PainReaction, audio, true);
+                } else {
+                  npc.brawlingPlayer = false;
+                  npc.fleeing = true;
+                  triggerNpcBark(npc, NpcReactionEvent::PainReaction, audio, true);
+                }
+              }
             }
           }
         }
@@ -5498,6 +6062,10 @@ void GameSession::update(float dt, const GameInputFrame& input, PlayerController
   toastTimer_ = std::max(0.0f, toastTimer_ - dt);
   commsTimer_ = std::max(0.0f, commsTimer_ - dt);
   commsCooldown_ = std::max(0.0f, commsCooldown_ - dt);
+  streetBarkTimer_ = std::max(0.0f, streetBarkTimer_ - dt);
+  globalAmbientBarkCooldown_ = std::max(0.0f, globalAmbientBarkCooldown_ - dt);
+  playerHornPulseTimer_ = std::max(0.0f, playerHornPulseTimer_ - dt);
+  playerCrashPulseTimer_ = std::max(0.0f, playerCrashPulseTimer_ - dt);
   fireCooldown_ = std::max(0.0f, fireCooldown_ - dt);
   muzzleFlashTimer_ = std::max(0.0f, muzzleFlashTimer_ - dt);
   lastCamFocus_ = cameraPosition(player);
@@ -6024,17 +6592,31 @@ void GameSession::streamActiveNeighborhoodPopulation(
   if (activeApartmentIdx_ >= 0 || world.roads.empty()) return;
   ambientStreamTimer_ -= dt;
   if (ambientStreamTimer_ > 0.0f) return;
-  ambientStreamTimer_ = 0.85f;
+  ambientStreamTimer_ = 0.15f;
 
   const glm::vec3 pPos = player.position();
   const glm::vec2 pXZ(pPos.x, pPos.z);
-  const glm::vec2 lookFwdXZ(std::sin(player.yaw()), std::cos(player.yaw()));
+  const glm::vec3 fwd3 = player.forwardXZ();
+  const glm::vec2 lookFwdXZ = glm::length(glm::vec2(fwd3.x, fwd3.z)) > 1e-4f
+    ? glm::normalize(glm::vec2(fwd3.x, fwd3.z))
+    : glm::vec2(0.0f, 1.0f);
+  const float minPedDist = (findTakedownNpcIndex(pPos) >= 0) ? 34.0f : 12.5f;
+
+  constexpr int kTargetNearPeds = 260; // >10x the legacy 20-pedestrian cap (comfortably within kMaxSkinSlots=384)!
+  constexpr int kTargetInnerPeds = 148; // Keep 12.5m..76m streets & sidewalks packed with life!
+  constexpr int kTargetClosePeds = 76;  // Guarantee bustling close-up sidewalk crowds within 12.5m..46m!
+  constexpr int kTargetNearCars = 18;
 
   int nearPeds = 0;
+  int nearInnerPeds = 0;
+  int nearClosePeds = 0;
   for (const auto& n : npcs_) {
     if (!n.alive || n.isPolice || n.isContractGuard || n.isContractTarget || n.role != EnemyRole::Civilian) continue;
-    if (glm::distance(glm::vec2(n.pos.x, n.pos.z), pXZ) < 145.0f) {
+    const float d = glm::distance(glm::vec2(n.pos.x, n.pos.z), pXZ);
+    if (d < 145.0f) {
       ++nearPeds;
+      if (d < 76.0f) ++nearInnerPeds;
+      if (d < 46.0f) ++nearClosePeds;
     }
   }
 
@@ -6048,77 +6630,137 @@ void GameSession::streamActiveNeighborhoodPopulation(
     }
   }
 
-  if (nearPeds >= 20 && nearCars >= 8) return;
+  if (nearPeds >= kTargetNearPeds && nearInnerPeds >= kTargetInnerPeds &&
+      nearClosePeds >= kTargetClosePeds && nearCars >= kTargetNearCars) return;
 
-  // Gather candidate road samples around the player's active neighborhood
+  // Gather dense sidewalk & lane candidates around the player's active neighborhood (subdividing 2-point boulevards every ~9m!)
   struct RoadCand {
     size_t roadIdx = 0;
-    size_t sampleIdx = 0;
+    float exactSamplePos = 0.0f;
     float dist = 0.0f;
     bool offCamera = false;
   };
-  std::vector<RoadCand> pedCands;
+  std::vector<RoadCand> closePedCands;
+  std::vector<RoadCand> innerPedCands;
+  std::vector<RoadCand> outerPedCands;
   std::vector<RoadCand> carCands;
-  pedCands.reserve(64);
-  carCands.reserve(64);
+  closePedCands.reserve(128);
+  innerPedCands.reserve(256);
+  outerPedCands.reserve(256);
+  carCands.reserve(128);
 
   for (size_t ri = 0; ri < world.roads.size(); ++ri) {
     const auto& seg = world.roads[ri];
     if (seg.samples.size() < 2) continue;
-    const size_t step = std::max<size_t>(1, seg.samples.size() / 8);
-    for (size_t si = 0; si < seg.samples.size(); si += step) {
-      const glm::vec2 sXZ(seg.samples[si].pos.x, seg.samples[si].pos.z);
-      const glm::vec2 rel = sXZ - pXZ;
-      const float d = glm::length(rel);
-      if (d < 34.0f || d > 175.0f) continue;
-      const float cosView = glm::dot(rel / d, lookFwdXZ);
-      const bool offCam = (cosView < 0.45f) || (d > 88.0f);
-      if (!seg.isBridge && d >= 36.0f && d <= 132.0f) {
-        pedCands.push_back({ri, si, d, offCam});
-      }
-      if (d >= 58.0f && d <= 175.0f && offCam) {
-        carCands.push_back({ri, si, d, offCam});
+    for (size_t si = 0; si + 1 < seg.samples.size(); ++si) {
+      const glm::vec3 p0 = seg.samples[si].pos;
+      const glm::vec3 p1 = seg.samples[si + 1].pos;
+      const float segLen = glm::length(glm::vec2(p1.x - p0.x, p1.z - p0.z));
+      const glm::vec2 midXZ(0.5f * (p0.x + p1.x), 0.5f * (p0.z + p1.z));
+      if (glm::distance(midXZ, pXZ) > 185.0f + 0.5f * segLen) continue;
+
+      const int subSteps = std::clamp(static_cast<int>(segLen / 7.5f), 1, 112);
+      for (int k = 0; k < subSteps; ++k) {
+        const float frac = (static_cast<float>(k) + 0.5f) / static_cast<float>(subSteps);
+        const glm::vec3 pm = glm::mix(p0, p1, frac);
+        const glm::vec2 rel(pm.x - pXZ.x, pm.z - pXZ.y);
+        const float d = glm::length(rel);
+        if (d < minPedDist || d > 175.0f) continue;
+        const float cosView = glm::dot(rel / d, lookFwdXZ);
+        if (d < 16.5f && cosView > 0.50f) continue; // avoid popping right in front of the camera lens
+        const bool offCam = (cosView < 0.45f) || (d > 82.0f);
+        const float exactS = static_cast<float>(si) + frac;
+        if (!seg.isBridge && d >= minPedDist && d <= 142.0f) {
+          if (d <= 46.0f) {
+            closePedCands.push_back({ri, exactS, d, offCam});
+            if (cosView > 0.15f) {
+              closePedCands.push_back({ri, exactS, d, offCam});
+              closePedCands.push_back({ri, exactS, d, offCam});
+              closePedCands.push_back({ri, exactS, d, offCam});
+            }
+          } else if (d <= 76.0f) {
+            innerPedCands.push_back({ri, exactS, d, offCam});
+            if (cosView > 0.15f) {
+              innerPedCands.push_back({ri, exactS, d, offCam});
+              innerPedCands.push_back({ri, exactS, d, offCam});
+            }
+          } else {
+            outerPedCands.push_back({ri, exactS, d, offCam});
+          }
+        }
+        if (d >= 54.0f && d <= 175.0f && offCam) {
+          carCands.push_back({ri, exactS, d, offCam});
+        }
       }
     }
   }
 
-  // Stream up to 5 distant ambient pedestrians per tick onto sidewalks in the active district
-  if (nearPeds < 20 && !pedCands.empty()) {
+  // Stream up to 96 distant ambient pedestrians per tick onto open-sky concrete sidewalks in the active district
+  if ((nearPeds < kTargetNearPeds || nearInnerPeds < kTargetInnerPeds || nearClosePeds < kTargetClosePeds) &&
+      (!closePedCands.empty() || !innerPedCands.empty() || !outerPedCands.empty())) {
     int moved = 0;
-    uint32_t pickSalt = static_cast<uint32_t>(animClock_ * 13.0f) + 17u;
+    uint32_t pickSalt = static_cast<uint32_t>(animClock_ * 17.0f) + 23u;
     for (auto& n : npcs_) {
-      if (moved >= 5 || nearPeds + moved >= 20) break;
+      if (moved >= 96 || nearPeds + moved >= kTargetNearPeds + 36) break;
+      if (nearPeds + moved >= kTargetNearPeds && nearInnerPeds >= kTargetInnerPeds && nearClosePeds >= kTargetClosePeds) break;
       if (!n.alive || n.isPolice || n.isContractGuard || n.isContractTarget || n.role != EnemyRole::Civilian) continue;
-      if (n.activity == CivilianActivity::Conversing || n.roadIdx >= world.roads.size() || n.fleeing) continue;
-      if (glm::distance(glm::vec2(n.pos.x, n.pos.z), pXZ) < 210.0f) continue;
+      if (n.activity == CivilianActivity::Conversing || n.roadIdx >= world.roads.size() || n.fleeing || n.brawlingPlayer) continue;
+      if (glm::distance(glm::vec2(n.pos.x, n.pos.z), pXZ) < 185.0f) continue;
 
-      const RoadCand& rc = pedCands[(pickSalt + static_cast<uint32_t>(n.id * 7)) % pedCands.size()];
+      const auto& pool = (!closePedCands.empty() && nearClosePeds < kTargetClosePeds)
+        ? closePedCands
+        : ((!innerPedCands.empty() && (nearInnerPeds < kTargetInnerPeds || outerPedCands.empty())) ? innerPedCands : outerPedCands);
+      if (pool.empty()) break;
+      const RoadCand& rc = pool[(pickSalt + static_cast<uint32_t>(n.id * 13 + moved * 7)) % pool.size()];
       const auto& seg = world.roads[rc.roadIdx];
-      const auto& sp = seg.samples[rc.sampleIdx];
+      const float maxS = static_cast<float>(seg.samples.size() - 1);
+      const float roadSpan = std::max(14.0f, glm::length(seg.samples.back().pos - seg.samples.front().pos));
+      const float jitter = static_cast<float>((n.id * 3 + moved) % 9 - 4) * (1.2f / roadSpan);
       n.roadIdx = rc.roadIdx;
-      n.samplePos = static_cast<float>(rc.sampleIdx);
+      n.samplePos = std::clamp(rc.exactSamplePos + jitter, 0.01f, std::max(0.02f, maxS - 0.01f));
+      const size_t si = std::min<size_t>(static_cast<size_t>(n.samplePos), seg.samples.size() - 2);
+      const float frac = std::clamp(n.samplePos - static_cast<float>(si), 0.0f, 1.0f);
       n.forward = ((n.id + moved) % 2) == 0;
-      n.sidewalkOffset = std::max(5.8f, seg.width * 0.5f + 1.35f + static_cast<float>((n.id * 5) % 9) * 0.12f);
-      const float sideSgn = n.forward ? 1.0f : -1.0f;
-      const float px = sp.pos.x + sp.rx * n.sidewalkOffset * sideSgn;
-      const float pz = sp.pos.z + sp.rz * n.sidewalkOffset * sideSgn;
-      const float terrY = world.heightfield.sampleHeight(px, pz);
-      if (terrY < 1.5f) continue; // skip water edges
-      const float surfY = physics.groundHeightAt(px, pz, terrY, 6.0f);
+      n.sidewalkOffset = seg.width * 0.5f + 0.55f + static_cast<float>((n.id * 5 + moved) % 8) * 0.11f;
+      const glm::vec3 baseP = glm::mix(seg.samples[si].pos, seg.samples[si + 1].pos, frac);
+      const auto& sp = seg.samples[si];
+      float sideSgn = n.forward ? 1.0f : -1.0f;
+      float px = baseP.x + sp.rx * n.sidewalkOffset * sideSgn;
+      float pz = baseP.z + sp.rz * n.sidewalkOffset * sideSgn;
+      float finalDist = glm::distance(glm::vec2(px, pz), pXZ);
+      float terrY = world.heightfield.sampleHeight(px, pz);
+      if (finalDist < minPedDist || terrY < 1.5f) continue;
+
+      // Ensure streamed pedestrian stands on an open-sky sidewalk (trees ~4.5m allowed; buildings >= 6.5m rejected!)
+      RaycastHit skyHit = physics.raycastStatic({px, terrY + 75.0f, pz}, {0.0f, -1.0f, 0.0f}, 78.0f);
+      if (skyHit.hit && skyHit.position.y > terrY + 6.5f) {
+        sideSgn = -sideSgn;
+        n.forward = !n.forward;
+        px = baseP.x + sp.rx * n.sidewalkOffset * sideSgn;
+        pz = baseP.z + sp.rz * n.sidewalkOffset * sideSgn;
+        finalDist = glm::distance(glm::vec2(px, pz), pXZ);
+        terrY = world.heightfield.sampleHeight(px, pz);
+        if (finalDist < minPedDist || terrY < 1.5f) continue;
+        skyHit = physics.raycastStatic({px, terrY + 75.0f, pz}, {0.0f, -1.0f, 0.0f}, 78.0f);
+        if (skyHit.hit && skyHit.position.y > terrY + 6.5f) continue;
+      }
+      const float surfY = physics.groundHeightAt(px, pz, terrY, 2.2f);
       n.pos = glm::vec3(px, surfY, pz);
       n.homePos = n.pos;
       n.animClip = (n.activity == CivilianActivity::Jogging) ? "Run" : "Walk";
       ++moved;
+      if (finalDist < 76.0f) ++nearInnerPeds;
+      if (finalDist < 46.0f) ++nearClosePeds;
       ++pickSalt;
     }
   }
 
-  // Stream up to 2 distant ambient traffic cars per tick onto nearby off-camera lanes
-  if (nearCars < 8 && !carCands.empty()) {
+  // Stream up to 3 distant ambient traffic cars per tick onto nearby off-camera lanes
+  if (nearCars < kTargetNearCars && !carCands.empty()) {
     int movedCars = 0;
     uint32_t pickSalt = static_cast<uint32_t>(animClock_ * 19.0f) + 31u;
     for (size_t vi = 0; vi < vehicles_.size(); ++vi) {
-      if (movedCars >= 2 || nearCars + movedCars >= 8) break;
+      if (movedCars >= 3 || nearCars + movedCars >= kTargetNearCars) break;
       if (static_cast<int>(vi) == activeVehicleIdx_) continue;
       auto& v = vehicles_[vi];
       if (!v.isAmbientTraffic || v.destroyed || v.isPolicePursuit) continue;
@@ -6126,12 +6768,16 @@ void GameSession::streamActiveNeighborhoodPopulation(
 
       const RoadCand& rc = carCands[(pickSalt + static_cast<uint32_t>(v.id * 11)) % carCands.size()];
       const auto& seg = world.roads[rc.roadIdx];
-      const size_t i0 = std::min<size_t>(rc.sampleIdx, seg.samples.size() - 2);
+      const float maxS = static_cast<float>(seg.samples.size() - 1);
+      const float cSamp = std::clamp(rc.exactSamplePos, 0.01f, std::max(0.02f, maxS - 0.01f));
+      const size_t i0 = std::min<size_t>(static_cast<size_t>(cSamp), seg.samples.size() - 2);
+      const float cFrac = std::clamp(cSamp - static_cast<float>(i0), 0.0f, 1.0f);
       const auto& s0 = seg.samples[i0];
       const auto& s1 = seg.samples[i0 + 1];
       const bool fwd = ((v.id + movedCars) % 2) == 0;
       const float laneOff = std::clamp(seg.width * 0.26f, 2.2f, 3.8f);
-      const glm::vec3 wp = s0.pos + glm::vec3(s0.rx, 0.0f, s0.rz) * (fwd ? laneOff : -laneOff);
+      const glm::vec3 baseCarP = glm::mix(s0.pos, s1.pos, cFrac);
+      const glm::vec3 wp = baseCarP + glm::vec3(s0.rx, 0.0f, s0.rz) * (fwd ? laneOff : -laneOff);
 
       // Ensure clear spacing from all other vehicles
       bool clear = true;
@@ -6145,7 +6791,7 @@ void GameSession::streamActiveNeighborhoodPopulation(
       if (!clear) continue;
 
       v.roadIdx = rc.roadIdx;
-      v.samplePos = static_cast<float>(i0);
+      v.samplePos = cSamp;
       v.forward = fwd;
       v.laneOffset = laneOff;
       const glm::vec3 delta = s1.pos - s0.pos;

@@ -1903,8 +1903,9 @@ int main() {
       // Verify zero whole-body RGB skin tinting on civilians
       WG_CHECK(glm::length(n.colorTint - glm::vec3(1.0f)) < 1e-4f);
     }
-    WG_CHECK(cntCiv > 0 && cntDel > 0 && cntBiz > 0 && cntSpt > 0 && cntCon > 0 && cntFir > 0);
-    WG_CHECK(cntProps >= 20 && cntSocial >= 6);
+    WG_CHECK(cntBiz == 0); // Business model matches Julian Voss — strictly zero NPCs may spawn with it!
+    WG_CHECK(cntCiv > 0 && cntDel > 0 && cntSpt > 0 && cntCon > 0 && cntFir > 0);
+    WG_CHECK(cntProps >= 180 && cntSocial >= 160);
     WG_CHECK(minH < 0.96f && maxH > 1.03f);
 
     // Verify Civilian Two-Bone IK (Phone look, Parcel carry & Gunfire Cower)
@@ -2957,6 +2958,143 @@ int main() {
 
     std::printf("[PASS] WebGPU Visual Upgrades Suite: HDR IBL(3x6-mip+BRDF)=OK, Cluster3D(180 lights, %u froxels, max=%u)=OK, NightCityLights=%zu(spots=%zu), SettingsV2=OK\n",
                 clOut.stats.populatedClusters, clOut.stats.maxLightsInFroxel, cityLights.size(), spotConeCount);
+  }
+
+  // 36. 10x Ambient NPC Population, Zero Businessman Spawns, 325+ Reactive Voice Lines & Personality Brawlers/Runners
+  {
+    WG_CHECK(westgate::totalAuthoredNpcVoiceLineCount() >= 300);
+
+    westgate::PlayerController pNpc;
+    pNpc.init(&physics, world.spawnPos, 0.0f);
+    westgate::GameSession sNpc;
+    sNpc.init(world, &pNpc, &physics);
+    westgate::AudioEngine audNpc;
+
+    size_t civCount = 0;
+    size_t bizCount = 0;
+    size_t initialNear = 0;
+    std::array<size_t, 6> personalityCounts{};
+    for (const auto& n : sNpc.npcs()) {
+      if (n.kind == westgate::NpcModelKind::Business) ++bizCount;
+      if (n.role == westgate::EnemyRole::Civilian) {
+        ++civCount;
+        const size_t pIdx = static_cast<size_t>(n.personality);
+        if (pIdx < personalityCounts.size()) ++personalityCounts[pIdx];
+        if (glm::distance(glm::vec2(n.pos.x, n.pos.z), glm::vec2(world.spawnPos.x, world.spawnPos.z)) < 155.0f) {
+          ++initialNear;
+        }
+      }
+    }
+    // 10x population (~1,324 civilians vs legacy 132), dense initial neighborhood, and strictly ZERO Business NPCs!
+    WG_CHECK(bizCount == 0);
+    WG_CHECK(civCount >= 1250);
+    WG_CHECK(initialNear >= 50);
+    for (size_t cnt : personalityCounts) {
+      WG_CHECK(cnt >= 80); // Every personality archetype (Friendly, Timid, Sarcastic, Hothead, Tough, Nosy) richly populated
+    }
+
+    // Also verify zero Business NPCs spawn during contracts or campaign chapters
+    sNpc.acceptContract(0, world);
+    for (const auto& n : sNpc.npcs()) {
+      WG_CHECK(n.kind != westgate::NpcModelKind::Business);
+    }
+    sNpc.init(world, &pNpc, &physics);
+
+    // Verify 10x Neighborhood Streamer sustains >= 150 active pedestrians in any district player drives to!
+    pNpc.teleport(glm::vec3(210.0f, world.heightfield.sampleHeight(210.0f, -140.0f) + 1.0f, -140.0f), 0.0f);
+    for (int step = 0; step < 24; ++step) {
+      sNpc.update(0.26f, westgate::GameInputFrame{}, pNpc, physics, world, &audNpc);
+    }
+    size_t streamedNear = 0;
+    const glm::vec2 pMovedXZ(pNpc.position().x, pNpc.position().z);
+    for (const auto& n : sNpc.npcs()) {
+      if (n.alive && n.role == westgate::EnemyRole::Civilian &&
+          glm::distance(glm::vec2(n.pos.x, n.pos.z), pMovedXZ) < 145.0f) {
+        ++streamedNear;
+      }
+    }
+    WG_CHECK(streamedNear >= 150);
+
+    // Find a Hothead civilian & verify shoulder-bumping them triggers reactive voice bark + aggressive street brawl!
+    int hotheadId = -1;
+    glm::vec3 hotheadPos{0.0f};
+    for (const auto& n : sNpc.npcs()) {
+      if (n.alive && n.role == westgate::EnemyRole::Civilian &&
+          n.personality == westgate::NpcPersonality::Hothead &&
+          !n.brawlingPlayer && !n.fleeing &&
+          glm::distance(glm::vec2(n.pos.x, n.pos.z), glm::vec2(-325.0f, 340.0f)) > 45.0f) { // outside gym safe zone
+        hotheadId = n.id;
+        hotheadPos = n.pos;
+        break;
+      }
+    }
+    WG_CHECK(hotheadId > 0);
+    pNpc.teleport(hotheadPos - glm::vec3(0.0f, -0.5f, 0.90f), 0.0f);
+    westgate::GameInputFrame sprintBump{};
+    sprintBump.moveInput.moveForward = 1.0f;
+    sprintBump.moveInput.sprint = true;
+    for (int f = 0; f < 18; ++f) {
+      sNpc.update(1.0f / 60.0f, sprintBump, pNpc, physics, world, &audNpc);
+    }
+    bool hotheadBrawling = false;
+    bool hotheadSpoke = false;
+    for (const auto& n : sNpc.npcs()) {
+      if (n.id == hotheadId) {
+        hotheadBrawling = n.brawlingPlayer;
+        hotheadSpoke = !n.barkText.empty() && n.barkTimer > 0.0f;
+        break;
+      }
+    }
+    WG_CHECK(hotheadBrawling && hotheadSpoke);
+    WG_CHECK(!sNpc.streetBarkText().empty() && sNpc.streetBarkTimer() > 0.0f);
+
+    // Let the street brawler swing melee attacks at Voss and confirm combat punch clips trigger!
+    bool sawBrawlerSwing = false;
+    for (int f = 0; f < 90; ++f) {
+      sNpc.update(1.0f / 30.0f, westgate::GameInputFrame{}, pNpc, physics, world, &audNpc);
+      for (const auto& n : sNpc.npcs()) {
+        if (n.id == hotheadId &&
+            (n.animClip == "jab" || n.animClip == "cross" || n.animClip == "hook" ||
+             n.animClip == "uppercut" || n.animClip == "kick")) {
+          sawBrawlerSwing = true;
+          break;
+        }
+      }
+      if (sawBrawlerSwing) break;
+    }
+    WG_CHECK(sawBrawlerSwing);
+
+    // Find a Timid civilian & verify bumping/scaring them triggers terrified voice bark + immediate fleeing sprint!
+    int timidId = -1;
+    glm::vec3 timidPos{0.0f};
+    for (const auto& n : sNpc.npcs()) {
+      if (n.alive && n.role == westgate::EnemyRole::Civilian &&
+          n.personality == westgate::NpcPersonality::Timid &&
+          !n.fleeing && !n.brawlingPlayer &&
+          glm::distance(glm::vec2(n.pos.x, n.pos.z), glm::vec2(-325.0f, 340.0f)) > 45.0f) {
+        timidId = n.id;
+        timidPos = n.pos;
+        break;
+      }
+    }
+    WG_CHECK(timidId > 0);
+    pNpc.teleport(timidPos - glm::vec3(0.0f, -0.5f, 0.90f), 0.0f);
+    for (int f = 0; f < 18; ++f) {
+      sNpc.update(1.0f / 60.0f, sprintBump, pNpc, physics, world, &audNpc);
+    }
+    bool timidFleeing = false;
+    bool timidSpoke = false;
+    for (const auto& n : sNpc.npcs()) {
+      if (n.id == timidId) {
+        timidFleeing = n.fleeing;
+        timidSpoke = !n.barkText.empty();
+        break;
+      }
+    }
+    WG_CHECK(timidFleeing && timidSpoke);
+
+    std::printf("[PASS] 10x NPC & Personality AI Suite: Civs=%zu (0 Business), StreamedNear=%zu, Lines=%zu, HotheadBrawler=OK, TimidRunner=OK\n",
+                civCount, streamedNear, westgate::totalAuthoredNpcVoiceLineCount());
   }
 
   std::printf("ALL WESTGATE NATIVE C++20 ENGINE TESTS PASSED.\n");

@@ -46,7 +46,7 @@ void AudioEngine::dataCallback(void* rawDevice, void* output, const void* /*inpu
 
 bool AudioEngine::init() {
   if (initialized_) return true;
-  grains_.resize(64);
+  grains_.resize(112);
   for (auto& g : grains_) g.phase = g.duration + 1.0;
 
   impl_ = new Impl();
@@ -179,6 +179,106 @@ bool AudioEngine::playSpatialComms(const std::string& relPath, const glm::vec3& 
   commsGain_ = std::clamp(gain * att, 0.0f, 1.4f);
   commsPan_ = pan;
   return true;
+}
+
+void AudioEngine::playSpatialNpcVoice(
+  const glm::vec3& worldPos,
+  float pitchScale,
+  NpcVoiceTone tone,
+  uint32_t phraseSeed
+) {
+  float att = 1.0f, pan = 0.0f;
+  const float maxHearDist = (tone == NpcVoiceTone::AggressiveShout || tone == NpcVoiceTone::TerrifiedScream) ? 38.0f : 26.0f;
+  computeSpatial(worldPos, maxHearDist, att, pan);
+  if (att <= 0.025f) return;
+
+  const double baseF0 = std::clamp(static_cast<double>(pitchScale), 0.68, 1.55) * 138.0;
+  uint32_t rng = phraseSeed * 747796405u + 2891336453u;
+  auto nextU01 = [&]() -> double {
+    rng = rng * 1664525u + 1013904223u;
+    return static_cast<double>((rng >> 8) & 0xFFFFu) / 65535.0;
+  };
+
+  int syllables = 4;
+  double sylDur = 0.095;
+  double gapDur = 0.026;
+  float toneGain = 0.24f;
+  float breathMix = 0.06f;
+
+  switch (tone) {
+    case NpcVoiceTone::CalmChat:
+      syllables = 3 + static_cast<int>(rng % 3u);
+      sylDur = 0.092; gapDur = 0.028; toneGain = 0.17f; breathMix = 0.05f;
+      break;
+    case NpcVoiceTone::FriendlyGreet:
+      syllables = 3 + static_cast<int>(rng % 3u);
+      sylDur = 0.100; gapDur = 0.022; toneGain = 0.23f; breathMix = 0.04f;
+      break;
+    case NpcVoiceTone::SarcasticQuip:
+      syllables = 4 + static_cast<int>(rng % 3u);
+      sylDur = 0.098; gapDur = 0.030; toneGain = 0.22f; breathMix = 0.06f;
+      break;
+    case NpcVoiceTone::AnnoyedSnap:
+      syllables = 3 + static_cast<int>(rng % 3u);
+      sylDur = 0.088; gapDur = 0.020; toneGain = 0.27f; breathMix = 0.09f;
+      break;
+    case NpcVoiceTone::AggressiveShout:
+      syllables = 4 + static_cast<int>(rng % 3u);
+      sylDur = 0.102; gapDur = 0.018; toneGain = 0.34f; breathMix = 0.13f;
+      break;
+    case NpcVoiceTone::TerrifiedScream:
+      syllables = 2 + static_cast<int>(rng % 2u);
+      sylDur = 0.165; gapDur = 0.024; toneGain = 0.33f; breathMix = 0.14f;
+      break;
+    case NpcVoiceTone::PainGrunt:
+      syllables = 2;
+      sylDur = 0.115; gapDur = 0.016; toneGain = 0.31f; breathMix = 0.16f;
+      break;
+    case NpcVoiceTone::ImpressedHype:
+      syllables = 4 + static_cast<int>(rng % 2u);
+      sylDur = 0.105; gapDur = 0.022; toneGain = 0.26f; breathMix = 0.05f;
+      break;
+  }
+
+  static constexpr double kVowelFormants[6] = {520.0, 730.0, 440.0, 640.0, 860.0, 380.0};
+  double cursorDelay = 0.0;
+  for (int si = 0; si < syllables; ++si) {
+    const double u0 = nextU01();
+    const double u1 = nextU01();
+    double fStart = baseF0 * (0.92 + 0.18 * u0);
+    double fEnd   = baseF0 * (0.88 + 0.20 * u1);
+
+    if (tone == NpcVoiceTone::FriendlyGreet || tone == NpcVoiceTone::ImpressedHype) {
+      fStart *= (1.0 + 0.06 * si);
+      fEnd   = fStart * 1.14;
+    } else if (tone == NpcVoiceTone::SarcasticQuip) {
+      fEnd = fStart * ((si == syllables - 1) ? 0.80 : 0.94);
+    } else if (tone == NpcVoiceTone::AggressiveShout) {
+      fStart *= (si == 0 ? 1.18 : 1.06);
+      fEnd   = fStart * 0.88;
+    } else if (tone == NpcVoiceTone::TerrifiedScream) {
+      fStart *= (si == 0 ? 1.42 : 1.56);
+      fEnd   = fStart * (si == 0 ? 1.24 : 0.86);
+    } else if (tone == NpcVoiceTone::PainGrunt) {
+      fStart *= 0.92;
+      fEnd   = fStart * 0.72;
+    }
+
+    const double dur = sylDur * (0.82 + 0.36 * u1);
+    ActiveGrain g{};
+    g.phase = -cursorDelay;
+    g.duration = dur;
+    g.freq = fStart;
+    g.endFreq = fEnd;
+    g.formantFreq = kVowelFormants[(rng >> 5) % 6] * std::clamp(static_cast<double>(pitchScale), 0.82, 1.25);
+    g.gain = toneGain * att * static_cast<float>(si == 0 ? 1.05 : (0.85 + 0.15 * u0));
+    g.noiseMix = breathMix;
+    g.pan = pan;
+    g.isVoice = true;
+    g.rng = rng ^ static_cast<uint32_t>(si * 0x9E3779B9u);
+    pushGrain(g);
+    cursorDelay += dur + gapDur * (0.75 + 0.5 * u0);
+  }
 }
 
 bool AudioEngine::playMusicTrack(const std::string& relPath, float gain, bool loop) {
@@ -798,15 +898,30 @@ void AudioEngine::mixSamples(float* output, uint32_t frameCount) {
 
     for (auto& g : grains_) {
       if (g.phase >= g.duration) continue;
+      if (g.phase < 0.0) {
+        g.phase += dt;
+        continue;
+      }
       const double u = g.phase / g.duration;
-      const double env = 0.5 * (1.0 - std::cos(kTwoPi * u)) * std::exp(-u * 3.2);
+      const double env = g.isVoice
+        ? (std::sin(3.14159265358979323846 * u) * (1.0 - 0.25 * u))
+        : (0.5 * (1.0 - std::cos(kTwoPi * u)) * std::exp(-u * 3.2));
       const double freq = g.freq + (g.endFreq - g.freq) * u;
-      const double tone = std::sin(kTwoPi * freq * g.phase);
+      double tone = std::sin(kTwoPi * freq * g.phase);
+      if (g.isVoice) {
+        // Rich human vocal-cord glottal harmonics + F1 vowel formant resonance
+        const double h2 = 0.54 * std::sin(kTwoPi * (freq * 2.0) * g.phase);
+        const double h3 = 0.30 * std::sin(kTwoPi * (freq * 3.0) * g.phase);
+        const double f1 = 0.36 * std::sin(kTwoPi * g.formantFreq * g.phase) *
+                          (0.5 + 0.5 * std::cos(kTwoPi * freq * g.phase));
+        tone = std::tanh((tone + h2 + h3 + f1) * 0.82);
+      }
 
       g.rng = g.rng * 1664525u + 1013904223u;
       const float white = (static_cast<float>((g.rng >> 8) & 0xFFFF) / 32768.0f) - 1.0f;
       const float mixed = static_cast<float>(tone) * (1.0f - g.noiseMix) + white * g.noiseMix;
-      const float val = mixed * static_cast<float>(env) * g.gain * sfxMul;
+      const float busMul = g.isVoice ? voiceMul : sfxMul;
+      const float val = mixed * static_cast<float>(env) * g.gain * busMul;
 
       const float p = std::clamp(g.pan, -1.0f, 1.0f);
       const float ang = (p + 1.0f) * 0.78539816f;

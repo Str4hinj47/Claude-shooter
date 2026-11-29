@@ -1450,6 +1450,75 @@ void drawWestgateHud(
     bgDraw->AddText({bx + 16.0f, by + 8.0f}, IM_COL32(255, 232, 120, 255), session.contextPrompt().c_str());
   }
 
+  // 3D World-Projected Overhead NPC Speech Bubbles (< 25m, up to 3 closest live voices)
+  if (settings.showSubtitles && disp.x > 64.0f && disp.y > 64.0f) {
+    const glm::vec3 hudCamPos = session.cameraPosition(player);
+    const glm::vec3 hudCamTgt = session.cameraTarget(player);
+    const glm::mat4 hudView = glm::lookAt(hudCamPos, hudCamTgt, glm::vec3(0.0f, 1.0f, 0.0f));
+    const glm::mat4 hudProj = glm::perspectiveRH_ZO(
+      glm::radians(session.cameraFovDeg(session.isAiming())),
+      disp.x / std::max(1.0f, disp.y),
+      0.15f,
+      250.0f
+    );
+    const glm::mat4 hudVP = hudProj * hudView;
+
+    struct SpeakingBubble {
+      float dist = 0.0f;
+      const NpcEntity* npc = nullptr;
+      ImVec2 screenPt{};
+    };
+    std::vector<SpeakingBubble> bubbles;
+    bubbles.reserve(6);
+    for (const auto& npc : session.npcs()) {
+      if (!npc.alive || npc.barkTimer <= 0.05f || npc.barkText.empty()) continue;
+      const float d = glm::distance(hudCamPos, npc.pos);
+      if (d > 24.5f) continue;
+      const glm::vec4 clip = hudVP * glm::vec4(npc.pos + glm::vec3(0.0f, 2.08f * npc.heightScale, 0.0f), 1.0f);
+      if (clip.w <= 0.15f) continue;
+      const glm::vec3 ndc = glm::vec3(clip) / clip.w;
+      if (std::abs(ndc.x) > 0.92f || std::abs(ndc.y) > 0.88f) continue;
+      const ImVec2 sp((ndc.x * 0.5f + 0.5f) * disp.x, (0.5f - ndc.y * 0.5f) * disp.y);
+      bubbles.push_back({d, &npc, sp});
+    }
+    std::sort(bubbles.begin(), bubbles.end(), [](const SpeakingBubble& a, const SpeakingBubble& b) {
+      return a.dist < b.dist;
+    });
+    const size_t maxBubbles = std::min<size_t>(bubbles.size(), 3);
+    for (size_t bi = 0; bi < maxBubbles; ++bi) {
+      const auto& b = bubbles[bi];
+      const float fade = std::clamp(b.npc->barkTimer / 0.55f, 0.0f, 1.0f) *
+                         std::clamp(1.18f - b.dist / 25.0f, 0.35f, 1.0f);
+      const uint8_t aBg = static_cast<uint8_t>(210.0f * fade);
+      const uint8_t aFg = static_cast<uint8_t>(252.0f * fade);
+      ImU32 borderCol = IM_COL32(95, 205, 255, aFg);
+      if (b.npc->brawlingPlayer || b.npc->personality == NpcPersonality::Hothead) {
+        borderCol = IM_COL32(255, 92, 76, aFg);
+      } else if (b.npc->personality == NpcPersonality::Tough) {
+        borderCol = IM_COL32(255, 168, 66, aFg);
+      } else if (b.npc->personality == NpcPersonality::Timid || b.npc->fleeing) {
+        borderCol = IM_COL32(255, 214, 102, aFg);
+      } else if (b.npc->personality == NpcPersonality::Friendly) {
+        borderCol = IM_COL32(98, 240, 168, aFg);
+      }
+      const ImVec2 ts = ImGui::CalcTextSize(b.npc->barkText.c_str(), nullptr, false, 240.0f);
+      const float padX = 10.0f;
+      const float padY = 6.0f;
+      const ImVec2 tl(b.screenPt.x - ts.x * 0.5f - padX, b.screenPt.y - ts.y - padY * 2.0f);
+      const ImVec2 br(b.screenPt.x + ts.x * 0.5f + padX, b.screenPt.y);
+      bgDraw->AddRectFilled(tl, br, IM_COL32(10, 16, 26, aBg), 6.0f);
+      bgDraw->AddRect(tl, br, borderCol, 6.0f, 0, 1.5f);
+      bgDraw->AddTriangleFilled(
+        {b.screenPt.x - 5.0f, br.y},
+        {b.screenPt.x + 5.0f, br.y},
+        {b.screenPt.x, br.y + 6.0f},
+        borderCol
+      );
+      bgDraw->AddText(ImGui::GetFont(), ImGui::GetFontSize(), {tl.x + padX, tl.y + padY}, IM_COL32(244, 249, 255, aFg),
+                      b.npc->barkText.c_str(), nullptr, 240.0f);
+    }
+  }
+
   // Tactical Radio Comms & Voiceover Subtitle Banner (honors Subtitles toggle, placed cleanly above Vitals)
   if (settings.showSubtitles && session.commsTimer() > 0.0f && !session.commsSubtitle().empty()) {
     const float maxSubW = std::min(560.0f, disp.x - 680.0f);
@@ -1460,6 +1529,16 @@ void drawWestgateHud(
     ImGui::TextColored({0.42f, 0.92f, 0.96f, 1.0f}, "[%s]", session.commsSpeaker().c_str());
     ImGui::SameLine();
     ImGui::TextWrapped("%s", session.commsSubtitle().c_str());
+    ImGui::End();
+  } else if (settings.showSubtitles && session.streetBarkTimer() > 0.0f && !session.streetBarkText().empty()) {
+    const float maxSubW = std::min(560.0f, std::max(360.0f, disp.x - 680.0f));
+    ImGui::SetNextWindowPos({(disp.x - maxSubW) * 0.5f, disp.y - 122.0f}, ImGuiCond_Always);
+    ImGui::SetNextWindowSize({maxSubW, 50.0f}, ImGuiCond_Always);
+    ImGui::SetNextWindowBgAlpha(0.82f);
+    ImGui::Begin("##StreetBarkSubtitleBox", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar);
+    ImGui::TextColored({0.98f, 0.78f, 0.36f, 1.0f}, "[%s]", session.streetBarkSpeaker().c_str());
+    ImGui::SameLine();
+    ImGui::TextWrapped("%s", session.streetBarkText().c_str());
     ImGui::End();
   }
 

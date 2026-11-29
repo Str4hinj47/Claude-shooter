@@ -10,6 +10,17 @@
 
 namespace westgate {
 
+enum class NpcVoiceTone : uint8_t {
+  CalmChat        = 0,
+  FriendlyGreet   = 1,
+  SarcasticQuip   = 2,
+  AnnoyedSnap     = 3,
+  AggressiveShout = 4,
+  TerrifiedScream = 5,
+  PainGrunt       = 6,
+  ImpressedHype   = 7,
+};
+
 class AudioEngine {
 public:
   AudioEngine() = default;
@@ -32,6 +43,14 @@ public:
 
   /** Play 3D spatialized enemy squad / police comms MP3 callout (`comms_*.mp3`). */
   virtual bool playSpatialComms(const std::string& relPath, const glm::vec3& worldPos, float gain = 0.80f);
+
+  /** Play 3D spatialized multi-syllable formant vocalization for reactive city NPCs (honors Voice volume). */
+  virtual void playSpatialNpcVoice(
+    const glm::vec3& worldPos,
+    float pitchScale,
+    NpcVoiceTone tone,
+    uint32_t phraseSeed
+  );
 
   /** Play or stop chapter/mission soundtrack MP3 (`audio/missions/ch00.mp3` .. `ch09.mp3`). */
   virtual bool playMusicTrack(const std::string& relPath, float gain = 0.24f, bool loop = true);
@@ -116,6 +135,8 @@ private:
     float noiseMix = 0.35f;
     float pan = 0.0f; // -1 = left, 0 = center, +1 = right
     uint32_t rng = 0x1234567u;
+    double formantFreq = 0.0;
+    bool isVoice = false;
   };
 
   void computeSpatial(const glm::vec3& worldPos, float maxDist, float& outGain, float& outPan) const;

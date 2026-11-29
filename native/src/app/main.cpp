@@ -1407,12 +1407,12 @@ int main(int argc, char** argv) {
         hairAnim.evaluateState(pitOppAnimState, clips, palOppHair, &ov);
         renderChars.push_back({pit.pos, pit.yawRad, glm::vec4(pit.hairTint, 1.0f), westgate::SkinnedPartKind::PlayerHair, &palOppHair});
       }
-    } else if (hasBiz) {
+    } else if (hasSpt) {
       const auto& pit = session.ironPit();
       westgate::CharacterAnimator::advanceAnimState(pitOppAnimState, pit.animClip, pit.animTime, "", 0.0f, dt, 0.14f);
-      bizAnim.evaluateState(pitOppAnimState, clips, palOppBody);
+      sptAnim.evaluateState(pitOppAnimState, clips, palOppBody);
       const glm::vec4 oppTint = glm::mix(glm::vec4(1.0f), glm::vec4(1.6f, 0.4f, 0.4f, 1.0f), pit.hitFlash);
-      renderChars.push_back({pit.pos, pit.yawRad, oppTint, westgate::SkinnedPartKind::Business, &palOppBody});
+      renderChars.push_back({pit.pos, pit.yawRad, oppTint, westgate::SkinnedPartKind::Sports, &palOppBody});
     }
 
     weaponPartInstances.clear();
@@ -1464,7 +1464,7 @@ int main(int argc, char** argv) {
     for (size_t i = 0; i < session.npcs().size(); ++i) {
       if (session.npcs()[i].bodyHidden) continue;
       const float d = glm::distance(cullOrigin, session.npcs()[i].pos);
-      if (d < 150.0f) sortedNpcs.emplace_back(d, i);
+      if (d < 168.0f) sortedNpcs.emplace_back(d, i);
     }
     std::sort(sortedNpcs.begin(), sortedNpcs.end());
 
@@ -1506,9 +1506,10 @@ int main(int argc, char** argv) {
       const westgate::CharacterAnimator* anim = &civAnim;
       bool ok = hasCiv;
       if (npc.kind == westgate::NpcModelKind::Business) {
-        part = westgate::SkinnedPartKind::Business;
-        anim = &bizAnim;
-        ok = hasBiz;
+        // Never render businessman (Julian Voss lookalike) for any NPC — remap cleanly to Civilian!
+        part = westgate::SkinnedPartKind::Civilian;
+        anim = &civAnim;
+        ok = hasCiv;
       } else if (npc.kind == westgate::NpcModelKind::Police) {
         part = westgate::SkinnedPartKind::Police;
         anim = &polAnim;
@@ -1543,7 +1544,9 @@ int main(int argc, char** argv) {
       const bool isCarried = (!npc.alive && npc.id == session.carriedNpcId());
       auto& npcSt = npcAnimStates[static_cast<uint32_t>(npc.id)];
       const std::string clipUse = isCarried ? std::string("Idle") : npc.animClip;
-      const float xf = (clipUse == "knockdown" || clipUse == "hit") ? 0.10f : 0.22f;
+      const bool isBrawlMove = (clipUse == "jab" || clipUse == "cross" || clipUse == "hook" ||
+                                clipUse == "uppercut" || clipUse == "kick" || clipUse == "fight_idle");
+      const float xf = (clipUse == "knockdown" || clipUse == "hit" || isBrawlMove) ? 0.11f : 0.22f;
       westgate::CharacterAnimator::advanceAnimState(npcSt, clipUse, npc.animTime, "", 0.0f, dt, xf);
       westgate::CharacterPoseOverlay npcOv{};
       npcOv.timeSec = elapsedSec;
@@ -1554,7 +1557,9 @@ int main(int argc, char** argv) {
       const bool npcArmed = (npc.isPolice || npc.isContractGuard ||
                              npc.role == westgate::EnemyRole::Ally ||
                              npc.role == westgate::EnemyRole::Boss) && npc.alive;
-      if (npcArmed && dist < 56.0f) {
+      if (npc.alive && npc.brawlingPlayer && dist < 52.0f) {
+        npcOv.fistWeight = (clipUse == "fight_idle" || clipUse == "Walk" || clipUse == "Run") ? 0.90f : 0.35f;
+      } else if (npcArmed && dist < 56.0f) {
         npcOv.weaponHoldWeight = 1.0f;
         npcOv.twoHandedWeapon = true;
         npcOv.aimWeight = (npc.alerted || session.wantedStars() > 0 || npc.sniperTracking || npc.role == westgate::EnemyRole::Ally) ? 0.85f : 0.30f;
