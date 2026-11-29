@@ -1486,10 +1486,13 @@ void WorldRenderer::releaseOffscreenTargets() {
 }
 
 void WorldRenderer::ensureOffscreenTargets(WgpuContext& ctx) {
-  const uint32_t w = std::max(1u, static_cast<uint32_t>(std::lround(
-    static_cast<float>(std::max(1u, ctx.width())) * renderScale_)));
-  const uint32_t h = std::max(1u, static_cast<uint32_t>(std::lround(
-    static_cast<float>(std::max(1u, ctx.height())) * renderScale_)));
+  const uint32_t baseW = std::max(1u, ctx.width());
+  const uint32_t baseH = std::max(1u, ctx.height());
+  // Supersample modestly; very large windows already have the pixel budget to spare.
+  const float scale = (static_cast<double>(baseW) * static_cast<double>(baseH) > 3.5e6)
+    ? 1.0f : renderScale_;
+  const uint32_t w = std::max(1u, static_cast<uint32_t>(std::lround(static_cast<float>(baseW) * scale)));
+  const uint32_t h = std::max(1u, static_cast<uint32_t>(std::lround(static_cast<float>(baseH) * scale)));
   const bool sizeSame = (w == offscreenW_ && h == offscreenH_ && hdrView_ && ssaoView_ && volFogView_ &&
                          bloomViewA_ && bloomViewB_ && ldrView_ && smaaEdgesView_ && smaaBlendView_ &&
                          sceneDepthView_);

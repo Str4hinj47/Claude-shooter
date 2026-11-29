@@ -445,9 +445,10 @@ private:
   uint32_t offscreenW_ = 0;
   uint32_t offscreenH_ = 0;
   // Scene pass supersampling factor: the 3D pass renders into an offscreen target at
-  // kRenderScale x the swapchain size and the composite/SMAA resolve downsamples into the
+  // renderScale_ x the swapchain size and the composite/SMAA resolve downsamples into the
   // window, which is what keeps the image crisp instead of soft at native resolution.
-  float renderScale_ = 1.35f;
+  // Falls back to 1:1 above ~3.5 MP of window pixels so 4K panels do not pay 1.5x fill cost.
+  float renderScale_ = 1.25f;
   WGPUTexture sceneDepthTex_ = nullptr;
   WGPUTextureView sceneDepthView_ = nullptr;
   WGPUTextureView boundDepthView_ = nullptr;
