@@ -821,14 +821,16 @@ bool WorldData::loadFromDirectory(const std::string& worldDir, std::string* err)
   }
   if (survey.contains("landmarks"))
     for (const auto& b : survey["landmarks"]) {
-      addMapBuilding({b[0], b[1], b[2]}, b[3], b[4], b[5], b[6]);
+      if (!b.is_array() || b.size() < 7) continue;
+      addMapBuilding({b[0].get<float>(), b[1].get<float>(), b[2].get<float>()},
+                     b[3].get<float>(), b[4].get<float>(), b[5].get<float>(), b[6].get<float>());
     }
   for (const auto& p : glbPlacements) {
     if (!p.file.starts_with("houses/") || !p.hasFitFootprint) continue;
     glm::vec3 size(p.fitMaxWdh.x, p.fitMaxWdh.z, p.fitMaxWdh.y);
     if (survey.contains("houseSpans") && survey["houseSpans"].contains(p.file)) {
       const auto& s = survey["houseSpans"][p.file];
-      const glm::vec3 span(s[0], s[1], s[2]);
+      const glm::vec3 span(s[0].get<float>(), s[1].get<float>(), s[2].get<float>());
       const auto fit = size / glm::max(span, glm::vec3(.01f));
       size = span * std::min({fit.x, fit.y, fit.z});
     }
@@ -846,12 +848,19 @@ bool WorldData::loadFromDirectory(const std::string& worldDir, std::string* err)
       ring.tier = "roundabout";
       ring.width = 12.7f;
       ring.oneWay = true;
-      for (const auto& q : rb.at("samples")) ring.samples.push_back({{q[0], q[1], q[2]}});
+      for (const auto& q : rb.at("samples")) {
+        if (!q.is_array() || q.size() < 3) continue;
+        ring.samples.push_back({glm::vec3(q[0].get<float>(), q[1].get<float>(), q[2].get<float>())});
+      }
       if (ring.samples.size() < 3) continue;
       for (const auto& end : rb.at("ends")) {
-        auto road = std::find_if(surveyRoads.begin(), surveyRoads.end(), [&](const auto& r) { return r.id == end[0]; });
+        // Extract the scalars first: comparing std::string directly with a json node is
+        // rejected by MSVC under /std:c++20 (C7692 — the rewritten operator== candidate is
+        // excluded because nlohmann also declares operator!=).
+        const std::string endRoadId = end[0].get<std::string>();
+        auto road = std::find_if(surveyRoads.begin(), surveyRoads.end(), [&](const auto& r) { return r.id == endRoadId; });
         if (road == surveyRoads.end() || road->samples.empty()) continue;
-        bool last = end[1];
+        const bool last = end[1].get<bool>();
         RoadSample join = last ? road->samples.back() : road->samples.front();
         const auto p = join.pos;
         float best = 12.f;  // only close the gap across the kerb to this lane
