@@ -7,6 +7,7 @@
 #include "imgui_impl_wgpu.h"
 #include <SDL3/SDL.h>
 #include <nlohmann/json.hpp>
+#include <stb_image.h>
 
 #include <algorithm>
 #include <array>
@@ -148,151 +149,66 @@ bool launchGameClient(const std::filesystem::path& binPath, const std::vector<st
 #endif
 }
 
-void drawChamferRect(
-  ImDrawList* dl,
-  ImVec2 tl,
-  ImVec2 br,
-  float cut,
-  ImU32 fillCol,
-  ImU32 borderCol,
-  float borderThick = 1.2f
-) {
-  const ImVec2 pts[6] = {
-    {tl.x + cut, tl.y},
-    {br.x,       tl.y},
-    {br.x,       br.y - cut},
-    {br.x - cut, br.y},
-    {tl.x,       br.y},
-    {tl.x,       tl.y + cut},
-  };
-  dl->AddConvexPolyFilled(pts, 6, fillCol);
-  if ((borderCol >> 24) > 0 && borderThick > 0.0f) {
-    dl->AddPolyline(pts, 6, borderCol, ImDrawFlags_Closed, borderThick);
-  }
-}
-
-void drawLauncherKeyArtBackdrop(ImDrawList* bg, ImVec2 disp, float timeSec) {
-  const float horizonY = disp.y * 0.66f;
-
-  // 1. Deep Obsidian-to-Crimson-Gold Sunset Sky Gradient
-  bg->AddRectFilledMultiColor(
-    {0.0f, 0.0f}, {disp.x, horizonY * 0.58f},
-    IM_COL32(7, 11, 20, 255),  IM_COL32(12, 18, 34, 255),
-    IM_COL32(36, 26, 54, 255), IM_COL32(22, 24, 46, 255)
-  );
-  bg->AddRectFilledMultiColor(
-    {0.0f, horizonY * 0.58f}, {disp.x, horizonY},
-    IM_COL32(22, 24, 46, 255),   IM_COL32(36, 26, 54, 255),
-    IM_COL32(214, 102, 54, 255), IM_COL32(124, 52, 64, 255)
-  );
-
-  // 2. Atmospheric Sunset Disc & Volumetric Halo over Left Key-Art Pane
-  const ImVec2 sunPos(disp.x * 0.27f, horizonY - 46.0f);
-  for (int r = 5; r >= 1; --r) {
-    const float rad = 38.0f + static_cast<float>(r) * 24.0f + std::sin(timeSec * 1.1f + static_cast<float>(r)) * 2.0f;
-    bg->AddCircleFilled(sunPos, rad, IM_COL32(252, 164, 68, static_cast<int>(18 * (6 - r))), 48);
-  }
-  bg->AddCircleFilled(sunPos, 42.0f, IM_COL32(255, 208, 104, 235), 48);
-
-  // 3. Distant Coastal Mountain Foothills Silhouette
-  const ImVec2 hills[7] = {
-    {0.0f, horizonY},
-    {0.0f, horizonY - 38.0f},
-    {disp.x * 0.14f, horizonY - 74.0f},
-    {disp.x * 0.30f, horizonY - 48.0f},
-    {disp.x * 0.46f, horizonY - 82.0f},
-    {disp.x * 0.64f, horizonY - 34.0f},
-    {disp.x * 0.64f, horizonY},
-  };
-  bg->AddConvexPolyFilled(hills, 7, IM_COL32(18, 22, 36, 230));
-
-  // 4. Westgate Downtown High-Rise Skyline & Lit Office Windows
-  struct TowerDef { float xFrac; float w; float h; bool spire; };
-  constexpr TowerDef towers[] = {
-    {0.03f, 34.0f,  96.0f, false},
-    {0.07f, 44.0f, 148.0f, true},
-    {0.12f, 38.0f, 118.0f, false},
-    {0.17f, 52.0f, 196.0f, true},
-    {0.23f, 40.0f, 136.0f, false},
-    {0.28f, 48.0f, 172.0f, true},
-    {0.34f, 36.0f, 112.0f, false},
-    {0.39f, 44.0f, 144.0f, false},
-    {0.44f, 32.0f,  88.0f, false},
-  };
-  for (size_t ti = 0; ti < std::size(towers); ++ti) {
-    const auto& t = towers[ti];
-    const float tx = disp.x * t.xFrac;
-    const float ty = horizonY - t.h;
-    bg->AddRectFilled({tx, ty}, {tx + t.w, horizonY}, IM_COL32(10, 15, 25, 250));
-    bg->AddLine({tx, ty}, {tx, horizonY}, IM_COL32(252, 168, 78, 90), 1.2f);
-    if (t.spire) {
-      bg->AddLine({tx + t.w * 0.5f, ty}, {tx + t.w * 0.5f, ty - 22.0f}, IM_COL32(120, 170, 215, 180), 1.5f);
-      const int beaconA = 140 + static_cast<int>(105.0f * (0.5f + 0.5f * std::sin(timeSec * 3.2f + static_cast<float>(ti))));
-      bg->AddCircleFilled({tx + t.w * 0.5f, ty - 23.0f}, 2.4f, IM_COL32(255, 78, 68, beaconA));
+// The artwork is a normal WebGPU texture: the launcher remains entirely native.
+struct LauncherArt {
+  WGPUTexture texture = nullptr;
+  WGPUTextureView view = nullptr;
+  int width = 0, height = 0;
+  void load(westgate::WgpuContext& gpu, const std::filesystem::path& path) {
+    int channels = 0;
+    unsigned char* pixels = stbi_load(path.string().c_str(), &width, &height, &channels, 4);
+    if (!pixels) return;
+    WGPUTextureDescriptor desc = WGPU_TEXTURE_DESCRIPTOR_INIT;
+    desc.usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst;
+    desc.dimension = WGPUTextureDimension_2D;
+    desc.size = {static_cast<uint32_t>(width), static_cast<uint32_t>(height), 1};
+    desc.format = WGPUTextureFormat_RGBA8Unorm;
+    desc.mipLevelCount = 1;
+    desc.sampleCount = 1;
+    texture = wgpuDeviceCreateTexture(gpu.device(), &desc);
+    if (texture) {
+      WGPUTexelCopyTextureInfo dst{}; dst.texture = texture; dst.aspect = WGPUTextureAspect_All;
+      WGPUTexelCopyBufferLayout layout{}; layout.bytesPerRow = static_cast<uint32_t>(width) * 4; layout.rowsPerImage = static_cast<uint32_t>(height);
+      WGPUExtent3D size{static_cast<uint32_t>(width), static_cast<uint32_t>(height), 1};
+      wgpuQueueWriteTexture(gpu.queue(), &dst, pixels, static_cast<size_t>(width) * height * 4, &layout, &size);
+      view = wgpuTextureCreateView(texture, nullptr);
     }
-    // Lit window strips
-    for (float wy = ty + 10.0f; wy < horizonY - 12.0f; wy += 11.0f) {
-      for (float wx = tx + 6.0f; wx < tx + t.w - 8.0f; wx += 9.0f) {
-        const uint32_t hsh = static_cast<uint32_t>(wx * 17.0f + wy * 31.0f + static_cast<float>(ti * 13));
-        if ((hsh % 5u) < 2u) {
-          const ImU32 wCol = (hsh % 7u == 0u) ? IM_COL32(72, 212, 255, 155) : IM_COL32(252, 202, 108, 145);
-          bg->AddRectFilled({wx, wy}, {wx + 4.5f, wy + 4.0f}, wCol);
-        }
-      }
-    }
+    stbi_image_free(pixels);
   }
+  void release() { if (view) wgpuTextureViewRelease(view); if (texture) wgpuTextureRelease(texture); }
+};
 
-  // 5. Westgate Bay Arch Bridge Span Silhouette
-  const float brX0 = disp.x * 0.34f;
-  const float brX1 = disp.x * 0.62f;
-  const float deckY = horizonY - 22.0f;
-  bg->AddLine({brX0, deckY}, {brX1, deckY}, IM_COL32(16, 24, 38, 255), 4.0f);
-  ImVec2 prevArch(brX0, deckY);
-  for (int s = 1; s <= 18; ++s) {
-    const float u = static_cast<float>(s) / 18.0f;
-    const float ax = brX0 + (brX1 - brX0) * u;
-    const float ay = deckY - std::sin(u * 3.14159265f) * 48.0f;
-    bg->AddLine(prevArch, {ax, ay}, IM_COL32(28, 44, 68, 245), 2.5f);
-    if (s % 2 == 0) {
-      bg->AddLine({ax, ay}, {ax, deckY}, IM_COL32(58, 112, 156, 125), 1.0f);
-    }
-    prevArch = {ax, ay};
+void drawBackdrop(ImDrawList* dl, ImVec2 d, const LauncherArt& art, float t) {
+  dl->AddRectFilled({0, 0}, d, IM_COL32(12, 19, 21, 255));
+  if (art.view) {
+    // Cover the viewport, with a slow, subtle cinematic push and drift.
+    const float imageAspect = static_cast<float>(art.width) / art.height;
+    const float screenAspect = d.x / d.y;
+    float u = 1.0f, v = 1.0f;
+    if (screenAspect > imageAspect) v = imageAspect / screenAspect; else u = screenAspect / imageAspect;
+    const float zoom = 0.97f - 0.012f * (0.5f + 0.5f * std::sin(t * 0.13f));
+    u *= zoom; v *= zoom;
+    const float x = (1.0f - u) * (0.5f + 0.10f * std::sin(t * 0.09f));
+    const float y = (1.0f - v) * 0.5f;
+    dl->AddImage((ImTextureID)(intptr_t)art.view, {0, 0}, d, {x, y}, {x + u, y + v});
   }
-
-  // 6. Westgate Bay Water & Shimmering Sunset Reflections
-  bg->AddRectFilledMultiColor(
-    {0.0f, horizonY}, disp,
-    IM_COL32(14, 24, 42, 255), IM_COL32(10, 16, 28, 255),
-    IM_COL32(5, 8, 14, 255),   IM_COL32(6, 10, 18, 255)
-  );
-  bg->AddLine({0.0f, horizonY}, {disp.x, horizonY}, IM_COL32(252, 172, 84, 155), 1.4f);
-  for (int wi = 0; wi < 16; ++wi) {
-    const float v = static_cast<float>(wi) / 16.0f;
-    const float wy = horizonY + 8.0f + v * v * (disp.y - horizonY - 22.0f);
-    const float halfW = (1.0f - v * 0.68f) * 68.0f + std::sin(timeSec * 2.3f + static_cast<float>(wi) * 1.4f) * 11.0f;
-    const float cx = sunPos.x + std::cos(timeSec * 1.6f + static_cast<float>(wi)) * 8.0f;
-    bg->AddLine({cx - halfW, wy}, {cx + halfW, wy}, IM_COL32(252, 178, 78, static_cast<int>(135 * (1.0f - v))), 2.0f);
+  dl->AddRectFilledMultiColor({0, 0}, d, IM_COL32(5, 11, 13, 215), IM_COL32(5, 11, 13, 60), IM_COL32(5, 11, 13, 130), IM_COL32(5, 11, 13, 225));
+  dl->AddRectFilledMultiColor({0, d.y * 0.55f}, d, IM_COL32(6, 12, 14, 0), IM_COL32(6, 12, 14, 0), IM_COL32(6, 12, 14, 225), IM_COL32(6, 12, 14, 235));
+  // Sparse drifting embers add movement without obscuring the art.
+  for (int i = 0; i < 26; ++i) {
+    float x = std::fmod(i * 137.3f + t * (2.0f + i % 3), d.x);
+    float y = std::fmod(i * 83.7f - t * (3.0f + i % 4) + d.y * 10.0f, d.y);
+    int alpha = 35 + static_cast<int>(25 * (0.5f + 0.5f * std::sin(t + i)));
+    dl->AddCircleFilled({x, y}, i % 5 == 0 ? 1.5f : 0.8f, IM_COL32(237, 186, 116, alpha));
   }
-
-  // 7. Right-Side Control Deck Vignette & Tactical Grid Accents
-  bg->AddRectFilledMultiColor(
-    {disp.x * 0.44f, 0.0f}, disp,
-    IM_COL32(6, 10, 16, 0),   IM_COL32(6, 10, 16, 246),
-    IM_COL32(6, 10, 16, 252), IM_COL32(6, 10, 16, 0)
-  );
-  bg->AddRectFilledMultiColor(
-    {0.0f, disp.y - 120.0f}, disp,
-    IM_COL32(5, 8, 14, 0),   IM_COL32(5, 8, 14, 0),
-    IM_COL32(5, 8, 14, 238), IM_COL32(5, 8, 14, 245)
-  );
 }
 
 } // namespace
 
 int main(int argc, char** argv) {
   std::string headlessShotPath;
-  int winW = 980;
-  int winH = 600;
+  int winW = 1100;
+  int winH = 680;
 
   for (int i = 1; i < argc; ++i) {
     const std::string arg = argv[i];
@@ -375,6 +291,9 @@ int main(int argc, char** argv) {
   uiInfo.DepthStencilFormat = WGPUTextureFormat_Undefined;
   ImGui_ImplWGPU_Init(&uiInfo);
 
+  LauncherArt art;
+  art.load(gpu, assetsRoot / "launcher" / "westgate-keyart.png");
+
   struct ResOpt { const char* label; int w; int h; };
   constexpr ResOpt kResOpts[] = {
     {"1280 x 720 (HD)",       1280,  720},
@@ -386,7 +305,7 @@ int main(int argc, char** argv) {
 
   bool running = true;
   bool launchDevMode = false;
-  std::string statusBanner = "READY TO DEPLOY  •  DIRECT NATIVE GPU SWAPCHAIN";
+  std::string statusBanner = "Ready to launch.";
   float elapsedSec = 0.0f;
   int headlessStep = 0;
   auto prevTick = std::chrono::steady_clock::now();
@@ -429,176 +348,127 @@ int main(int argc, char** argv) {
 
     const ImVec2 disp = ImGui::GetMainViewport()->Size;
     ImDrawList* bg = ImGui::GetBackgroundDrawList();
-    drawLauncherKeyArtBackdrop(bg, disp, elapsedSec);
-
+    drawBackdrop(bg, disp, art, elapsedSec);
     ImFont* fMono = fonts.mono ? fonts.mono : ImGui::GetFont();
     ImFont* fHead = fonts.heading ? fonts.heading : ImGui::GetFont();
     ImFont* fTitle = fonts.title ? fonts.title : fHead;
+    const float pad = 38.0f;
+    const float rightW = std::clamp(disp.x * 0.34f, 270.0f, 360.0f);
+    const float rightX = disp.x - rightW;
+    const ImU32 ivory = IM_COL32(240, 237, 226, 255);
+    const ImU32 muted = IM_COL32(171, 185, 180, 230);
+    const ImU32 accent = IM_COL32(229, 178, 110, 255);
+    bg->AddLine({pad, 63}, {rightX - 25, 63}, IM_COL32(220, 230, 220, 45));
+    bg->AddText(fMono, 12, {pad, 30}, accent, "W / B");
+    bg->AddText(fMono, 11, {pad + 58, 31}, muted, "WESTGATE BAY     /     NATIVE LAUNCHER");
+    bg->AddText(fMono, 11, {pad, disp.y * 0.29f}, accent, "AN OPEN WORLD ACTION THRILLER");
+    const float titleSize = std::clamp((rightX - pad * 2) / 8.3f, 32.0f, 65.0f);
+    bg->AddText(fTitle, titleSize, {pad - 2, disp.y * 0.33f}, ivory, "WESTGATE");
+    bg->AddText(fTitle, titleSize, {pad - 2, disp.y * 0.33f + titleSize * 0.88f}, ivory, "BAY");
+    const float subY = disp.y * 0.33f + titleSize * 1.95f;
+    bg->AddRectFilled({pad, subY}, {pad + 35, subY + 2}, accent);
+    bg->AddText(fMono, 12, {pad, subY + 18}, ivory, "THE CITY NEVER FORGETS.");
+    bg->AddText(fMono, 11, {pad, subY + 37}, muted, "Every choice leaves a mark.");
 
-    // Left Key-Art Hero Branding & Operative Dossier
-    const float leftPad = 42.0f;
-    bg->AddRectFilled({leftPad, 38.0f}, {leftPad + 5.0f, 118.0f}, IM_COL32(248, 196, 68, 255), 1.5f);
-    bg->AddText(fMono, fMono->LegacySize, {leftPad + 16.0f, 40.0f}, IM_COL32(84, 214, 255, 240),
-                "WESTGATE RUNTIME v1.0  //  PRE-GAME DESKTOP HUB");
-    bg->AddText(fTitle, fTitle->LegacySize, {leftPad + 15.0f, 59.0f}, IM_COL32(248, 250, 255, 255),
-                "WESTGATE BAY");
-    bg->AddText(fHead, fHead->LegacySize, {leftPad + 17.0f, 100.0f}, IM_COL32(248, 198, 72, 245),
-                "VOSS // BLACK CONTRACT");
+    // Save information is intentionally quiet, so the artwork remains the hero.
+    const float dossierY = disp.y - 115.0f;
+    bg->AddLine({pad, dossierY}, {rightX - 28, dossierY}, IM_COL32(214, 224, 214, 60));
+    bg->AddText(fMono, 10, {pad, dossierY + 14}, accent, "YOUR OPERATION");
+    char dossier[160];
+    if (saveInfo.exists) std::snprintf(dossier, sizeof(dossier), "CHAPTER %02d  /  %s", saveInfo.storyStep, saveInfo.difficulty.c_str());
+    else std::snprintf(dossier, sizeof(dossier), "NEW OPERATIVE  /  PROLOGUE");
+    bg->AddText(fHead, 17, {pad, dossierY + 32}, ivory, dossier);
+    if (saveInfo.exists) std::snprintf(dossier, sizeof(dossier), "$%d  /  %d STASHES FOUND", saveInfo.cashUsd, saveInfo.stashes);
+    else std::snprintf(dossier, sizeof(dossier), "YOUR STORY STARTS HERE");
+    bg->AddText(fMono, 10, {pad, dossierY + 57}, muted, dossier);
+    bg->AddText(fMono, 10, {pad, disp.y - 25}, muted, "WESTGATE BAY  /  PC EDITION");
 
-    // Bottom-Left Operative Save Dossier Card
-    const ImVec2 dosTl(leftPad, disp.y - 168.0f);
-    const ImVec2 dosBr(leftPad + 420.0f, disp.y - 52.0f);
-    drawChamferRect(bg, dosTl, dosBr, 9.0f, IM_COL32(8, 14, 23, 218), IM_COL32(64, 152, 208, 140), 1.2f);
-    bg->AddRectFilled({dosTl.x, dosTl.y + 8.0f}, {dosTl.x + 4.0f, dosBr.y - 8.0f},
-                      saveInfo.exists ? IM_COL32(72, 236, 152, 245) : IM_COL32(248, 196, 68, 245), 1.5f);
-
-    bg->AddText(fMono, fMono->LegacySize, {dosTl.x + 16.0f, dosTl.y + 11.0f}, IM_COL32(110, 214, 255, 235),
-                saveInfo.exists ? "OPERATIVE SAVE PROFILE DETECTED" : "NEW OPERATIVE PROFILE READY");
-    if (saveInfo.exists) {
-      char saveLine1[128];
-      std::snprintf(saveLine1, sizeof(saveLine1), "CAMPAIGN STEP %d / 9   •   %s",
-                    saveInfo.storyStep, saveInfo.difficulty.c_str());
-      bg->AddText(fHead, fHead->LegacySize * 0.88f, {dosTl.x + 16.0f, dosTl.y + 34.0f}, IM_COL32(244, 248, 255, 250), saveLine1);
-
-      char saveLine2[128];
-      std::snprintf(saveLine2, sizeof(saveLine2), "BANK BALANCE $%d USD   •   HIDDEN STASHES %d/15   •   OPEN-WORLD EDITION",
-                    saveInfo.cashUsd, saveInfo.stashes);
-      bg->AddText(fMono, fMono->LegacySize * 0.92f, {dosTl.x + 16.0f, dosTl.y + 64.0f}, IM_COL32(182, 204, 226, 225), saveLine2);
-    } else {
-      bg->AddText(fHead, fHead->LegacySize * 0.88f, {dosTl.x + 16.0f, dosTl.y + 36.0f}, IM_COL32(244, 248, 255, 250),
-                  "CHAPTER 01 // PROLOGUE DEPLOYMENT");
-      bg->AddText(fMono, fMono->LegacySize * 0.92f, {dosTl.x + 16.0f, dosTl.y + 64.0f}, IM_COL32(182, 204, 226, 225),
-                  "420 CRESCENT SAFEHOUSE   •   STARTING BALANCE $1,500 USD");
-    }
-    char gpuLine[160];
-    std::snprintf(gpuLine, sizeof(gpuLine), "ADAPTER: %s   •   CLIENT: %s",
-                  gpu.adapterName().c_str(),
-                  std::filesystem::exists(clientBin) ? "READY" : "BUILD TARGET");
-    bg->AddText(fMono, fMono->LegacySize * 0.86f, {dosTl.x + 16.0f, dosTl.y + 88.0f}, IM_COL32(138, 168, 198, 205), gpuLine);
-
-    // Bottom Status Strip
-    bg->AddText(fMono, fMono->LegacySize * 0.90f, {leftPad, disp.y - 28.0f}, IM_COL32(158, 184, 212, 205), statusBanner.c_str());
-
-    // Right Control Column: Quick Hardware Configuration + Launch Blades
-    const float rightW = 412.0f;
-    const float rightX = disp.x - rightW - 36.0f;
-    drawChamferRect(bg, {rightX, 26.0f}, {rightX + rightW, disp.y - 26.0f}, 11.0f,
-                    IM_COL32(9, 14, 23, 228), IM_COL32(72, 168, 224, 145), 1.3f);
-
-    ImGui::SetNextWindowPos({rightX + 18.0f, 38.0f}, ImGuiCond_Always);
-    ImGui::SetNextWindowSize({rightW - 36.0f, disp.y - 72.0f}, ImGuiCond_Always);
-    ImGui::Begin("##LauncherRightDeck", nullptr,
-                 ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
-                 ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
-
+    // A restrained control rail, separated from the cinematic canvas.
+    bg->AddRectFilled({rightX, 0}, disp, IM_COL32(10, 17, 18, 240));
+    bg->AddLine({rightX, 0}, {rightX, disp.y}, IM_COL32(210, 222, 209, 45));
+    ImGui::SetNextWindowPos({rightX + 18, 18}, ImGuiCond_Always);
+    ImGui::SetNextWindowSize({rightW - 36, disp.y - 36}, ImGuiCond_Always);
+    ImGui::Begin("##LauncherRightDeck", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+                 ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoBackground);
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {8, 8});
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 2.0f);
+    ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.13f, 0.17f, 0.17f, 1));
+    ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4(0.20f, 0.25f, 0.24f, 1));
+    ImGui::PushStyleColor(ImGuiCol_CheckMark, ImVec4(0.90f, 0.70f, 0.43f, 1));
+    ImGui::TextColored({0.90f, 0.70f, 0.43f, 1}, "01  /  READY WHEN YOU ARE");
+    ImGui::Spacing();
     ImGui::PushFont(fHead);
-    ImGui::TextColored({0.97f, 0.78f, 0.28f, 1.0f}, "HARDWARE & DISPLAY SETUP");
+    ImGui::TextUnformatted("Enter Westgate.");
     ImGui::PopFont();
-    ImGui::Separator();
-
-    bool dirtySettings = false;
-    int modeIdx = static_cast<int>(settings.windowMode);
-    const char* modeItems = "Borderless Fullscreen\0Windowed\0Exclusive Fullscreen\0";
-    if (ImGui::Combo("Display Mode", &modeIdx, modeItems)) {
-      settings.windowMode = static_cast<westgate::WindowDisplayMode>(std::clamp(modeIdx, 0, 2));
-      dirtySettings = true;
-    }
-
-    int resIdx = 0;
-    for (int ri = 0; ri < static_cast<int>(std::size(kResOpts)); ++ri) {
-      if (kResOpts[ri].w == settings.resolutionWidth && kResOpts[ri].h == settings.resolutionHeight) {
-        resIdx = ri;
-        break;
-      }
-    }
-    if (ImGui::BeginCombo("Resolution", kResOpts[resIdx].label)) {
-      for (int ri = 0; ri < static_cast<int>(std::size(kResOpts)); ++ri) {
-        const bool sel = (ri == resIdx);
-        if (ImGui::Selectable(kResOpts[ri].label, sel)) {
-          settings.resolutionWidth = kResOpts[ri].w;
-          settings.resolutionHeight = kResOpts[ri].h;
-          dirtySettings = true;
-        }
-        if (sel) ImGui::SetItemDefaultFocus();
-      }
-      ImGui::EndCombo();
-    }
-
-    int presetIdx = static_cast<int>(settings.graphicsPreset);
-    const char* presetItems = "Low\0Medium\0High\0Ultra\0Custom\0";
-    if (ImGui::Combo("Graphics Quality", &presetIdx, presetItems)) {
-      const auto gp = static_cast<westgate::GraphicsPreset>(std::clamp(presetIdx, 0, 4));
-      settings.applyGraphicsPreset(gp);
-      dirtySettings = true;
-    }
-
-    if (ImGui::Checkbox("Vertical Sync (VSync)", &settings.vsync)) {
-      dirtySettings = true;
-    }
-    ImGui::SameLine(205.0f);
-    if (ImGui::Checkbox("Show FPS", &settings.showFpsCounter)) {
-      dirtySettings = true;
-    }
-
-    int masterPct = static_cast<int>(std::round(settings.masterVolume * 100.0f));
-    if (ImGui::SliderInt("Master Audio %", &masterPct, 0, 100)) {
-      settings.masterVolume = static_cast<float>(masterPct) / 100.0f;
-      dirtySettings = true;
-    }
-
-    if (dirtySettings) {
-      settings.clampValid();
-      if (settings.saveToFile(settingsPath.string())) {
-        statusBanner = "SAVED CONFIGURATION  ->  westgate_settings.json";
-      }
-    }
-
-    ImGui::Separator();
-
-    ImGui::PushFont(fHead);
-    ImGui::TextColored({0.34f, 0.86f, 1.0f, 1.0f}, "DEPLOYMENT LAUNCHPAD");
-    ImGui::PopFont();
-
-    ImGui::Checkbox("Enable Developer Telemetry (--dev)", &launchDevMode);
-
+    ImGui::TextDisabled("Your city. Your rules.");
+    ImGui::Spacing();
     auto makeArgs = [&](std::initializer_list<const char*> base) {
       std::vector<std::string> out;
       for (const char* b : base) out.emplace_back(b);
       if (launchDevMode) out.emplace_back("--dev");
       return out;
     };
-
-    // Primary Gold/Amber PLAY Button
-    ImGui::PushFont(fHead);
-    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.86f, 0.62f, 0.14f, 0.96f));
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.96f, 0.72f, 0.20f, 1.00f));
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.76f, 0.52f, 0.10f, 1.00f));
-    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.04f, 0.06f, 0.10f, 1.00f));
-    const char* primaryLbl = saveInfo.exists ? "PLAY  —  CONTINUE OPERATION" : "PLAY  —  LAUNCH WESTGATE BAY";
-    if (ImGui::Button(primaryLbl, {-1.0f, 48.0f})) {
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.88f, 0.68f, 0.43f, 1));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.98f, 0.79f, 0.53f, 1));
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.75f, 0.55f, 0.32f, 1));
+    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.06f, 0.09f, 0.09f, 1));
+    if (ImGui::Button(saveInfo.exists ? "CONTINUE OPERATION  >" : "PLAY WESTGATE BAY  >", {-1, 48})) {
       settings.saveToFile(settingsPath.string());
-      const auto args = saveInfo.exists ? makeArgs({"--continue"}) : makeArgs({});
-      if (launchGameClient(clientBin, args)) {
-        running = false;
-      } else {
-        statusBanner = "ERROR: WestgateBay binary not found next to launcher";
-      }
+      if (launchGameClient(clientBin, saveInfo.exists ? makeArgs({"--continue"}) : makeArgs({}))) running = false;
+      else statusBanner = "Game client not found next to launcher.";
     }
     ImGui::PopStyleColor(4);
-    ImGui::PopFont();
-
-    if (ImGui::Button("LAUNCH TO LIVE 3D MAIN MENU", {-1.0f, 35.0f})) {
+    if (ImGui::Button("OPEN MAIN MENU", {-1, 30})) {
       settings.saveToFile(settingsPath.string());
-      if (launchGameClient(clientBin, makeArgs({}))) {
-        running = false;
+      if (launchGameClient(clientBin, makeArgs({}))) running = false;
+      else statusBanner = "Game client not found next to launcher.";
+    }
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::Spacing();
+    ImGui::TextColored({0.90f, 0.70f, 0.43f, 1}, "02  /  QUICK SETTINGS");
+    ImGui::TextDisabled("Configure before you go.");
+    bool dirtySettings = false;
+    ImGui::SetNextItemWidth(-1);
+    int modeIdx = static_cast<int>(settings.windowMode);
+    if (ImGui::Combo("##Display Mode", &modeIdx, "Borderless Fullscreen\0Windowed\0Exclusive Fullscreen\0")) {
+      settings.windowMode = static_cast<westgate::WindowDisplayMode>(std::clamp(modeIdx, 0, 2)); dirtySettings = true;
+    }
+    int resIdx = 0;
+    for (int ri = 0; ri < static_cast<int>(std::size(kResOpts)); ++ri)
+      if (kResOpts[ri].w == settings.resolutionWidth && kResOpts[ri].h == settings.resolutionHeight) resIdx = ri;
+    ImGui::SetNextItemWidth(-1);
+    if (ImGui::BeginCombo("##Resolution", kResOpts[resIdx].label)) {
+      for (int ri = 0; ri < static_cast<int>(std::size(kResOpts)); ++ri) {
+        if (ImGui::Selectable(kResOpts[ri].label, ri == resIdx)) {
+          settings.resolutionWidth = kResOpts[ri].w; settings.resolutionHeight = kResOpts[ri].h; dirtySettings = true;
+        }
       }
+      ImGui::EndCombo();
     }
-
-    if (ImGui::Button("EXIT TO DESKTOP", {-1.0f, 32.0f})) {
-      settings.saveToFile(settingsPath.string());
-      running = false;
+    int presetIdx = static_cast<int>(settings.graphicsPreset);
+    ImGui::SetNextItemWidth(-1);
+    if (ImGui::Combo("##Graphics", &presetIdx, "Low\0Medium\0High\0Ultra\0Custom\0")) {
+      settings.applyGraphicsPreset(static_cast<westgate::GraphicsPreset>(std::clamp(presetIdx, 0, 4))); dirtySettings = true;
     }
-
+    if (ImGui::Checkbox("VSync", &settings.vsync)) dirtySettings = true;
+    ImGui::SameLine();
+    if (ImGui::Checkbox("Show FPS", &settings.showFpsCounter)) dirtySettings = true;
+    int masterPct = static_cast<int>(std::round(settings.masterVolume * 100.0f));
+    ImGui::SetNextItemWidth(-1);
+    if (ImGui::SliderInt("##Audio", &masterPct, 0, 100, "Master audio  %d%%")) {
+      settings.masterVolume = masterPct / 100.0f; dirtySettings = true;
+    }
+    if (ImGui::Checkbox("Developer telemetry", &launchDevMode)) {}
+    if (dirtySettings) {
+      settings.clampValid();
+      statusBanner = settings.saveToFile(settingsPath.string()) ? "Settings saved." : "Could not save settings.";
+    }
+    ImGui::Separator();
+    ImGui::TextWrapped("%s", statusBanner.c_str());
+    if (ImGui::SmallButton("EXIT TO DESKTOP")) { settings.saveToFile(settingsPath.string()); running = false; }
+    ImGui::PopStyleColor(3);
+    ImGui::PopStyleVar(2);
     ImGui::End();
     ImGui::Render();
 
@@ -679,6 +549,7 @@ int main(int argc, char** argv) {
     }
   }
 
+  art.release();
   ImGui_ImplWGPU_Shutdown();
   if (!headlessMode) ImGui_ImplSDL3_Shutdown();
   ImGui::DestroyContext();

@@ -268,6 +268,16 @@ if(WESTGATE_BUILD_DESKTOP)
     src/launcher/launcher_main.cpp
   )
   target_link_libraries(WestgateLauncher PRIVATE westgate_runtime)
+  add_custom_command(TARGET WestgateLauncher POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+      "${CMAKE_CURRENT_SOURCE_DIR}/assets/launcher"
+      "$<TARGET_FILE_DIR:WestgateLauncher>/assets/launcher"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:WestgateLauncher>/assets/fonts"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+      "${imgui_SOURCE_DIR}/misc/fonts/Roboto-Medium.ttf"
+      "${imgui_SOURCE_DIR}/misc/fonts/Cousine-Regular.ttf"
+      "$<TARGET_FILE_DIR:WestgateLauncher>/assets/fonts/"
+  )
   if(MSVC)
     set_target_properties(WestgateLauncher PROPERTIES
       WIN32_EXECUTABLE TRUE
