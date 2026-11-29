@@ -744,17 +744,28 @@ void WeaponSystem3D::generateProceduralTextures(
       const float arcs = 0.5f + 0.5f * std::sin((fy * 0.055f + std::sin(fx * 0.010f) * 3.1f) * 6.2831853f);
       const float arcRelief = 0.045f * (arcs - 0.5f);
 
+      // Handling scratches: thin, mostly-horizontal grazes that break the anodize
+      // and expose bright aluminium. Real carried guns are covered in these.
+      const float scratchN = valueNoiseWrap(fx * 0.42f, fy * 3.40f, 256, 313u);
+      const float scratch = smoothstep01(0.855f, 0.955f, scratchN) * (1.0f - witness * 0.6f);
+      // a handful of small impact dents from racking against cover
+      const float dentN = valueNoiseWrap(fx * 0.032f, fy * 0.030f, 32, 919u);
+      const float dent = smoothstep01(0.76f, 0.90f, dentN);
+
       h = 0.50f + 0.055f * blast + 0.035f * blastFine + 0.030f * brush
-        + arcRelief - 0.13f * witness - 0.02f * smear;
+        + arcRelief - 0.13f * witness - 0.02f * smear
+        - 0.055f * scratch - 0.075f * dent;
 
       const float tone = 0.885f + 0.055f * blast + 0.030f * brush + 0.05f * (blotch - 0.5f)
-                       + 0.030f * (arcs - 0.5f);
+                       + 0.030f * (arcs - 0.5f) - 0.10f * dent;
       alb = glm::vec3(tone * 0.98f, tone * 0.995f, tone * 1.02f);
       alb = glm::mix(alb, glm::vec3(1.12f, 1.13f, 1.14f), smear * 0.75f);          // bare aluminum polish
       alb = glm::mix(alb, glm::vec3(0.62f, 0.63f, 0.65f), witness * 0.45f);
-      ao = std::clamp(0.88f + 0.12f * blast - witness * 0.30f, 0.48f, 1.0f);
+      alb = glm::mix(alb, glm::vec3(1.22f, 1.23f, 1.25f), scratch * 0.62f);         // scratch cuts to metal
+      ao = std::clamp(0.88f + 0.12f * blast - witness * 0.30f - dent * 0.22f, 0.42f, 1.0f);
       rough = std::clamp(0.295f + 0.10f * (blast - 0.5f) + 0.05f * (arcs - 0.5f)
-                         - smear * 0.13f + witness * 0.14f, 0.11f, 0.50f);
+                         - smear * 0.13f + witness * 0.14f
+                         - scratch * 0.14f + dent * 0.10f, 0.11f, 0.50f);
       metal = std::min(1.0f, 0.95f + smear * 0.05f);
     }
   );
@@ -765,22 +776,22 @@ void WeaponSystem3D::generateProceduralTextures(
   // -------------------------------------------------------------------------
   bakeFromHeight(
     outTextures[static_cast<size_t>(WeaponSurfaceMat::TacticalStipple)],
-    512, 512, 3.4f,
+    512, 512, 4.6f,
     [&](int x, int y, float& h, glm::vec3& alb, float& ao, float& rough, float& metal) {
-      const float cellSz = 32.0f;
+      const float cellSz = 21.0f;
       const int row = static_cast<int>(std::floor(static_cast<float>(y) / cellSz));
       const float fx = static_cast<float>(x) / cellSz + ((row & 1) ? 0.5f : 0.0f);
       const float fy = static_cast<float>(y) / cellSz;
       const float cx = fx - std::floor(fx) - 0.5f;
       const float cy = fy - std::floor(fy) - 0.5f;
       const float r = std::sqrt(cx * cx + cy * cy);
-      const float pit = 1.0f - smoothstep01(0.10f, 0.30f, r);            // laser-melted stipple pit
+      const float pit = 1.0f - smoothstep01(0.12f, 0.42f, r);            // laser-melted stipple pit
       const float ridge = 1.0f - pit;
       const float micro = valueNoiseWrap(x * 0.9f, y * 0.9f, 256, 521u);
       const float mold = valueNoiseWrap(x * 0.045f, y * 0.045f, 32, 811u);   // mold-flow mottle
 
-      h = 0.42f + 0.34f * ridge + 0.05f * micro;
-      const float tone = 0.760f + 0.090f * ridge + 0.05f * (mold - 0.5f) + 0.03f * micro;
+      h = 0.46f + 0.20f * ridge + 0.05f * micro;
+      const float tone = 0.795f + 0.070f * ridge + 0.05f * (mold - 0.5f) + 0.03f * micro;
       alb = glm::vec3(tone, tone * 0.99f, tone * 0.96f);       // warm black glass-filled nylon
       ao = std::clamp(0.55f + 0.45f * ridge, 0.45f, 1.0f);
       rough = std::clamp(0.78f + 0.14f * (1.0f - ridge), 0.62f, 0.96f);
