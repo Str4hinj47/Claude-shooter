@@ -1,4 +1,5 @@
 #include "westgate/WorldData.hpp"
+#include "westgate/UrbanArchitecture.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -308,9 +309,9 @@ void WorldData::expandProceduralArchitecture() {
     const float cw = std::max(0.5f, w - 0.42f);
     const float cd = std::max(0.5f, d - 0.42f);
     addLocalBox(ci, false, gb.pos, rootQ, 0.0f, h * 0.5f, 0.0f, cw, std::max(0.2f, h - 0.06f), cd, idQ, matCore);
-    if (chunks[ci].lodBoxes.empty()) {
-      addLocalBox(ci, true, gb.pos, rootQ, 0.0f, h * 0.5f, 0.0f, w, h, d, idQ, matPrimary);
-    }
+    // Always emit a clean LOD silhouette for every authored building: the legacy
+    // "only one LOD box per chunk" guard dropped ~90% of the skyline beyond 335m.
+    addLocalBox(ci, true, gb.pos, rootQ, 0.0f, h * 0.5f, 0.0f, w, h, d, idQ, matPrimary);
 
     // 4 Corner structural piers
     const float pierSize = (kind == "curtainwall") ? 0.44f : 0.52f;
@@ -767,6 +768,7 @@ bool WorldData::loadFromDirectory(const std::string& worldDir, std::string* err)
 
   loadMeshPack(meshBinPath);
   expandProceduralArchitecture();
+  buildRealUrbanArchitecture(*this);
 
   return true;
 }

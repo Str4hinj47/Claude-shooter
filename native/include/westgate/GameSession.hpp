@@ -343,6 +343,13 @@ struct VehicleEntity {
   VehicleDamageState damage{};
   bool policeOfficersDismounted = false;
   float policePursuitStuckTimer = 0.0f;
+  // --- law-abiding ambient-driver AI state ---
+  int32_t aiLane = 0;         // lane index (0 = curb lane) for multi-lane discipline
+  float aiLaneOffsetTarget = 0.0f;
+  float aiStopHold = 0.0f;    // seconds already held at a STOP sign
+  float aiStopRef = -1.0f;    // index of the STOP sign being observed
+  float aiTurnBlend = 0.0f;   // smooth mid-intersection turn interpolation
+  float aiHorn = 0.0f;
 };
 
 struct NpcEntity {
@@ -1186,6 +1193,7 @@ public:
   void damageVehicle(size_t vehIdx, float amount, const WorldData& world, PlayerController* player, AudioEngine* audio, bool fromPlayer = false);
   const std::vector<SignalIntersection>& signalIntersections() const { return signalNodes_; }
   TrafficSignalAspect signalAspectForHeading(const SignalIntersection& node, const glm::vec2& headingXZ) const;
+  void signalAspects(const SignalIntersection& node, TrafficSignalAspect& nsAxis, TrafficSignalAspect& ewAxis) const;
   void cycleDriveCameraMode() { driveCamMode_ = (driveCamMode_ + 1) % 3; }
   int driveCameraMode() const { return driveCamMode_; }
   int selectedPaintIdx() const { return selectedPaintIdx_; }
@@ -1683,6 +1691,8 @@ private:
   // Vehicle driving state, traffic signals & garage ownership
   std::vector<VehicleEntity> vehicles_;
   std::vector<SignalIntersection> signalNodes_;
+  std::vector<StreetSignalNode> signalGeo_;
+  glm::vec3 hudPlayerPos_{0.0f};
   std::array<bool, kVehicleModelCount> ownedVehicles_{};
   int activePersonalVehicleId_ = -1;
   int selectedPaintIdx_ = 2;

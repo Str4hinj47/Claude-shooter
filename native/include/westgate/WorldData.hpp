@@ -193,6 +193,50 @@ class Heightfield {
   std::vector<float> samples_;
 };
 
+struct StreetSignalNode {
+  glm::vec3 pos{0.0f};
+  float yawA = 0.0f;
+  float yawB = 0.0f;
+  float widthA = 12.0f;
+  float widthB = 12.0f;
+  int32_t phaseOffset = 0;
+};
+
+struct SignalLampMarker {
+  glm::vec3 pos{0.0f};
+  int32_t lamp = 0; // 0 = red, 1 = amber, 2 = green
+};
+
+struct UrbanArchitectureStats {
+  uint32_t grammarUpgradedCount = 0;
+  uint32_t numberedBuildingCount = 0;
+  uint32_t balconyAssemblyCount = 0;
+  uint32_t fireEscapeBuildingCount = 0;
+  uint32_t setbackTowerCount = 0;
+  uint32_t gasStationCount = 0;
+  uint32_t driveThruRestaurantCount = 0;
+  uint32_t constructionSiteCount = 0;
+  uint32_t parkingGarageCount = 0;
+  uint32_t taxiCompanyCount = 0;
+  uint32_t firehouseCount = 0;
+  uint32_t bankAndCivicCount = 0;
+  uint32_t autoShopAndCarWashCount = 0;
+  uint32_t hotelAndMotelCount = 0;
+  uint32_t commercialInfillCount = 0;
+  uint32_t rowhouseTerraceCount = 0;
+  uint32_t industrialFacilityCount = 0;
+  uint32_t landscapedParkCount = 0;
+  uint32_t urbanPlazaAndApronCount = 0;
+  uint32_t medianIslandCount = 0;
+  uint32_t streetNameSignCount = 0;
+  uint32_t trafficSignCount = 0;
+  uint32_t signalGantryCount = 0;
+  uint32_t customStreetlightCount = 0;
+  uint32_t streetlightDesignMask = 0;
+  uint32_t roadsideFoliageAdded = 0;
+  uint32_t totalInfillParcels = 0;
+};
+
 struct WorldData {
   std::string assetsRoot;
   float worldMin = -1200.0f;
@@ -211,6 +255,9 @@ struct WorldData {
   std::vector<GlbPlacementData> glbPlacements;
   std::vector<GrammarBuildingSpec> grammarBuildings;
   std::vector<KitDetailSpec> kitDetails;
+  UrbanArchitectureStats urbanStats{};
+  std::vector<StreetSignalNode> streetSignalNodes;
+  std::vector<glm::vec3> stopSignStops; // stop bar / sign axis a driver must halt at
 
   // Binary static custom mesh pack ("WGMB" v1: RoadNetwork + 5 Bridges + Landmarks + Prototypes)
   bool hasCustomMeshes = false;
@@ -219,11 +266,16 @@ struct WorldData {
   std::vector<ProceduralPropPrototype> propPrototypes;
 
   bool loadFromDirectory(const std::string& worldDir, std::string* err = nullptr);
+  std::string nearestStreetInfoAt(float x, float z, int* outAddressNum = nullptr, int* outSpeedMph = nullptr) const;
 
  private:
   bool loadMeshPack(const std::string& binPath);
   void expandProceduralArchitecture();
 };
+
+// District label + district-weighted traffic demand (vehicles per km of road).
+const char* districtLabelAt(float x, float z);
+float districtTrafficDensity(float x, float z);
 
 enum class ChunkLodState : uint8_t { Unloaded = 0, Lod = 1, Near = 2 };
 

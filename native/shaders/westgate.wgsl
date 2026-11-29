@@ -463,10 +463,15 @@ fn vsTerrain(in : TerrainVSIn) -> VSOut {
   var pos = in.pos;
   let tSec = uFrame.camPos.w;
   if (in.uvKind.z > 0.5 && in.uvKind.z < 1.5) {
-    let depthAtten = clamp(-in.uvKind.x * 0.55, 0.05, 1.0);
-    let w1 = sin(pos.x * 0.14 + tSec * 1.55) * cos(pos.z * 0.13 - tSec * 1.05);
-    let w2 = sin(pos.x * 0.31 - tSec * 2.05 + pos.z * 0.27);
-    pos.y += (w1 * 0.11 + w2 * 0.05) * depthAtten;
+    // Depth-attenuated swell displacement matching the fragment-stage wave field:
+    // long ocean swell + wind sea + chop, so crests actually break the horizon line.
+    let depthAtten = clamp(-in.uvKind.x * 0.42, 0.04, 1.0);
+    let camD = length(pos - uFrame.camPos.xyz);
+    let farFade = 1.0 - smoothstep(180.0, 900.0, camD) * 0.65;
+    let s1 = sin(dot(pos.xz, vec2<f32>(0.82, 0.57)) * (6.2831853 / 41.0) - tSec * 0.52);
+    let s2 = sin(dot(pos.xz, vec2<f32>(-0.42, 0.91)) * (6.2831853 / 17.5) - tSec * 1.83);
+    let s3 = sin(dot(pos.xz, vec2<f32>(0.64, -0.77)) * (6.2831853 / 7.4) - tSec * 6.45);
+    pos.y += (s1 * 0.34 + s2 * 0.17 + s3 * 0.06 * farFade) * depthAtten * farFade;
   }
   let worldN = normalize(in.normal);
   let sunL = normalize(uFrame.sunDir.xyz);
@@ -492,7 +497,7 @@ fn vsCustomMesh(in : CustomMeshVSIn) -> VSOut {
   let rawN = vec3<f32>(f32(in.normFam.x), f32(in.normFam.y), f32(in.normFam.z));
   let nLen = length(rawN);
   let worldN = select(vec3<f32>(0.0, 1.0, 0.0), rawN / nLen, nLen > 0.001);
-  let fam = clamp(f32(in.normFam.w), 0.0, 9.0);
+  let fam = clamp(f32(in.normFam.w), 0.0, 15.0);
 
   let flagsBits = u32(round(in.matFlags.w * 255.0));
   let isRoadRibbon = (flagsBits & 4u) != 0u;
@@ -523,7 +528,7 @@ fn vsCustomInstanced(in : CustomInstVSIn) -> VSOut {
   let nLen = length(rawN);
   let localN = select(vec3<f32>(0.0, 1.0, 0.0), rawN / nLen, nLen > 0.001);
   let worldN = normalize(rotateByQuat(localN, in.instQuat));
-  let fam = clamp(f32(in.normFam.w), 0.0, 9.0);
+  let fam = clamp(f32(in.normFam.w), 0.0, 15.0);
 
   var out : VSOut;
   out.clipPos = uFrame.viewProj * vec4<f32>(worldPos, 1.0);
@@ -577,7 +582,7 @@ fn vsInstanced(in : InstancedVSIn) -> VSOut {
     let fam = floor(in.instMatOvrd.y + 0.001);
     let instMetal = clamp((in.instMatOvrd.y - fam) * 2.0, 0.0, 1.0);
     out.color = in.vtxCol * in.instColEm.rgb;
-    out.surfaceKind = 20.0 + clamp(fam, 0.0, 9.0);
+    out.surfaceKind = 20.0 + clamp(fam, 0.0, 15.0);
     out.pbrParams = vec2<f32>(instMetal, clamp(in.instMatOvrd.x, 0.05, 0.98));
     out.uv = vec2<f32>(worldPos.x * 0.25, worldPos.z * 0.25);
     out.emissiveBoost = in.instColEm.w;
@@ -891,11 +896,21 @@ fn fsMain(in : VSOut) -> @location(0) vec4<f32> {
         albedo *= 1.0 - 0.16 * tireWear;
 
         let dCenter = abs(u - 0.5);
-        let yellowLine = smoothstep(0.022, 0.017, dCenter) * smoothstep(0.005, 0.009, dCenter);
-        let edgeLine = smoothstep(0.011, 0.006, min(abs(u - 0.048), abs(u - 0.952)));
+        // derivative-aware half widths: at grazing angles the analytic stripe is
+        // widened to the pixel footprint instead of aliasing into a hard dashed comb.
+        let pxW = max(fwidth(u), 0.0006);
+        let yellowHalf = clamp(0.0175, pxW * 0.85, 0.14);
+        let yellowLine = 1.0 - smoothstep(yellowHalf - pxW, yellowHalf + pxW, dCenter);
+        let edgeHalf = clamp(0.0080, pxW * 0.8, 0.12);
+        let edgeLine = 1.0 - smoothstep(edgeHalf - pxW, edgeHalf + pxW,
+                                        min(abs(u - 0.048), abs(u - 0.952)));
         let dashPhase = fract(vMeters / 9.0);
-        let dashMask = smoothstep(0.40, 0.35, dashPhase) * smoothstep(0.02, 0.07, dashPhase);
-        let laneDash = smoothstep(0.009, 0.005, min(abs(u - 0.265), abs(u - 0.735))) * dashMask;
+        let pxV = max(fwidth(vMeters) / 9.0, 0.002);
+        let dashMask = (1.0 - smoothstep(0.36 - pxV, 0.36 + pxV, dashPhase)) *
+                       smoothstep(0.04 - pxV, 0.04 + pxV, dashPhase);
+        let laneHalf = clamp(0.0055, pxW * 0.8, 0.10);
+        let laneDash = (1.0 - smoothstep(laneHalf - pxW, laneHalf + pxW,
+                                         min(abs(u - 0.265), abs(u - 0.735)))) * dashMask;
         let whitePaint = clamp(edgeLine + laneDash, 0.0, 1.0);
         albedo = mix(albedo, vec3<f32>(0.76, 0.50, 0.045) * surf.detailMul, yellowLine);
         albedo = mix(albedo, vec3<f32>(0.72, 0.74, 0.77) * surf.detailMul, whitePaint);
@@ -950,12 +965,19 @@ fn fsMain(in : VSOut) -> @location(0) vec4<f32> {
       let surf = sampleWorldPbr(8, in.worldPos, N, dp1, dp2, 0.45, 0.62);
       N = surf.normal;
       texAo = surf.ao;
-      let lush = 0.88 + 0.24 * noise2D(in.worldPos.xz * 0.28);
-      albedo = vtxLin * surf.detailMul * lush * mix(1.0, 0.68, wetness * 0.5);
+      // Two-scale turf variation: a ~1 m blade-scale octave plus a ~25 m / ~70 m
+      // macro octave so lawn boxes and medians stop reading as flat neon green.
+      let lush = 0.90 + 0.20 * noise2D(in.worldPos.xz * 0.28);
+      let macroA = 0.86 + 0.26 * noise2D(in.worldPos.xz * 0.041);
+      let macroB = 0.90 + 0.18 * noise2D(in.worldPos.xz * 0.013 + vec2<f32>(31.7, -12.3));
+      let turfTone = mix(vec3<f32>(0.82, 0.90, 0.72), vec3<f32>(1.06, 0.98, 0.82),
+                         clamp(macroA * 1.05 - 0.42, 0.0, 1.0));
+      albedo = vtxLin * surf.detailMul * lush * macroA * macroB * turfTone *
+               mix(1.0, 0.68, wetness * 0.5);
       metallic = 0.0;
       roughness = mix(surf.roughness, 0.42, wetness);
-    } else {
-      // 8 & 9: Architectural Curtainwall / Storefront Glass, Park Reflecting Ponds & Swimming Pool Water
+    } else if (fam < 8.5) {
+      // 8: Architectural Curtainwall / Storefront Glass, reflecting ponds & pool water
       allowSnow = false;
       if (N.y > 0.85) {
         let r1 = sin(in.worldPos.x * 1.65 + tSec * 1.95) * cos(in.worldPos.z * 1.45 - tSec * 1.55);
@@ -979,6 +1001,45 @@ fn fsMain(in : VSOut) -> @location(0) vec4<f32> {
           emissive = vtxLin * (in.emissiveBoost * roomVar * mix(0.04, 1.25, nightGlow));
         }
       }
+    } else if (fam >= 11.5) {
+    // 12..15: reserved high families (matte painted signage / rubber / terracotta)
+    albedo = vtxLin * (0.92 + 0.10 * noise2D(in.worldPos.xz * 3.1));
+    metallic = 0.03;
+    roughness = 0.72;
+    emissive = vtxLin * in.emissiveBoost;
+  } else if (fam >= 10.5) {
+    // 11: Awning / sign fabric, canvas, matte painted board
+    let weave = 0.94 + 0.12 * noise2D(in.worldPos.xz * 26.0);
+    albedo = vtxLin * weave * mix(1.0, 0.70, wetness * 0.7);
+    metallic = 0.0;
+    roughness = mix(0.82, 0.44, wetness);
+    emissive = vtxLin * in.emissiveBoost * (0.55 + 0.75 * nightFactor);
+  } else if (fam >= 9.5) {
+    // 10: Stone pavers / plaza slabs with mortar joint grid + per-slab tone shift
+    let grid = vec2<f32>(fract(in.worldPos.x * 0.72), fract(in.worldPos.z * 0.72));
+    let joint = smoothstep(0.0, 0.035, min(min(grid.x, 1.0 - grid.x), min(grid.y, 1.0 - grid.y)));
+    let slabId = floor(in.worldPos.x * 0.72) + floor(in.worldPos.z * 0.72) * 7.0;
+    let tone = 0.90 + 0.14 * hash21(vec2<f32>(slabId, 3.0));
+    let surf = sampleWorldPbr(2, in.worldPos, N, dp1, dp2, 0.20, 0.55);
+    N = surf.normal;
+    texAo = surf.ao;
+    albedo = vtxLin * tone * mix(0.52, 1.0, joint) * surf.detailMul * mix(1.0, 0.66, wetness * 0.7);
+    metallic = 0.03;
+    roughness = mix(mix(0.80, 0.90, 1.0 - joint), 0.18, wetness * 0.8);
+  } else if (fam >= 8.5) {
+    // 9: Cut ashlar stone / cast concrete panels with recessed joints
+    let rowH = 0.62;
+    let row = floor(in.worldPos.y / rowH);
+    let offX = fract(row * 0.5) * 1.15;
+    let jointX = abs(fract((in.worldPos.x + offX) / 2.30) - 0.5) * 2.0;
+    let jointY = abs(fract(in.worldPos.y / rowH) - 0.5) * 2.0;
+    let joints = smoothstep(0.90, 0.985, max(jointX, jointY));
+    let surf = sampleWorldPbr(4, in.worldPos, N, dp1, dp2, 0.42, 0.70);
+    N = surf.normal;
+    texAo = surf.ao;
+    albedo = vtxLin * surf.detailMul * mix(1.0, 0.62, joints * 0.85) * mix(1.0, 0.68, wetness * 0.6);
+    metallic = 0.02;
+    roughness = mix(surf.roughness, 0.30, wetness * 0.6);
     }
   } else if (in.surfaceKind > 14.5) {
     let sirenOn = (u32(round(max(0.0, in.emissiveBoost))) & 2u) != 0u;
@@ -1118,25 +1179,93 @@ fn fsMain(in : VSOut) -> @location(0) vec4<f32> {
   } else if (in.surfaceKind > 0.5 && in.surfaceKind < 1.5) {
     // Pacific Ocean, Westgate River, East Seaport Harbor, Venice Canals & Mirror Park Lake
     allowSnow = false;
-    let w1 = sin(in.worldPos.x * 0.22 + tSec * 1.65) * cos(in.worldPos.z * 0.18 - tSec * 1.15);
-    let w2 = sin(in.worldPos.x * 0.54 - tSec * 2.15 + in.worldPos.z * 0.47);
-    let w3 = noise2D(in.worldPos.xz * 0.85 + vec2<f32>(tSec * 0.45, -tSec * 0.35)) * 2.0 - 1.0;
-    N = normalize(vec3<f32>((w1 + w2 * 0.55 + w3 * 0.35) * 0.085, 1.0, (w2 - w1 * 0.55 + w3 * 0.30) * 0.085));
+    let px = in.worldPos.x;
+    let pz = in.worldPos.z;
+    let camDistW = length(in.worldPos - uFrame.camPos.xyz);
 
+    // --- Multi-scale wave field --------------------------------------
+    // Steepness must DECREASE with frequency (slope = k*A).  The old constants
+    // grew with frequency, which is why distant water looked like corrugated
+    // metal instead of an ocean: the 1.15 m octave was steeper than the 41 m
+    // swell.  Now the big swell carries the silhouette and the fine trains are
+    // only a few percent, fading out completely before they can alias.
+    let aaFade = 1.0 - smoothstep(30.0, 260.0, camDistW);
+    let swellFade = 1.0 - smoothstep(120.0, 720.0, camDistW) * 0.55;
+    var slope = vec2<f32>(0.0);
+    // wave 1 -- 41 m ocean swell
+    let k1 = 6.2831853 / 41.0;
+    let ph1 = dot(vec2<f32>(px, pz), vec2<f32>(0.82, 0.57)) * k1 - tSec * (3.4 * k1);
+    slope = slope + vec2<f32>(0.82, 0.57) * (cos(ph1) * k1 * 0.150 * swellFade);
+    // wave 2 -- 17.5 m wind sea
+    let k2 = 6.2831853 / 17.5;
+    let ph2 = dot(vec2<f32>(px, pz), vec2<f32>(-0.42, 0.91)) * k2 - tSec * (5.1 * k2);
+    slope = slope + vec2<f32>(-0.42, 0.91) * (cos(ph2) * k2 * 0.088 * swellFade);
+    // wave 3 -- 7.4 m chop
+    let k3 = 6.2831853 / 7.4;
+    let ph3 = dot(vec2<f32>(px, pz), vec2<f32>(0.64, -0.77)) * k3 - tSec * (7.6 * k3);
+    slope = slope + vec2<f32>(0.64, -0.77) * (cos(ph3) * k3 * 0.040 * aaFade);
+    // wave 4 -- 3.1 m ripples
+    let k4 = 6.2831853 / 3.1;
+    let ph4 = dot(vec2<f32>(px, pz), vec2<f32>(-0.91, -0.28)) * k4 - tSec * (11.5 * k4);
+    slope = slope + vec2<f32>(-0.91, -0.28) * (cos(ph4) * k4 * 0.014 * aaFade);
+    // wave 5 -- 1.15 m capillary texture (near-field only)
+    let k5 = 6.2831853 / 1.15;
+    let ph5 = dot(vec2<f32>(px, pz), vec2<f32>(0.24, 0.97)) * k5 - tSec * (17.0 * k5);
+    slope = slope + vec2<f32>(0.24, 0.97) * (cos(ph5) * k5 * 0.004 * aaFade);
+    // fine wind chop + capillary ripples
+    let chop = noise2D(vec2<f32>(px * 1.35 + tSec * 1.15, pz * 1.35 - tSec * 0.85)) * 2.0 - 1.0;
+    let chop2 = noise2D(vec2<f32>(px * 3.7 - tSec * 2.1, pz * 3.1 + tSec * 1.7)) * 2.0 - 1.0;
+    slope = slope + vec2<f32>(chop, chop2) * 0.035 * aaFade;
+    let slopeLen = length(slope);
+    N = normalize(vec3<f32>(-slope.x, max(0.22, 1.0 - slopeLen * 0.22), -slope.y));
+
+    // --- Water column optics (Beer-Lambert absorption) -----------------
     let waterDepth = max(0.0, -in.uv.x);
-    let shallowT = 1.0 - smoothstep(0.0, 5.8, waterDepth);
-    let deepCol = vec3<f32>(0.004, 0.020, 0.056);
-    let coveCol = vec3<f32>(0.014, 0.170, 0.225);
-    var waterBase = mix(deepCol, coveCol, shallowT);
+    let shallowT = 1.0 - smoothstep(0.0, 7.2, waterDepth);
+    // Extinction: red is absorbed fastest, blue survives -> classic ocean grading
+    let transR = exp(-waterDepth * 0.42);
+    let transG = exp(-waterDepth * 0.16);
+    let transB = exp(-waterDepth * 0.072);
+    let seabed = mix(vec3<f32>(0.32, 0.30, 0.22), vec3<f32>(0.10, 0.19, 0.14), smoothstep(0.0, 3.0, -in.uv.x) * 0.2);
+    // sun-lit shallow sand/rock visible through the column, deep water = navy
+    var waterBase = seabed * vec3<f32>(transR, transG, transB) * 0.85;
+    let deepCol = vec3<f32>(0.0035, 0.0170, 0.0480);
+    waterBase = mix(deepCol, waterBase, shallowT * 0.92);
+    // suspended sediment in the harbour / canal mouths
+    let turbidity = clamp(shallowT * 0.45 + 0.10 * noise2D(vec2<f32>(px * 0.05, pz * 0.05)), 0.0, 0.55);
+    waterBase = mix(waterBase, vec3<f32>(0.055, 0.115, 0.105), turbidity);
 
-    let surfWave = 0.5 + 0.5 * sin(waterDepth * 6.8 - tSec * 2.7 + w1 * 2.1);
-    let foamMask = smoothstep(1.15, 0.04, waterDepth) * (0.42 + 0.58 * surfWave);
-    waterBase = mix(waterBase, vec3<f32>(0.70, 0.80, 0.90), foamMask * 0.72);
+    // --- Shoreline foam, swash and breaking crests ----------------------
+    let shoreBand = smoothstep(2.4, 0.02, waterDepth);
+    let swashPhase = fract((waterDepth * 0.55) + tSec * 0.22);
+    let swash = smoothstep(0.02, 0.20, swashPhase) * smoothstep(0.60, 0.34, swashPhase);
+    let foamNoise = noise2D(vec2<f32>(px * 2.3 + tSec * 0.35, pz * 2.3 - tSec * 0.28)) * 0.65
+                  + noise2D(vec2<f32>(px * 6.1, pz * 6.1)) * 0.35;
+    let foamMask = clamp(shoreBand * (0.34 + 0.78 * swash) * (0.45 + 0.9 * foamNoise), 0.0, 1.0);
+    // whitecaps on steep crests
+    let whitecap = smoothstep(0.80, 0.99, slopeLen) * smoothstep(120.0, 20.0, camDistW);
+    waterBase = mix(waterBase, vec3<f32>(0.80, 0.86, 0.90), clamp(foamMask * 0.86 + whitecap * 0.35, 0.0, 0.92));
 
-    let fresnel = pow(1.0 - max(dot(N, V), 0.0), 4.2);
-    albedo = mix(waterBase, fogLin * 0.84 + vec3<f32>(0.02, 0.06, 0.15), fresnel * 0.78);
-    metallic = 0.14;
-    roughness = mix(0.065, 0.42, foamMask);
+    // --- Fresnel sky/sun reflection + specular glints -------------------
+    let sunL = normalize(uFrame.sunDir.xyz);
+    let cosTheta = clamp(dot(N, V), 0.0, 1.0);
+    let F0 = 0.020;
+    let fresnel = F0 + (1.0 - F0) * pow(1.0 - cosTheta, 5.0);
+    let skyRefl = mix(fogLin, vec3<f32>(0.42, 0.58, 0.80), 0.35);
+    let H = normalize(sunL + V);
+    let spec = pow(max(dot(N, H), 0.0), select(820.0, 260.0, whitecap > 0.02));
+    let glint = spec * 7.5 * smoothstep(0.2, 1.0, max(dot(N, sunL), 0.0));
+    albedo = mix(waterBase, skyRefl, clamp(fresnel * 1.05, 0.0, 0.94));
+    // bright sun glitter path
+    let glitter = pow(max(dot(N, H), 0.0), 2600.0) * 14.0;
+    // Horizon convergence: without it the sea keeps its near-field sheen all the
+    // way to the fog line and reads as a tiled sheet rather than open water.
+    let farT = smoothstep(220.0, 1500.0, camDistW);
+    albedo = mix(albedo, fogLin * 0.96, farT * 0.62);
+    emissive = vec3<f32>(1.0, 0.95, 0.84) * clamp(glint + glitter, 0.0, 3.0)
+             * max(0.08, sunL.y) * (1.0 - farT * 0.9);
+    metallic = 0.02;
+    roughness = mix(0.028, 0.30, clamp(foamMask + whitecap, 0.0, 1.0));
     texAo = 1.0;
   } else {
     // Multi-biome Westgate Bay terrain with 512x512 Grass, Coastal Sand & Cliff Granite PBR layers!
@@ -1174,6 +1303,14 @@ fn fsMain(in : VSOut) -> @location(0) vec4<f32> {
       metallic = mix(metallic, 0.02, snowAmt);
       N = normalize(mix(N, vec3<f32>(0.0, 1.0, 0.0), snowAmt * 0.42));
     }
+  }
+
+  // Specular-geometry anti-aliasing: rough surfaces resolve to a stable average
+  // roughness once a pixel footprint spans many micro-normals (kills sparkle crawl).
+  {
+    let roughFp = length(fwidth(N)) * 6.0;
+    roughness = clamp(roughness + roughFp * 0.55, 0.03, 0.98);
+    metallic = clamp(metallic - roughFp * 0.25, 0.0, 1.0);
   }
 
   let ndotl = max(dot(N, L), 0.0);

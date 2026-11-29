@@ -1,4 +1,5 @@
 #include "westgate/GameSession.hpp"
+#include "westgate/UrbanArchitecture.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -9,6 +10,17 @@
 #include <vector>
 
 namespace westgate {
+
+namespace {
+float hashfStatic(uint32_t v) {
+  v ^= 2747636419u;
+  v *= 2654435761u;
+  v ^= v >> 16;
+  v *= 2654435761u;
+  v ^= v >> 16;
+  return static_cast<float>(v & 0xFFFFFFu) / 16777216.0f;
+}
+} // namespace
 
 namespace {
 
@@ -434,23 +446,36 @@ bool GameSession::ownsVehicle(VehicleModelKind kind) const {
   return idx < kVehicleModelCount && ownedVehicles_[idx];
 }
 
+void GameSession::signalAspects(const SignalIntersection& node, TrafficSignalAspect& nsAxis,
+                                TrafficSignalAspect& ewAxis) const {
+  // True six-stage NEMA-style cycle with protected all-red clearance intervals:
+  //   1 NS green 12s -> 2 NS amber 3s -> 3 all-red 2s
+  //   4 EW green 12s -> 5 EW amber 3s -> 6 all-red 2s          (34s total)
+  constexpr float kGreen = 12.0f;
+  constexpr float kAmber = 3.0f;
+  constexpr float kClear = 2.0f;
+  constexpr float kHalf = kGreen + kAmber + kClear;
+  constexpr float kCycle = kHalf * 2.0f;
+  const float t = std::fmod(animClock_ + static_cast<float>(node.phaseOffset) * 8.5f + 512.0f, kCycle);
+  nsAxis = TrafficSignalAspect::Red;
+  ewAxis = TrafficSignalAspect::Red;
+  if (t < kGreen) {
+    nsAxis = TrafficSignalAspect::Green;
+  } else if (t < kGreen + kAmber) {
+    nsAxis = TrafficSignalAspect::Amber;
+  } else if (t >= kHalf && t < kHalf + kGreen) {
+    ewAxis = TrafficSignalAspect::Green;
+  } else if (t >= kHalf + kGreen && t < kHalf + kGreen + kAmber) {
+    ewAxis = TrafficSignalAspect::Amber;
+  }
+  // stage 3 (kGreen+kAmber .. kHalf) and stage 6 (kHalf+kGreen+kAmber .. kCycle)
+  // hold every approach at red: the standard all-red clearance interval.
+}
+
 TrafficSignalAspect GameSession::signalAspectForHeading(const SignalIntersection& node, const glm::vec2& headingXZ) const {
-  constexpr float kCycle = 24.0f;
-  constexpr float kGreen = 9.2f;
-  constexpr float kAmber = 2.4f;
-  constexpr float kHalf = 12.0f;
-  const float t = std::fmod(animClock_ + static_cast<float>(node.phaseOffset) * 6.0f, kCycle);
   TrafficSignalAspect ns = TrafficSignalAspect::Red;
   TrafficSignalAspect ew = TrafficSignalAspect::Red;
-  if (t < kGreen) {
-    ns = TrafficSignalAspect::Green;
-  } else if (t < kGreen + kAmber) {
-    ns = TrafficSignalAspect::Amber;
-  } else if (t >= kHalf && t < kHalf + kGreen) {
-    ew = TrafficSignalAspect::Green;
-  } else if (t >= kHalf + kGreen && t < kHalf + kGreen + kAmber) {
-    ew = TrafficSignalAspect::Amber;
-  }
+  signalAspects(node, ns, ew);
   return (std::abs(headingXZ.y) >= std::abs(headingXZ.x)) ? ns : ew;
 }
 
@@ -1165,36 +1190,49 @@ void GameSession::init(const WorldData& world, PlayerController* player, Physics
   ownedVehicles_[static_cast<size_t>(VehicleModelKind::Golf)] = true; // Free starter car in Personal Garage!
   activePersonalVehicleId_ = -1;
 
-  // Build signalized road intersections across Westgate Bay where distinct roads cross or meet
-  for (size_t i = 0; i < world.roads.size(); ++i) {
-    const auto& rA = world.roads[i];
-    if (rA.isBridge || rA.samples.size() < 3) continue;
-    for (size_t j = i + 1; j < world.roads.size(); ++j) {
-      const auto& rB = world.roads[j];
-      if (rB.isBridge || rB.samples.size() < 3) continue;
-      for (size_t sa = 0; sa < rA.samples.size(); sa += 2) {
-        const glm::vec3 pA = rA.samples[sa].pos;
-        for (size_t sb = 0; sb < rB.samples.size(); sb += 2) {
-          const glm::vec3 pB = rB.samples[sb].pos;
-          if (glm::distance(glm::vec2(pA.x, pA.z), glm::vec2(pB.x, pB.z)) > 11.5f) continue;
-          const size_t saNext = std::min(sa + 1, rA.samples.size() - 1);
-          const size_t saPrev = sa > 0 ? sa - 1 : 0;
-          const size_t sbNext = std::min(sb + 1, rB.samples.size() - 1);
-          const size_t sbPrev = sb > 0 ? sb - 1 : 0;
-          const glm::vec2 dA = glm::normalize(glm::vec2(rA.samples[saNext].pos.x - rA.samples[saPrev].pos.x,
-                                                        rA.samples[saNext].pos.z - rA.samples[saPrev].pos.z) + glm::vec2(1e-5f, 0.0f));
-          const glm::vec2 dB = glm::normalize(glm::vec2(rB.samples[sbNext].pos.x - rB.samples[sbPrev].pos.x,
-                                                        rB.samples[sbNext].pos.z - rB.samples[sbPrev].pos.z) + glm::vec2(0.0f, 1e-5f));
-          if (std::abs(glm::dot(dA, dB)) > 0.78f) continue; // nearly parallel
-          const glm::vec3 mid = 0.5f * (pA + pB);
-          bool dup = false;
-          for (const auto& existing : signalNodes_) {
-            if (glm::distance(glm::vec2(existing.pos.x, existing.pos.z), glm::vec2(mid.x, mid.z)) < 34.0f) {
-              dup = true;
-              break;
+  // Signalised intersections come from the world builder so the 3D mast arms,
+  // the HUD, the lamp marker geometry and the AI phase all share one registry.
+  signalGeo_.clear();
+  if (!world.streetSignalNodes.empty()) {
+    for (size_t i = 0; i < world.streetSignalNodes.size(); ++i) {
+      const StreetSignalNode& g = world.streetSignalNodes[i];
+      SignalIntersection node;
+      node.id = static_cast<int>(i);
+      node.pos = g.pos;
+      node.phaseOffset = g.phaseOffset;
+      signalNodes_.push_back(node);
+      signalGeo_.push_back(g);
+    }
+  } else {
+    for (size_t i = 0; i < world.roads.size(); ++i) {
+      const auto& rA = world.roads[i];
+      if (rA.isBridge || rA.samples.size() < 3) continue;
+      for (size_t j = i + 1; j < world.roads.size(); ++j) {
+        const auto& rB = world.roads[j];
+        if (rB.isBridge || rB.samples.size() < 3) continue;
+        for (size_t sa = 0; sa < rA.samples.size(); sa += 2) {
+          const glm::vec3 pA = rA.samples[sa].pos;
+          for (size_t sb = 0; sb < rB.samples.size(); sb += 2) {
+            const glm::vec3 pB = rB.samples[sb].pos;
+            if (glm::distance(glm::vec2(pA.x, pA.z), glm::vec2(pB.x, pB.z)) > 11.5f) continue;
+            const size_t saNext = std::min(sa + 1, rA.samples.size() - 1);
+            const size_t saPrev = sa > 0 ? sa - 1 : 0;
+            const size_t sbNext = std::min(sb + 1, rB.samples.size() - 1);
+            const size_t sbPrev = sb > 0 ? sb - 1 : 0;
+            const glm::vec2 dA = glm::normalize(glm::vec2(rA.samples[saNext].pos.x - rA.samples[saPrev].pos.x,
+                                                          rA.samples[saNext].pos.z - rA.samples[saPrev].pos.z) + glm::vec2(1e-5f, 0.0f));
+            const glm::vec2 dB = glm::normalize(glm::vec2(rB.samples[sbNext].pos.x - rB.samples[sbPrev].pos.x,
+                                                          rB.samples[sbNext].pos.z - rB.samples[sbPrev].pos.z) + glm::vec2(0.0f, 1e-5f));
+            if (std::abs(glm::dot(dA, dB)) > 0.78f) continue;
+            const glm::vec3 mid = 0.5f * (pA + pB);
+            bool dup = false;
+            for (const auto& existing : signalNodes_) {
+              if (glm::distance(glm::vec2(existing.pos.x, existing.pos.z), glm::vec2(mid.x, mid.z)) < 34.0f) {
+                dup = true;
+                break;
+              }
             }
-          }
-          if (!dup && signalNodes_.size() < 64) {
+            if (dup || signalNodes_.size() >= 64) continue;
             SignalIntersection node;
             node.id = static_cast<int>(signalNodes_.size());
             node.pos = glm::vec3(mid.x, world.heightfield.sampleHeight(mid.x, mid.z), mid.z);
@@ -1241,13 +1279,43 @@ void GameSession::init(const WorldData& world, PlayerController* player, Physics
       {0.93f, 0.95f, 0.98f}, {0.18f, 0.44f, 0.88f}, {0.84f, 0.16f, 0.19f}, {0.17f, 0.19f, 0.23f},
       {0.18f, 0.66f, 0.42f}, {0.70f, 0.73f, 0.78f}, {0.92f, 0.68f, 0.15f}, {0.42f, 0.25f, 0.72f},
     };
-    for (int i = 0; i < 72; ++i) {
+    // 240 ambient vehicles, district-weighted: Downtown/Midtown/Freeway carry the
+    // bulk of the city's traffic, while the hillside and seaport stay quiet.
+    std::vector<float> roadWeight(longRoads.size(), 0.05f);
+    float weightSum = 0.0f;
+    for (size_t wi = 0; wi < longRoads.size(); ++wi) {
+      const auto& wr = world.roads[longRoads[wi]];
+      const auto& mid = wr.samples[wr.samples.size() / 2];
+      const float dens = districtTrafficDensity(mid.pos.x, mid.pos.z);
+      float tierBoost = 0.55f;
+      if (wr.tier == "freeway") tierBoost = 1.35f;
+      else if (wr.tier == "arterial") tierBoost = 1.15f;
+      else if (wr.tier == "collector") tierBoost = 0.85f;
+      roadWeight[wi] = 0.05f + dens * tierBoost;
+      weightSum += roadWeight[wi];
+    }
+    std::vector<float> roadCum(longRoads.size(), 0.0f);
+    {
+      float acc = 0.0f;
+      for (size_t wi = 0; wi < longRoads.size(); ++wi) {
+        acc += roadWeight[wi] / std::max(1e-5f, weightSum);
+        roadCum[wi] = acc;
+      }
+    }
+    auto pickTrafficRoad = [&](uint32_t salt) -> size_t {
+      const float r = hashfStatic(salt * 2654435761u + 97u);
+      for (size_t wi = 0; wi < roadCum.size(); ++wi) {
+        if (r <= roadCum[wi]) return longRoads[wi];
+      }
+      return longRoads.back();
+    };
+    for (int i = 0; i < 240; ++i) {
       VehicleEntity v;
       v.id = nextVehicleId_++;
       v.kind = trafficKinds[i % 18];
       const VehicleSpec& sp = vehicleSpec(v.kind);
       v.isAmbientTraffic = true;
-      v.roadIdx = longRoads[static_cast<size_t>(i) % longRoads.size()];
+      v.roadIdx = pickTrafficRoad(static_cast<uint32_t>(i * 37 + 11));
       const auto& seg = world.roads[v.roadIdx];
       const float maxS = static_cast<float>(seg.samples.size() - 1);
       v.samplePos = std::fmod(static_cast<float>(i) * 2.13f, std::max(1.0f, maxS - 0.1f));
@@ -1256,7 +1324,12 @@ void GameSession::init(const WorldData& world, PlayerController* player, Physics
         : 12.0f + static_cast<float>((i * 5) % 8);
       v.vxLocal = v.speed;
       v.forward = (i % 2) == 0;
-      v.laneOffset = std::clamp(seg.width * 0.26f, 2.2f, 3.8f);
+      // lane index within the carriageway (curb lane = 0)
+      const int laneCount = std::clamp(static_cast<int>(seg.width / 3.5f), 2, 6);
+      v.aiLane = static_cast<int32_t>((i * 7 + (i / 18)) % laneCount);
+      const float laneW = std::max(2.8f, std::min(3.6f, seg.width / static_cast<float>(laneCount)));
+      v.laneOffset = std::min(1.7f + static_cast<float>(v.aiLane) * laneW, seg.width * 0.5f - 1.1f);
+      v.aiLaneOffsetTarget = v.laneOffset;
       v.maxSpeed = sp.maxSpeed;
       v.accel = sp.accel;
       v.rpm = sp.idleRpm + 900.0f;
@@ -4450,10 +4523,31 @@ void GameSession::updateTrafficAndVehicles(float dt, const GameInputFrame& input
       if (segPtr->samples.size() >= 2) {
         const glm::vec3 fwdCur(std::sin(v.yawRad), 0.0f, std::cos(v.yawRad));
         const glm::vec3 rightCur(fwdCur.z, 0.0f, -fwdCur.x);
-        const float cruiseSpeed = (v.kind == VehicleModelKind::Semi || v.kind == VehicleModelKind::Firetruck || v.kind == VehicleModelKind::Kraz)
-          ? 10.5f
-          : (segPtr->tier == "highway" || segPtr->tier == "arterial" ? 15.5f : 12.5f);
-        float desiredSpeed = cruiseSpeed * roadGripWeather;
+        // Posted speed limit for the road tier (mph -> m/s), with weather/tyre grip scaling.
+        int postedMph = 25;
+        if (segPtr->tier == "freeway") postedMph = 65;
+        else if (segPtr->tier == "ramp") postedMph = 45;
+        else if (segPtr->tier == "arterial") postedMph = 35;
+        else if (segPtr->tier == "secondary") postedMph = 30;
+        const float postedMs = static_cast<float>(postedMph) * 0.44704f;
+        // Heavy vehicles and buses observe the limit minus a margin; sports cars run
+        // a couple of mph over exactly like real drivers.
+        float lawAbidance = 1.0f;
+        if (v.kind == VehicleModelKind::Semi || v.kind == VehicleModelKind::Firetruck ||
+            v.kind == VehicleModelKind::Kraz || v.kind == VehicleModelKind::Delivery) {
+          lawAbidance = 0.86f;
+        } else if (v.kind == VehicleModelKind::R8 || v.kind == VehicleModelKind::Ferrari ||
+                   v.kind == VehicleModelKind::Mustang || v.kind == VehicleModelKind::Challenger) {
+          lawAbidance = 1.06f;
+        }
+        // Dense districts flow slower than open highway (congestion + pedestrian activity)
+        const float density = districtTrafficDensity(v.pos.x, v.pos.z);
+        const float congestionFactor = segPtr->tier == "freeway"
+          ? (0.92f + 0.08f * (1.0f - density))
+          : (0.74f + 0.26f * (1.0f - density));
+        float desiredSpeed = postedMs * lawAbidance * congestionFactor * roadGripWeather;
+        const float vergeSpeedFloor = 0.0f;
+        bool nearIntersection = false;
 
         // 1. Live Intersection Traffic Signal Compliance (Red / Amber stop bar)
         if (!v.sirenActive) {
@@ -4461,6 +4555,7 @@ void GameSession::updateTrafficAndVehicles(float dt, const GameInputFrame& input
             const glm::vec2 toSig(sig.pos.x - v.pos.x, sig.pos.z - v.pos.z);
             const float along = toSig.x * fwdCur.x + toSig.y * fwdCur.z;
             const float lat = std::abs(toSig.x * rightCur.x + toSig.y * rightCur.z);
+            if (along > 5.0f && along < 26.0f && lat < 11.0f) nearIntersection = true;
             if (along > 5.0f && along < 22.0f && lat < 9.5f) {
               const TrafficSignalAspect aspect = signalAspectForHeading(sig, {fwdCur.x, fwdCur.z});
               if (aspect == TrafficSignalAspect::Red || (aspect == TrafficSignalAspect::Amber && along > 9.5f)) {
@@ -4469,6 +4564,63 @@ void GameSession::updateTrafficAndVehicles(float dt, const GameInputFrame& input
                 if (stopGap < 1.4f) desiredSpeed = 0.0f;
               }
               break;
+            }
+          }
+        }
+
+        // 1b. Unsignalised STOP-sign compliance: full stop, then right-of-way gap check
+        if (!v.sirenActive && !world.stopSignStops.empty()) {
+          const float searchR = 46.0f;
+          if (v.aiStopRef < 0.0f) {
+            // acquire the nearest stop sign ahead in this lane
+            float bestAlong = 1e9f;
+            int bestIdx = -1;
+            for (size_t si = 0; si < world.stopSignStops.size(); ++si) {
+              const glm::vec3& sp3 = world.stopSignStops[si];
+              if (std::abs(sp3.x - v.pos.x) > searchR || std::abs(sp3.z - v.pos.z) > searchR) continue;
+              const float ax = sp3.x - v.pos.x;
+              const float az = sp3.z - v.pos.z;
+              const float along = ax * fwdCur.x + az * fwdCur.z;
+              const float lat = std::abs(ax * rightCur.x + az * rightCur.z);
+              if (along > 0.5f && along < searchR && lat < 8.0f && along < bestAlong) {
+                bestAlong = along;
+                bestIdx = static_cast<int>(si);
+              }
+            }
+            if (bestIdx >= 0 && bestAlong < 26.0f) v.aiStopRef = static_cast<float>(bestIdx);
+            v.aiStopHold = 0.0f;
+          }
+          if (v.aiStopRef >= 0.0f && static_cast<size_t>(v.aiStopRef) < world.stopSignStops.size()) {
+            const glm::vec3& sp3 = world.stopSignStops[static_cast<size_t>(v.aiStopRef)];
+            const float ax = sp3.x - v.pos.x;
+            const float az = sp3.z - v.pos.z;
+            const float along = ax * fwdCur.x + az * fwdCur.z;
+            const float lat = std::abs(ax * rightCur.x + az * rightCur.z);
+            if (along < -3.5f || along > 30.0f || lat > 10.0f) {
+              v.aiStopRef = -1.0f;
+              v.aiStopHold = 0.0f;
+            } else if (along > 1.0f) {
+              // roll to a complete halt at the limit line
+              desiredSpeed = std::min(desiredSpeed, std::max(vergeSpeedFloor, (along - 1.0f) * 0.85f));
+              if (v.speed < 0.45f) v.aiStopHold += clampedDt;
+            } else {
+              // held: only release once 1.1s of standstill is served and the cross road is clear
+              if (v.aiStopHold < 1.1f) {
+                if (v.speed < 0.45f) v.aiStopHold += clampedDt;
+                desiredSpeed = 0.0f;
+              } else {
+                bool crossClear = true;
+                for (size_t oj = 0; oj < vehicles_.size(); ++oj) {
+                  if (oj == vi) continue;
+                  const auto& other = vehicles_[oj];
+                  if (other.destroyed) continue;
+                  if (glm::distance(glm::vec2(other.pos.x, other.pos.z), glm::vec2(sp3.x, sp3.z)) < 13.0f) {
+                    crossClear = false;
+                    break;
+                  }
+                }
+                if (!crossClear) desiredSpeed = 0.0f;
+              }
             }
           }
         }
@@ -4495,13 +4647,29 @@ void GameSession::updateTrafficAndVehicles(float dt, const GameInputFrame& input
           }
         }
 
-        // 3. Pedestrian & on-foot Player crosswalk yielding
+        // 3. Crosswalk yielding to the on-foot player and to any pedestrian NPC
         if (!inVehicle()) {
           const glm::vec2 toPlayer(pPos.x - v.pos.x, pPos.z - v.pos.z);
           const float alongP = toPlayer.x * fwdCur.x + toPlayer.y * fwdCur.z;
           const float latP = std::abs(toPlayer.x * rightCur.x + toPlayer.y * rightCur.z);
-          if (alongP > 1.0f && alongP < 11.5f && latP < 2.2f && std::abs(pPos.y - v.pos.y) < 2.2f) {
+          if (alongP > 1.0f && alongP < 13.5f && latP < 3.0f && std::abs(pPos.y - v.pos.y) < 2.4f) {
             desiredSpeed = 0.0f;
+          }
+        }
+        // Only probe pedestrians when actually near a junction or crossing (cheap gate)
+        if (nearIntersection || !world.stopSignStops.empty()) {
+          for (const auto& ped : npcs_) {
+            if (!ped.alive) continue;
+            const glm::vec2 rel(ped.pos.x - v.pos.x, ped.pos.z - v.pos.z);
+            if (std::abs(rel.x) > 14.0f || std::abs(rel.y) > 14.0f) continue;
+            const float alongPed = rel.x * fwdCur.x + rel.y * fwdCur.z;
+            const float latPed = std::abs(rel.x * rightCur.x + rel.y * rightCur.z);
+            if (alongPed > 0.8f && alongPed < 14.0f && latPed < 3.4f &&
+                std::abs(ped.pos.y - v.pos.y) < 2.4f) {
+              desiredSpeed = 0.0f;
+              v.braking = true;
+              break;
+            }
           }
         }
 
@@ -4533,7 +4701,11 @@ void GameSession::updateTrafficAndVehicles(float dt, const GameInputFrame& input
               v.roadIdx = candIdx;
               v.samplePos = 0.25f;
               v.forward = true;
-              v.laneOffset = std::clamp(cand.width * 0.26f, 2.2f, 3.8f);
+              {
+                const int lc = std::clamp(static_cast<int>(cand.width / 3.5f), 2, 6);
+                const float lw = std::max(2.8f, std::min(3.6f, cand.width / static_cast<float>(lc)));
+                v.laneOffset = std::min(1.7f + static_cast<float>(v.aiLane % lc) * lw, cand.width * 0.5f - 1.1f);
+              }
               segPtr = &cand;
               switchedRoad = true;
               break;
@@ -4542,7 +4714,11 @@ void GameSession::updateTrafficAndVehicles(float dt, const GameInputFrame& input
               v.roadIdx = candIdx;
               v.samplePos = static_cast<float>(cand.samples.size() - 1) - 0.25f;
               v.forward = false;
-              v.laneOffset = std::clamp(cand.width * 0.26f, 2.2f, 3.8f);
+              {
+                const int lc = std::clamp(static_cast<int>(cand.width / 3.5f), 2, 6);
+                const float lw = std::max(2.8f, std::min(3.6f, cand.width / static_cast<float>(lc)));
+                v.laneOffset = std::min(1.7f + static_cast<float>(v.aiLane % lc) * lw, cand.width * 0.5f - 1.1f);
+              }
               segPtr = &cand;
               switchedRoad = true;
               break;
@@ -6025,6 +6201,7 @@ void GameSession::resolveCharacterAndVehicleSeparation(
 
 void GameSession::update(float dt, const GameInputFrame& input, PlayerController& player, PhysicsWorld& physics, const WorldData& world, AudioEngine* audio) {
   physics_ = &physics;
+  hudPlayerPos_ = player.position();
   respawnFadeTimer_ = std::max(0.0f, respawnFadeTimer_ - dt);
   syncPhysicsColliders(physics);
 
@@ -6605,7 +6782,10 @@ void GameSession::streamActiveNeighborhoodPopulation(
   constexpr int kTargetNearPeds = 260; // >10x the legacy 20-pedestrian cap (comfortably within kMaxSkinSlots=384)!
   constexpr int kTargetInnerPeds = 148; // Keep 12.5m..76m streets & sidewalks packed with life!
   constexpr int kTargetClosePeds = 76;  // Guarantee bustling close-up sidewalk crowds within 12.5m..46m!
-  constexpr int kTargetNearCars = 18;
+  // District-based traffic volume: heavy Downtown/Midtown/freeway flow, moderate
+  // commercial & coastal, and genuinely quiet hillside/industrial streets.
+  const float districtDensity = districtTrafficDensity(pPos.x, pPos.z);
+  const int kTargetNearCars = 38 + static_cast<int>(std::lround(districtDensity * 92.0f));
 
   int nearPeds = 0;
   int nearInnerPeds = 0;
@@ -6760,7 +6940,7 @@ void GameSession::streamActiveNeighborhoodPopulation(
     int movedCars = 0;
     uint32_t pickSalt = static_cast<uint32_t>(animClock_ * 19.0f) + 31u;
     for (size_t vi = 0; vi < vehicles_.size(); ++vi) {
-      if (movedCars >= 3 || nearCars + movedCars >= kTargetNearCars) break;
+      if (movedCars >= 8 || nearCars + movedCars >= kTargetNearCars) break;
       if (static_cast<int>(vi) == activeVehicleIdx_) continue;
       auto& v = vehicles_[vi];
       if (!v.isAmbientTraffic || v.destroyed || v.isPolicePursuit) continue;
@@ -6775,7 +6955,10 @@ void GameSession::streamActiveNeighborhoodPopulation(
       const auto& s0 = seg.samples[i0];
       const auto& s1 = seg.samples[i0 + 1];
       const bool fwd = ((v.id + movedCars) % 2) == 0;
-      const float laneOff = std::clamp(seg.width * 0.26f, 2.2f, 3.8f);
+      const int laneCount = std::clamp(static_cast<int>(seg.width / 3.5f), 2, 6);
+      const int laneIdx = static_cast<int>((v.id * 5 + movedCars * 3) % laneCount);
+      const float laneW = std::max(2.8f, std::min(3.6f, seg.width / static_cast<float>(laneCount)));
+      const float laneOff = std::min(1.7f + static_cast<float>(laneIdx) * laneW, seg.width * 0.5f - 1.1f);
       const glm::vec3 baseCarP = glm::mix(s0.pos, s1.pos, cFrac);
       const glm::vec3 wp = baseCarP + glm::vec3(s0.rx, 0.0f, s0.rz) * (fwd ? laneOff : -laneOff);
 
@@ -6794,14 +6977,19 @@ void GameSession::streamActiveNeighborhoodPopulation(
       v.samplePos = cSamp;
       v.forward = fwd;
       v.laneOffset = laneOff;
+      v.aiLane = laneIdx;
+      v.aiLaneOffsetTarget = laneOff;
+      v.aiStopRef = -1.0f;
+      v.aiStopHold = 0.0f;
       const glm::vec3 delta = s1.pos - s0.pos;
       const float dLen = glm::length(delta);
       const glm::vec3 dir = (dLen > 1e-4f) ? ((fwd ? 1.0f : -1.0f) * (delta / dLen)) : glm::vec3(0.0f, 0.0f, 1.0f);
       const float roadY = seg.isBridge ? wp.y : physics.groundHeightAt(wp.x, wp.z, world.heightfield.sampleHeight(wp.x, wp.z), 6.0f);
       v.pos = glm::vec3(wp.x, roadY + 0.03f, wp.z);
       v.yawRad = std::atan2(dir.x, dir.z);
-      v.speed = 11.5f;
-      v.vxLocal = 11.5f;
+      v.speed = std::min(14.0f, 0.44704f * (seg.tier == "freeway" ? 65.0f
+                              : seg.tier == "arterial" ? 35.0f : 25.0f));
+      v.vxLocal = v.speed;
       ++movedCars;
       ++pickSalt;
     }
@@ -6816,6 +7004,43 @@ std::vector<WorldMarkerBox> GameSession::gatherWorldMarkers(float elapsedSec) co
   if (hasWaypoint_) {
     out.push_back({{waypointPos_.x, waypointPos_.y + 18.0f, waypointPos_.z}, {0.7f, 36.0f, 0.7f}, elapsedSec * 1.5f, {0.22f, 0.85f, 1.0f}});
     out.push_back({{waypointPos_.x, waypointPos_.y + 0.3f, waypointPos_.z}, {2.4f + pulse * 0.6f, 0.25f, 2.4f + pulse * 0.6f}, 0.0f, {0.22f, 0.90f, 1.0f}});
+  }
+
+  // Live NEMA phases rendered onto the 3D mast-arm signal heads (all six stages)
+  if (!signalGeo_.empty() && !signalNodes_.empty()) {
+    const size_t nodeCount = std::min(signalGeo_.size(), signalNodes_.size());
+    for (size_t ni = 0; ni < nodeCount; ++ni) {
+      const StreetSignalNode& g = signalGeo_[ni];
+      const glm::vec2 toP(g.pos.x - hudPlayerPos_.x, g.pos.z - hudPlayerPos_.z);
+      if (glm::dot(toP, toP) > 330.0f * 330.0f) continue;
+      TrafficSignalAspect a0 = TrafficSignalAspect::Red;
+      TrafficSignalAspect a1 = TrafficSignalAspect::Red;
+      signalAspects(signalNodes_[ni], a0, a1);
+      for (int axis = 0; axis < 2; ++axis) {
+        const TrafficSignalAspect asp = (axis == 0) ? a0 : a1;
+        const int litLamp = (asp == TrafficSignalAspect::Green) ? 2
+                          : (asp == TrafficSignalAspect::Amber) ? 1 : 0;
+        const glm::vec3 col = (asp == TrafficSignalAspect::Green) ? glm::vec3(0.10f, 1.00f, 0.38f)
+                            : (asp == TrafficSignalAspect::Amber) ? glm::vec3(1.00f, 0.62f, 0.04f)
+                            : glm::vec3(1.00f, 0.09f, 0.05f);
+        for (int dir = 0; dir < 2; ++dir) {
+          std::vector<SignalLampMarker> lamps;
+          lamps.reserve(9);
+          collectSignalLamps(g, axis, dir == 0, lamps);
+          for (const auto& l : lamps) {
+            if (l.lamp != litLamp) continue;
+            out.push_back({
+              glm::vec3(l.pos.x, g.pos.y + l.pos.y, l.pos.z),
+              glm::vec3(0.30f, 0.30f, 0.30f),
+              0.0f,
+              col,
+              0.0f,
+              2.6f
+            });
+          }
+        }
+      }
+    }
   }
 
   // Stunt Jump glowing ramps

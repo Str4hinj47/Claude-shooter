@@ -209,7 +209,7 @@ InstanceAttrib makeArchBoxInst(const PackedArchBox& b) {
 
   const float rough = std::clamp(b.rough * inv255, 0.05f, 0.98f);
   const float metal = std::clamp(b.metal * inv255, 0.0f, 1.0f);
-  const float fam = static_cast<float>(std::min<uint8_t>(b.family, 9u));
+  const float fam = static_cast<float>(std::min<uint8_t>(b.family, 15u));
   return InstanceAttrib{
     b.cx, b.cy, b.cz,
     b.hx * 2.0f, b.hy * 2.0f, b.hz * 2.0f,
@@ -2190,7 +2190,7 @@ bool WorldRenderer::loadVehicleAsset(
     }
   }
 
-  constexpr uint32_t kMaxVehInstances = 64;
+  constexpr uint32_t kMaxVehInstances = 256;
   auto uploadTriBatch = [&](std::vector<TriItem>& tris, const glm::vec3& localPivotOffset, InstancedGlbBatch& outB) -> bool {
     if (tris.empty()) return false;
     std::stable_sort(tris.begin(), tris.end(), [](const TriItem& a, const TriItem& b) {
@@ -2338,7 +2338,7 @@ void WorldRenderer::buildPropAndVehicleBatches(WgpuContext& ctx, const WorldData
   for (const auto& c : world.chunks) {
     totalNearBoxes += c.nearBoxes.size() + c.lodBoxes.size() + c.buildings.size();
   }
-  buildingCapacity_ = static_cast<uint32_t>(std::clamp<size_t>(totalNearBoxes / 2 + 16384, 16384, 180000));
+  buildingCapacity_ = static_cast<uint32_t>(std::clamp<size_t>(totalNearBoxes + 24576, 32768, 420000));
   shadowNearBoxCapacity_ = 40000;
   shadowFarBoxCapacity_ = 48000;
   buildingInstVbo_ = createBufferWithData(ctx.device(), ctx.queue(), WGPUBufferUsage_Vertex, nullptr, buildingCapacity_ * sizeof(InstanceAttrib));

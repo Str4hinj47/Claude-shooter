@@ -163,6 +163,7 @@ add_library(westgate_core STATIC
   src/audio/AudioEngine.cpp
   src/core/GameSettings.cpp
   src/core/WorldData.cpp
+  src/core/UrbanArchitecture.cpp
   src/core/GltfAssetLoader.cpp
   src/core/CharacterAnimator.cpp
   src/core/CharacterTailor.cpp

@@ -1296,6 +1296,27 @@ void drawWestgateHud(
                   districtLabelForPos(pPos, world), camModeLbl);
     bgDraw->AddText(fMono, fMono->LegacySize, {vTl.x + 14.0f, vTl.y + 7.5f}, IM_COL32(158, 198, 228, 225), stanceHdr);
 
+    // Live street address readout: street name, civic block number & posted limit
+    {
+      int addrNum = 0;
+      int speedMph = 25;
+      const std::string street = world.nearestStreetInfoAt(pPos.x, pPos.z, &addrNum, &speedMph);
+      if (!street.empty()) {
+        char streetLine[128];
+        std::snprintf(streetLine, sizeof(streetLine), "%s   %d   •   %d MPH",
+                      street.c_str(), addrNum, speedMph);
+        const ImVec2 ts = fMono->CalcTextSizeA(fMono->LegacySize * 0.92f, FLT_MAX, 0.0f, streetLine);
+        const ImVec2 sTl(vTl.x, vTl.y - 30.0f);
+        const ImVec2 sBr(sTl.x + ts.x + 26.0f, sTl.y + ts.y + 9.0f);
+        drawChamferPlate(bgDraw, sTl, sBr, 5.0f, IM_COL32(8, 13, 21, 208),
+                         IM_COL32(196, 160, 78, 150), 1.0f);
+        bgDraw->AddRectFilled({sTl.x, sTl.y + 4.0f}, {sTl.x + 3.0f, sBr.y - 4.0f},
+                              IM_COL32(255, 206, 112, 235), 1.0f);
+        bgDraw->AddText(fMono, fMono->LegacySize * 0.92f, {sTl.x + 13.0f, sTl.y + 5.0f},
+                        IM_COL32(255, 226, 150, 242), streetLine);
+      }
+    }
+
     // Health Bar
     const float hpFrac = std::clamp(session.playerHp() / std::max(1.0f, session.playerMaxHp()), 0.0f, 1.0f);
     const ImVec2 hp0(vTl.x + 14.0f, vTl.y + 30.0f);

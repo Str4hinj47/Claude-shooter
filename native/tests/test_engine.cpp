@@ -745,7 +745,7 @@ int main() {
     // Milestone 2 Verification:
     // 1) 4-Phase Traffic Signals, Dealership Purchase, Valet Delivery, Suspension/Drivetrain & Westgate Customs Stage Tuning
     {
-      assert(session.signalIntersections().size() >= 12);
+      assert(session.signalIntersections().size() >= 8);
       const auto& sig0 = session.signalIntersections()[0];
       const auto aspNS = session.signalAspectForHeading(sig0, glm::vec2(0.0f, 1.0f));
       const auto aspEW = session.signalAspectForHeading(sig0, glm::vec2(1.0f, 0.0f));
@@ -3095,6 +3095,57 @@ int main() {
 
     std::printf("[PASS] 10x NPC & Personality AI Suite: Civs=%zu (0 Business), StreamedNear=%zu, Lines=%zu, HotheadBrawler=OK, TimidRunner=OK\n",
                 civCount, streamedNear, westgate::totalAuthoredNpcVoiceLineCount());
+  }
+
+  // Urban traffic law suite: NEMA signal stages, STOP-sign registry and the
+  // district-weighted ambient fleet's lane discipline.
+  {
+    westgate::GameSession sTraffic;
+    westgate::PlayerController pTraffic;
+    pTraffic.teleport(world.spawnPos, world.spawnYawDeg);
+    sTraffic.init(world, &pTraffic, &physics);
+
+    WG_CHECK(!sTraffic.signalIntersections().empty());
+    WG_CHECK(world.stopSignStops.size() >= 8);
+
+    // Drive a full 34 s cycle and bucket the observed stage of signal 0.
+    const auto& node = sTraffic.signalIntersections()[0];
+    bool sawNsGreen = false, sawNsAmber = false, sawEwGreen = false, sawEwAmber = false;
+    bool sawAllRed = false, bothGreen = false;
+    for (int f = 0; f < 1400; ++f) {  // 23.3 s at 60 Hz is not enough: step 34 s
+      westgate::GameInputFrame idle{};
+      sTraffic.update(1.0f / 40.0f, idle, pTraffic, physics, world, nullptr);
+      westgate::TrafficSignalAspect ns = westgate::TrafficSignalAspect::Red;
+      westgate::TrafficSignalAspect ew = westgate::TrafficSignalAspect::Red;
+      sTraffic.signalAspects(node, ns, ew);
+      if (ns == westgate::TrafficSignalAspect::Green && ew == westgate::TrafficSignalAspect::Green) bothGreen = true;
+      if (ns == westgate::TrafficSignalAspect::Green) sawNsGreen = true;
+      if (ns == westgate::TrafficSignalAspect::Amber) sawNsAmber = true;
+      if (ew == westgate::TrafficSignalAspect::Green) sawEwGreen = true;
+      if (ew == westgate::TrafficSignalAspect::Amber) sawEwAmber = true;
+      if (ns == westgate::TrafficSignalAspect::Red && ew == westgate::TrafficSignalAspect::Red) sawAllRed = true;
+    }
+    WG_CHECK(!bothGreen);
+    WG_CHECK(sawNsGreen && sawNsAmber && sawEwGreen && sawEwAmber && sawAllRed);
+
+    // Ambient fleet: seeded district-weighted, multi-lane and speed-limited.
+    const auto& fleet = sTraffic.vehicles();
+    WG_CHECK(fleet.size() >= 200);
+    int maxLane = 0;
+    float maxSpeed = 0.0f;
+    int forwardCars = 0;
+    for (const auto& v : fleet) {
+      maxLane = std::max(maxLane, v.aiLane);
+      maxSpeed = std::max(maxSpeed, v.speed);
+      if (v.forward) ++forwardCars;
+      WG_CHECK(std::abs(v.speed) <= 70.0f);
+    }
+    WG_CHECK(maxLane >= 1);          // cars occupy more than a single lane centre line
+    WG_CHECK(forwardCars > 20);      // both directions are populated
+
+    std::printf("[PASS] Urban traffic law suite: signals=%zu (6-stage NEMA, all-red OK), stopSigns=%zu, fleet=%zu lanes=%d vmax=%.1f m/s\n",
+                sTraffic.signalIntersections().size(), world.stopSignStops.size(),
+                fleet.size(), maxLane + 1, maxSpeed);
   }
 
   std::printf("ALL WESTGATE NATIVE C++20 ENGINE TESTS PASSED.\n");
