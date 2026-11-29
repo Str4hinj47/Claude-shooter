@@ -769,6 +769,16 @@ bool WorldData::loadFromDirectory(const std::string& worldDir, std::string* err)
   loadMeshPack(meshBinPath);
   expandProceduralArchitecture();
   buildRealUrbanArchitecture(*this);
+  if (std::getenv("WESTGATE_URBAN_STATS")) {
+    const auto& us = urbanStats;
+    std::fprintf(stderr,
+      "[urban] parcels=%u infill=%u parking=%u parks=%u plazas=%u signals=%u stopSigns=%zu "
+      "lights=%u foliage=%u grammarUp=%u\n",
+      us.totalInfillParcels, us.commercialInfillCount, us.surfaceParkingLotCount,
+      us.landscapedParkCount, us.urbanPlazaAndApronCount, (unsigned)streetSignalNodes.size(),
+      stopSignStops.size(), us.customStreetlightCount, us.roadsideFoliageAdded,
+      us.grammarUpgradedCount);
+  }
 
   return true;
 }

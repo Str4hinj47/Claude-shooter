@@ -10,6 +10,7 @@
 #include <array>
 #include <cctype>
 #include <cmath>
+#include <cstdlib>
 #include <cstdint>
 #include <cstring>
 #include <glm/gtc/quaternion.hpp>
@@ -170,12 +171,14 @@ struct Builder {
   int32_t side = 0;
   float wmin = -1200.0f;
   std::vector<uint8_t> occ;
+  std::vector<uint8_t> mass;   // coarse layer: only building/road-scale volumes
   float textBoxes = 0.0f;
 
   explicit Builder(WorldData& world) : W(world) {
     side = static_cast<int32_t>(std::lround((W.worldMax - W.worldMin) / kCell));
     if (side < 8) side = 8;
     occ.assign(static_cast<size_t>(side) * static_cast<size_t>(side), 0);
+    mass.assign(static_cast<size_t>(side) * static_cast<size_t>(side), 0);
     wmin = W.worldMin;
   }
 
@@ -269,12 +272,68 @@ struct Builder {
     const int32_t x0 = cx(x - ex), x1 = cx(x + ex), z0 = cz(z - ez), z1 = cz(z + ez);
     for (int32_t ix = x0; ix <= x1; ++ix) {
       for (int32_t iz = z0; iz <= z1; ++iz) {
-        occ[static_cast<size_t>(ix) * static_cast<size_t>(side) + static_cast<size_t>(iz)] = 1;
+        occ[static_cast<size_t>(ix) * static_cast<size_t>(side) + static_cast<size_t>(iz)] = 2;
       }
     }
   }
 
   void markCircle(float x, float z, float r) { markRect(x, z, 0.0f, r * 2.0f, r * 2.0f); }
+
+  // "soft" cells are reserved for gameplay (stealth clearings, spawn pads); they
+  // still block buildings but a paved surface is allowed to land on them.
+  void markSoftCircle(float x, float z, float r) {
+    const float hw = r;
+    const int32_t x0 = cx(x - hw), x1 = cx(x + hw), z0 = cz(z - hw), z1 = cz(z + hw);
+    for (int32_t ix = x0; ix <= x1; ++ix) {
+      for (int32_t iz = z0; iz <= z1; ++iz) {
+        uint8_t& c = occ[static_cast<size_t>(ix) * static_cast<size_t>(side) + static_cast<size_t>(iz)];
+        if (c == 0) c = 1;
+      }
+    }
+  }
+
+  void markMassRect(float x, float z, float yaw, float w, float d) {
+    const float c = std::cos(yaw), s = std::sin(yaw);
+    const float hw = w * 0.5f, hd = d * 0.5f;
+    const float ex = std::fabs(c) * hw + std::fabs(s) * hd;
+    const float ez = std::fabs(s) * hw + std::fabs(c) * hd;
+    const int32_t x0 = cx(x - ex), x1 = cx(x + ex), z0 = cz(z - ez), z1 = cz(z + ez);
+    for (int32_t ix = x0; ix <= x1; ++ix) {
+      for (int32_t iz = z0; iz <= z1; ++iz) {
+        mass[static_cast<size_t>(ix) * static_cast<size_t>(side) + static_cast<size_t>(iz)] = 1;
+      }
+    }
+  }
+
+  bool rectFreeMass(float x, float z, float yaw, float w, float d, float pad = 1.0f) {
+    const float c = std::cos(yaw), s = std::sin(yaw);
+    const float hw = w * 0.5f + pad, hd = d * 0.5f + pad;
+    const float step = 2.2f;
+    for (float lx = -hw; lx <= hw + 0.01f; lx += step) {
+      for (float lz = -hd; lz <= hd + 0.01f; lz += step) {
+        const float px = x + lx * c + lz * s;
+        const float pz = z - lx * s + lz * c;
+        const int32_t ix = cx(px), iz = cz(pz);
+        if (mass[static_cast<size_t>(ix) * static_cast<size_t>(side) + static_cast<size_t>(iz)]) return false;
+      }
+    }
+    return true;
+  }
+
+  bool rectFreeHard(float x, float z, float yaw, float w, float d, float pad = 1.0f) {
+    const float c = std::cos(yaw), s = std::sin(yaw);
+    const float hw = w * 0.5f + pad, hd = d * 0.5f + pad;
+    const float step = 2.6f;
+    for (float lx = -hw; lx <= hw + 0.01f; lx += step) {
+      for (float lz = -hd; lz <= hd + 0.01f; lz += step) {
+        const float px = x + lx * c + lz * s;
+        const float pz = z - lx * s + lz * c;
+        const int32_t ix = cx(px), iz = cz(pz);
+        if (occ[static_cast<size_t>(ix) * static_cast<size_t>(side) + static_cast<size_t>(iz)] > 1) return false;
+      }
+    }
+    return true;
+  }
 
   bool rectFree(float x, float z, float yaw, float w, float d, float pad = 1.0f) {
     const float c = std::cos(yaw), s = std::sin(yaw);
@@ -819,6 +878,91 @@ void addBollard(Builder& B, float x, float z) {
   B.lbox(glm::vec3(x, gy, z), 0.0f, 0.0f, 0.92f, 0.0f, 0.20f, 0.08f, 0.20f, kLampWarm);
 }
 
+// --- Surface parking lot / service court -----------------------------------
+// The last thing that reads as "unfinished city" is a bare grass rectangle
+// between two blocks. Every real downtown fills those with kerbed asphalt:
+// a stall field, wheel stops, light bollards, a dumpster corral and a lot sign.
+void buildVacantLot(Builder& B, float x, float z, float yaw, float w, float d,
+                    uint32_t seed, District dist) {
+  const float gy = B.groundAt(x, z);
+  if (gy < 1.9f || w < 13.0f || d < 11.0f) return;
+  const glm::vec3 o(x, gy, z);
+  const float hw = w * 0.5f;
+  const float hd = d * 0.5f;
+
+  // kerbed asphalt apron with a concrete edge course
+  B.box(x, gy + 0.05f, z, w, 0.10f, d, yaw, kAsphalt);
+  B.lbox(o, yaw, 0.0f, 0.12f,  hd - 0.13f, w, 0.22f, 0.26f, kConcreteDk);
+  B.lbox(o, yaw, 0.0f, 0.12f, -hd + 0.13f, w, 0.22f, 0.26f, kConcreteDk);
+  B.lbox(o, yaw,  hw - 0.13f, 0.12f, 0.0f, 0.26f, 0.22f, d, kConcreteDk);
+  B.lbox(o, yaw, -hw + 0.13f, 0.12f, 0.0f, 0.26f, 0.22f, d, kConcreteDk);
+
+  // stall field: two facing rows off a central aisle
+  const float stallW = 2.60f + 0.30f * hashf(seed);
+  const float stallD = 5.10f;
+  const int cols = std::max(2, static_cast<int>((w - 2.6f) / stallW));
+  const float rowZ = std::min(hd - stallD * 0.5f - 0.45f, stallD * 0.5f + 2.6f);
+  const bool twoRows = (d >= stallD * 2.0f + 6.4f);
+  const int rows = twoRows ? 2 : 1;
+  for (int r = 0; r < rows; ++r) {
+    const float rz = twoRows ? ((r == 0) ? -rowZ : rowZ) : 0.0f;
+    for (int i = 0; i <= cols; ++i) {
+      const float lx = -hw + 1.30f + static_cast<float>(i) * stallW;
+      if (lx > hw - 1.30f) break;
+      B.lbox(o, yaw, lx, 0.125f, rz, 0.12f, 0.02f, stallD, kMarkerWhite);
+    }
+    // wheel stops at the head of each stall
+    for (int i = 0; i < cols; ++i) {
+      const float lx = -hw + 1.30f + (static_cast<float>(i) + 0.5f) * stallW;
+      if (lx > hw - 1.30f) break;
+      const float stopZ = rz + (rz < 0.0f ? -1.0f : 1.0f) * (stallD * 0.5f - 0.45f);
+      B.lbox(o, yaw, lx, 0.20f, stopZ, 1.66f, 0.16f, 0.18f, kConcrete);
+    }
+  }
+  // aisle centre dashes
+  for (int i = 0; i < cols; i += 4) {
+    const float lx = -hw + 1.30f + (static_cast<float>(i) + 0.5f) * stallW;
+    if (lx > hw - 1.30f) break;
+    B.lbox(o, yaw, lx, 0.125f, 0.0f, 1.20f, 0.02f, 0.10f, kMarkerYellow);
+  }
+
+  // light bollards on the street-side corners
+  addBollard(B, x + std::cos(yaw) * (-hw + 0.9f) + std::sin(yaw) * (hd - 0.9f),
+                z - std::sin(yaw) * (-hw + 0.9f) + std::cos(yaw) * (hd - 0.9f));
+  addBollard(B, x + std::cos(yaw) * ( hw - 0.9f) + std::sin(yaw) * (hd - 0.9f),
+                z - std::sin(yaw) * ( hw - 0.9f) + std::cos(yaw) * (hd - 0.9f));
+
+  // dumpster corral in the back corner
+  {
+    const float cxL = -hw + 1.9f;
+    const float czL = -hd + 1.6f;
+    B.lbox(o, yaw, cxL, 0.85f, czL, 2.30f, 1.55f, 1.35f, kSignGreen);
+    B.lbox(o, yaw, cxL, 1.70f, czL, 2.36f, 0.14f, 1.40f, kSteelDark);
+    B.lbox(o, yaw, cxL + 1.9f, 0.62f, czL, 1.05f, 1.20f, 1.10f, kSteelDark);
+  }
+  // lot identification sign on a post at the street edge
+  {
+    const float lx = -hw + 1.1f;
+    B.lbox(o, yaw, lx, 1.10f, hd - 0.7f, 0.10f, 2.20f, 0.10f, kSteelDark);
+    B.lbox(o, yaw, lx, 2.24f, hd - 0.7f, 1.15f, 0.78f, 0.09f, kSignBlue);
+    const float tw = Builder::textWidth("P", 0.52f);
+    B.text(glm::vec3(x + std::cos(yaw) * lx + std::sin(yaw) * (hd - 0.7f),
+                     gy,
+                     z - std::sin(yaw) * lx + std::cos(yaw) * (hd - 0.7f)),
+           yaw, "P", 0.52f, -tw * 0.5f, 2.02f, 0.10f, kWhite);
+  }
+  // two planters soften the street edge
+  if (dist != District::Industrial) {
+    for (int i = 0; i < 2; ++i) {
+      const float lx = (i == 0) ? hw - 2.2f : -hw + 4.6f;
+      B.lbox(o, yaw, lx, 0.32f, hd - 1.15f, 1.70f, 0.62f, 1.10f, kConcrete);
+      B.lbox(o, yaw, lx, 0.66f, hd - 1.15f, 1.42f, 0.22f, 0.84f, kHedge);
+    }
+  }
+  B.markRect(x, z, yaw, w, d);
+  B.markMassRect(x, z, yaw, w + 1.0f, d + 1.0f);
+}
+
 void addTree(Builder& B, float x, float z, District d, float scale) {
   const float gy = B.groundAt(x, z);
   const char* proto = "oak_tree";
@@ -1225,6 +1369,95 @@ void addPriceTotem(Builder& B, const glm::vec3& o, float yaw, float lx, float lz
   B.lbox(o, yaw, lx, 4.55f, lz + 0.04f, 2.20f, 0.90f, 0.36f, kWhite);
   B.text(glm::vec3(o.x, o.y, o.z), yaw, price, 0.34f, lx - Builder::textWidth(price, 0.34f) * 0.5f,
          4.30f, 0.28f, kBlack, 0.04f, 0.0f, 0.18f);
+}
+
+// --- Mid-block infill: the missing street wall -----------------------------
+// A downtown of four towers in a meadow is not a downtown. This builds the
+// in-between fabric - 6 to 14 storey commercial blocks with podium storefronts,
+// pier-and-spandrel shafts and stepped crowns - so every block closes onto its
+// street line the way a real core does.
+void buildInfillBlock(Builder& B, float x, float z, float yaw, uint32_t seed, District d) {
+  const float gy = B.groundAt(x, z);
+  if (gy < 1.9f) return;
+  const glm::vec3 o(x, gy, z);
+  const auto rot = glm::angleAxis(yaw, glm::vec3(0.0f, 1.0f, 0.0f));
+
+  float w = 15.0f + 8.0f * hashf(seed);
+  float dd = 13.0f + 6.0f * hashf(seed * 3u);
+  int floors = 4;
+  Mat wall = kbrickOrStucco(seed);
+  Mat glass = kGlass;
+  int podiumFloors = 1;
+  if (d == District::Downtown) {
+    floors = 7 + static_cast<int>(hashf(seed * 5u) * 9.0f);   // 7..15
+    wall = (hashf(seed * 7u) > 0.55f) ? kConcrete : kbrickOrStucco(seed * 11u);
+    if (hashf(seed * 13u) > 0.72f) glass = kGlassLit;
+    podiumFloors = 2;
+  } else if (d == District::Midtown) {
+    floors = 5 + static_cast<int>(hashf(seed * 5u) * 6.0f);   // 5..10
+  } else if (d == District::OldQuarter) {
+    floors = 4 + static_cast<int>(hashf(seed * 5u) * 4.0f);
+    wall = (hashf(seed * 17u) > 0.4f) ? kBrick : kBrickBuff;
+  } else if (d == District::Coastal) {
+    floors = 3 + static_cast<int>(hashf(seed * 5u) * 5.0f);
+    wall = matHex(0xd8cfbb, 0.90f, 0.02f, 0);
+  } else {
+    floors = 3 + static_cast<int>(hashf(seed * 5u) * 4.0f);
+  }
+  const float floorH = 3.55f;
+  const float h = static_cast<float>(floors) * floorH + 0.9f;
+
+  // podium: wider, storefront-lit base that meets the sidewalk
+  BldgSpec pod{};
+  pod.pos = o; pod.yaw = yaw;
+  pod.w = w + 1.6f; pod.d = dd + 1.6f;
+  pod.h = static_cast<float>(podiumFloors) * floorH + 0.6f;
+  pod.floors = podiumFloors;
+  pod.wall = matShade(wall, 1.06f); pod.trim = kCutStone; pod.accent = kBrick;
+  pod.glass = kGlass; pod.storefront = true; pod.fireEscape = false;
+  pod.cornice = true; pod.rooftop = false;
+  pod.number = 100 + static_cast<int>((seed / 7u) % 880u);
+  pod.seed = seed ^ 0x5bf03635u;
+  buildTectonicBuilding(B, pod);
+
+  // shaft above the podium
+  const float podH = pod.h;
+  BldgSpec sh{};
+  sh.pos = o + rot * glm::vec3(0.0f, podH, 0.0f);
+  sh.yaw = yaw;
+  sh.w = w; sh.d = dd;
+  sh.h = h - podH;
+  sh.floors = std::max(2, floors - podiumFloors);
+  sh.wall = wall; sh.trim = kCutStone; sh.accent = kBrick; sh.glass = glass;
+  sh.storefront = false;
+  sh.balconies = (floors <= 8);
+  sh.fireEscape = (floors >= 7 && hashf(seed * 19u) > 0.5f);
+  sh.cornice = true; sh.rooftop = true;
+  sh.waterTower = (d == District::OldQuarter && hashf(seed * 23u) > 0.6f);
+  sh.number = 0;
+  sh.seed = seed * 2654435761u;
+  buildTectonicBuilding(B, sh);
+
+  // stepped crown on the taller blocks
+  if (floors >= 10) {
+    BldgSpec cap{};
+    cap.pos = o + rot * glm::vec3(0.0f, h, 0.0f);
+    cap.yaw = yaw;
+    cap.w = w * 0.62f; cap.d = dd * 0.62f;
+    cap.h = 5.4f; cap.floors = 1;
+    cap.wall = matShade(wall, 0.92f); cap.trim = kCutStone; cap.glass = glass;
+    cap.storefront = false; cap.fireEscape = false; cap.cornice = true; cap.rooftop = true;
+    cap.seed = seed ^ 0x9e3779b9u;
+    buildTectonicBuilding(B, cap);
+  }
+
+  // sidewalk-level canopy over the shop doors on the street face
+  if (hashf(seed * 29u) > 0.45f) {
+    B.lbox(o, yaw, 0.0f, 3.05f, (dd * 0.5f + 0.9f), std::min(w * 0.8f, 11.0f), 0.16f, 1.8f, kSteelDark);
+    B.lbox(o, yaw, 0.0f, 3.14f, (dd * 0.5f + 1.75f), std::min(w * 0.8f, 11.0f), 0.30f, 0.10f, kSignRed);
+  }
+  B.markRect(x, z, yaw, w + 3.0f, dd + 3.0f);
+  B.markMassRect(x, z, yaw, w + 4.0f, dd + 4.0f);
 }
 
 // --- Gas station -----------------------------------------------------------
@@ -2618,6 +2851,7 @@ bool placeParcelLot(Builder& B, const WorldData& W, LotType type, float x, float
   }
   (void)o;
   (void)setback;
+  B.markMassRect(centre.x, centre.z, yaw, fw + 2.0f, fd + 2.0f);
   return true;
 }
 
@@ -2626,6 +2860,7 @@ bool placeParcelLot(Builder& B, const WorldData& W, LotType type, float x, float
 void buildRealUrbanArchitecture(WorldData& world) {
   if (world.chunks.empty() || world.roads.empty()) return;
   Builder B(world);
+  constexpr float walkBack = 3.30f;   // sidewalk width used by the frontage pass
   UrbanArchitectureStats& st = world.urbanStats;
   st = UrbanArchitectureStats{};
 
@@ -2649,14 +2884,23 @@ void buildRealUrbanArchitecture(WorldData& world) {
       const float ex = std::fabs(b.hx) + std::fabs(b.hz) * 0.35f;
       const float ez = std::fabs(b.hz) + std::fabs(b.hx) * 0.35f;
       B.markRect(b.cx, b.cz, 0.0f, ex * 2.0f, ez * 2.0f);
+      if (b.hy >= 2.5f && std::fabs(b.hx) * std::fabs(b.hz) >= 6.0f) {
+        B.markMassRect(b.cx, b.cz, 0.0f, ex * 2.0f, ez * 2.0f);
+      }
     }
     for (const auto& b : ch.lodBoxes) {
       if (b.family == 3) continue;
       B.markRect(b.cx, b.cz, 0.0f, b.hx * 2.0f, b.hz * 2.0f);
     }
   }
-  for (const auto& gb : world.grammarBuildings) B.markRect(gb.pos.x, gb.pos.z, gb.yaw, gb.w + 1.0f, gb.d + 1.0f);
-  for (const auto& kd : world.kitDetails) B.markRect(kd.pos.x, kd.pos.z, kd.yaw, kd.w, kd.d);
+  for (const auto& gb : world.grammarBuildings) {
+    B.markRect(gb.pos.x, gb.pos.z, gb.yaw, gb.w + 1.0f, gb.d + 1.0f);
+    B.markMassRect(gb.pos.x, gb.pos.z, gb.yaw, gb.w + 2.0f, gb.d + 2.0f);
+  }
+  for (const auto& kd : world.kitDetails) {
+    B.markRect(kd.pos.x, kd.pos.z, kd.yaw, kd.w, kd.d);
+    B.markMassRect(kd.pos.x, kd.pos.z, kd.yaw, kd.w, kd.d);
+  }
   for (const auto& g : world.glbPlacements) B.markCircle(g.pos.x, g.pos.z, std::max(2.0f, g.fitMaxWdh.x * 0.5f));
   for (const auto& t : world.teleports) B.markCircle(t.pos.x, t.pos.z, 8.0f);
   for (const auto& p : world.props) {
@@ -2677,6 +2921,7 @@ void buildRealUrbanArchitecture(WorldData& world) {
       for (int k = 0; k < steps; ++k) {
         const float t = (static_cast<float>(k) + 0.5f) / static_cast<float>(steps);
         B.markRect(a.pos.x + dx * t, a.pos.z + dz * t, mYaw, seg.width + 7.0f, len / static_cast<float>(steps) + 1.0f);
+        B.markMassRect(a.pos.x + dx * t, a.pos.z + dz * t, mYaw, seg.width + 7.0f, len / static_cast<float>(steps) + 1.0f);
       }
     }
   }
@@ -2691,7 +2936,7 @@ void buildRealUrbanArchitecture(WorldData& world) {
           bestRoad = std::min(bestRoad, d2);
         }
       }
-      if (bestRoad > 30.0f * 30.0f) B.markCircle(gx, gz, 20.0f);
+      if (bestRoad > 30.0f * 30.0f) B.markSoftCircle(gx, gz, 20.0f);
     }
   }
 
@@ -3057,7 +3302,8 @@ void buildRealUrbanArchitecture(WorldData& world) {
         const glm::vec2 right(std::cos(yaw), -std::sin(yaw));
         const glm::vec2 toRoad(-right.x * static_cast<float>(side), -right.y * static_cast<float>(side));
         const float faceYaw = std::atan2(toRoad.x, toRoad.y);
-        const float setback = seg.width * 0.5f + 3.4f;
+        // parcel frontage must clear the marked carriageway+sidewalk corridor
+        const float setback = seg.width * 0.5f + 6.4f;
         const float px = a.pos.x + right.x * static_cast<float>(side) * setback;
         const float pz = a.pos.z + right.y * static_cast<float>(side) * setback;
         if (world.heightfield.sampleHeight(px, pz) < 1.9f) continue;
@@ -3158,6 +3404,230 @@ void buildRealUrbanArchitecture(WorldData& world) {
     if (gb.h >= 11.0f) { ++st.fireEscapeBuildingCount; }
     if (gb.h >= 26.0f) { ++st.setbackTowerCount; }
   }
+
+  // --- 10. Surface parking courts for the last open urban blocks ----------
+  // Candidates are ranked by district priority and proximity to the existing
+  // fabric, so the fill lands in the dense core instead of out at the map edge.
+  struct LotCand { float x, z, yaw, score; };
+  auto nearestBuildingGap = [&world](float px, float pz) {
+    // distance to the nearest authored block, measured from its footprint edge
+    float best = 1e9f;
+    for (const auto& gb : world.grammarBuildings) {
+      const float dx = std::max(0.0f, std::fabs(gb.pos.x - px) - gb.w * 0.5f);
+      const float dz = std::max(0.0f, std::fabs(gb.pos.z - pz) - gb.d * 0.5f);
+      const float d2 = dx * dx + dz * dz;
+      if (d2 < best) best = d2;
+    }
+    return std::sqrt(best);
+  };
+  std::vector<LotCand> lotCands;
+  for (float gx = -560.0f; gx <= 560.0f; gx += 17.0f) {
+    for (float gz = -560.0f; gz <= 560.0f; gz += 17.0f) {
+      const float jx = gx + (hashf(static_cast<uint32_t>(gx * 2.9f + 7.0f)) - 0.5f) * 8.0f;
+      const float jz = gz + (hashf(static_cast<uint32_t>(gz * 4.1f + 19.0f)) - 0.5f) * 8.0f;
+      const District d = districtAt(jx, jz);
+      if (d == District::Hillside || d == District::Suburb) continue;
+      if (world.heightfield.sampleHeight(jx, jz) < 2.4f) continue;
+      const float dsx = jx - world.spawnPos.x;
+      const float dsz = jz - world.spawnPos.z;
+      if (dsx * dsx + dsz * dsz < 70.0f * 70.0f) continue;
+      float roadYaw = 0.0f;
+      float roadDist = 1e9f;
+      for (const auto& seg : world.roads) {
+        if (seg.isBridge || seg.samples.size() < 3) continue;
+        for (size_t i = 0; i + 1 < seg.samples.size(); ++i) {
+          const float mx = 0.5f * (seg.samples[i].pos.x + seg.samples[i + 1].pos.x);
+          const float mz = 0.5f * (seg.samples[i].pos.z + seg.samples[i + 1].pos.z);
+          const float dd2 = (mx - jx) * (mx - jx) + (mz - jz) * (mz - jz);
+          if (dd2 < roadDist) {
+            roadDist = dd2;
+            roadYaw = std::atan2(seg.samples[i + 1].pos.x - seg.samples[i].pos.x,
+                                 seg.samples[i + 1].pos.z - seg.samples[i].pos.z);
+          }
+        }
+      }
+      if (roadDist > 42.0f * 42.0f) continue;
+      const float bldGap = nearestBuildingGap(jx, jz);
+      if (bldGap > 78.0f) continue;
+      const float dPri = (d == District::Downtown) ? 0.0f : (d == District::Midtown) ? 1.0f
+                       : (d == District::OldQuarter) ? 2.0f : 3.0f;
+      lotCands.push_back({jx, jz, roadYaw, dPri * 400.0f + bldGap});
+    }
+  }
+  std::sort(lotCands.begin(), lotCands.end(),
+            [](const LotCand& a, const LotCand& b) { return a.score < b.score; });
+  int lotsLeft = 54;
+  for (size_t i = 0; i < lotCands.size() && lotsLeft > 0; ++i) {
+    const LotCand& c = lotCands[i];
+    const District d = districtAt(c.x, c.z);
+    const uint32_t seed = static_cast<uint32_t>(c.x * 131.0f + c.z * 17.0f) ^ 0x51ed270bu;
+    const float w = 17.0f + 11.0f * hashf(seed);
+    const float dd = 13.0f + 8.0f * hashf(seed * 7u);
+    if (!B.terrainFlat(c.x, c.z, c.yaw, w, dd, 3.4f)) continue;
+    if (!B.rectFreeMass(c.x, c.z, c.yaw, w, dd, 0.9f)) continue;
+    buildVacantLot(B, c.x, c.z, c.yaw, w, dd, seed, d);
+    ++st.surfaceParkingLotCount;
+    --lotsLeft;
+  }
+
+  // --- 11. Block aprons: pave the urban ground plane around every tower --
+  // Towers floating in a green sea is the tell of a half-authored city. Each
+  // building gets a kerbed apron/plaza skirt that ties it to its street wall.
+  auto nearestRoadGap = [&world](float px, float pz, float& halfW) {
+    float best = 1e9f;
+    halfW = 6.0f;
+    for (const auto& seg : world.roads) {
+      if (seg.samples.size() < 3) continue;
+      for (const auto& smp : seg.samples) {
+        const float dx = smp.pos.x - px;
+        const float dz = smp.pos.z - pz;
+        const float d2 = dx * dx + dz * dz;
+        if (d2 < best) { best = d2; halfW = seg.width * 0.5f; }
+      }
+    }
+    return std::sqrt(best);
+  };
+  for (size_t i = 0; i < world.grammarBuildings.size(); ++i) {
+    const auto& gb = world.grammarBuildings[i];
+    if (gb.h < 4.0f) continue;
+    const District d = districtAt(gb.pos.x, gb.pos.z);
+    if (d == District::Hillside || d == District::Suburb) continue;
+    if (gb.pos.y < 1.9f) continue;
+    const bool dense = (d == District::Downtown || d == District::Midtown || d == District::OldQuarter);
+    const Mat apron = dense ? kPavers : kConcrete;
+    const glm::vec3 o(gb.pos.x, gb.pos.y, gb.pos.z);
+    const float w = gb.w;
+    const float dd = gb.d;
+    const float band = dense ? 11.0f : 6.0f;
+    // front / back bands run the full width; side bands run only the depth so
+    // the four slabs never share a coplanar face (no z-fighting at the corners)
+    for (int fb = 0; fb < 2; ++fb) {
+      const float lz = (fb == 0 ? 1.0f : -1.0f) * (dd * 0.5f + band * 0.5f - 0.30f);
+      float roadHalf = 6.0f;
+      const float gap = nearestRoadGap(o.x + std::sin(gb.yaw) * lz, o.z + std::cos(gb.yaw) * lz, roadHalf);
+      if (gap < roadHalf + band * 0.5f + 1.2f) continue;
+      B.lbox(o, gb.yaw, 0.0f, 0.045f, lz, w + band * 2.0f, 0.09f, band, apron);
+      B.lbox(o, gb.yaw, 0.0f, 0.10f, lz + (fb == 0 ? 1.0f : -1.0f) * (band * 0.5f), w + band * 2.0f, 0.14f, 0.20f, kConcreteDk);
+    }
+    for (int lr = 0; lr < 2; ++lr) {
+      const float lx = (lr == 0 ? 1.0f : -1.0f) * (w * 0.5f + band * 0.5f - 0.30f);
+      float roadHalf = 6.0f;
+      const float gap = nearestRoadGap(o.x + std::cos(gb.yaw) * lx, o.z - std::sin(gb.yaw) * lx, roadHalf);
+      if (gap < roadHalf + band * 0.5f + 1.2f) continue;
+      B.lbox(o, gb.yaw, lx, 0.045f, 0.0f, band, 0.09f, dd, apron);
+    }
+  }
+
+  // --- 12. Mid-block infill: close the street wall across the dense core --
+  struct BldCand { float x, z, yaw, score; };
+  std::vector<BldCand> bldCands;
+  int dbgFailTerrain = 0, dbgFailOcc = 0;
+  for (float gx = -620.0f; gx <= 620.0f; gx += 12.0f) {
+    for (float gz = -620.0f; gz <= 620.0f; gz += 12.0f) {
+      const float jx = gx + (hashf(static_cast<uint32_t>(gx * 5.3f + 3.0f)) - 0.5f) * 7.0f;
+      const float jz = gz + (hashf(static_cast<uint32_t>(gz * 3.1f + 23.0f)) - 0.5f) * 7.0f;
+      const District d = districtAt(jx, jz);
+      if (d != District::Downtown && d != District::Midtown && d != District::OldQuarter &&
+          d != District::Coastal) continue;
+      if (world.heightfield.sampleHeight(jx, jz) < 2.2f) continue;
+      const float sdx = jx - world.spawnPos.x;
+      const float sdz = jz - world.spawnPos.z;
+      if (sdx * sdx + sdz * sdz < 45.0f * 45.0f) continue;
+      if (std::hypot(jx - world.fightPitPos.x, jz - world.fightPitPos.z) < 55.0f) continue;
+      float roadYaw = 0.0f;
+      float roadDist = 1e9f;
+      float roadHalf = 6.0f;
+      for (const auto& seg : world.roads) {
+        if (seg.isBridge || seg.samples.size() < 3) continue;
+        for (size_t i = 0; i + 1 < seg.samples.size(); ++i) {
+          const float mx = 0.5f * (seg.samples[i].pos.x + seg.samples[i + 1].pos.x);
+          const float mz = 0.5f * (seg.samples[i].pos.z + seg.samples[i + 1].pos.z);
+          const float d2 = (mx - jx) * (mx - jx) + (mz - jz) * (mz - jz);
+          if (d2 < roadDist) {
+            roadDist = d2;
+            roadHalf = seg.width * 0.5f;
+            roadYaw = std::atan2(seg.samples[i + 1].pos.x - seg.samples[i].pos.x,
+                                 seg.samples[i + 1].pos.z - seg.samples[i].pos.z);
+          }
+        }
+      }
+      const float gap = std::sqrt(roadDist);
+      // the whole footprint has to clear the carriageway + sidewalk corridor,
+      // so measure from the building centre with its half-depth included
+      if (gap < roadHalf + 13.0f || gap > 68.0f) continue;
+      // target genuine holes: near existing fabric, not the empty outskirts
+      const float bldGap = nearestBuildingGap(jx, jz);
+      if (bldGap < 5.0f || bldGap > 60.0f) continue;
+      const float dPri = (d == District::Downtown) ? 0.0f : (d == District::Midtown) ? 1.0f
+                       : (d == District::OldQuarter) ? 2.0f : 3.0f;
+      bldCands.push_back({jx, jz, roadYaw, dPri * 300.0f + bldGap});
+    }
+  }
+  std::sort(bldCands.begin(), bldCands.end(),
+            [](const BldCand& a, const BldCand& b) { return a.score < b.score; });
+  int infillLeft = 170;
+  for (size_t i = 0; i < bldCands.size() && infillLeft > 0; ++i) {
+    const BldCand& c = bldCands[i];
+    const District d = districtAt(c.x, c.z);
+    const uint32_t seed = static_cast<uint32_t>(c.x * 73.0f + c.z * 151.0f) ^ 0x2f13a7b5u;
+    const float bw = 16.0f + 8.0f * hashf(seed);
+    const float bd = 14.0f + 6.0f * hashf(seed * 3u);
+    if (!B.terrainFlat(c.x, c.z, c.yaw, bw, bd, 3.2f)) { ++dbgFailTerrain; continue; }
+    if (!B.rectFreeMass(c.x, c.z, c.yaw, bw + 2.0f, bd + 2.0f, 1.4f)) { ++dbgFailOcc; continue; }
+    buildInfillBlock(B, c.x, c.z, c.yaw, seed, d);
+    ++st.commercialInfillCount;
+    --infillLeft;
+  }
+
+  // --- 13. Urban ground plane: pave the last lawns inside the dense core ---
+  // Grass between two downtown towers reads as a vacant lot, not a city block.
+  // Every open cell close to a street becomes a paved court: concrete apron,
+  // plaza pavers or asphalt service yard, chosen by hashed district tone.
+  int paveLeft = 1400;
+  for (float gx = -600.0f; gx <= 600.0f && paveLeft > 0; gx += 17.0f) {
+    for (float gz = -600.0f; gz <= 600.0f && paveLeft > 0; gz += 17.0f) {
+      const float jx = gx + (hashf(static_cast<uint32_t>(gx * 7.1f + 5.0f)) - 0.5f) * 5.0f;
+      const float jz = gz + (hashf(static_cast<uint32_t>(gz * 2.7f + 31.0f)) - 0.5f) * 5.0f;
+      const District d = districtAt(jx, jz);
+      if (d != District::Downtown && d != District::Midtown && d != District::OldQuarter &&
+          d != District::Coastal && d != District::Industrial) continue;
+      const float gy = world.heightfield.sampleHeight(jx, jz);
+      if (gy < 2.0f) continue;
+      // stay off the carriageway, sidewalks and forecourts
+      float bestRoad = 1e9f;
+      float halfW = 6.0f;
+      for (const auto& seg : world.roads) {
+        for (const auto& smp : seg.samples) {
+          const float dx = smp.pos.x - jx;
+          const float dz = smp.pos.z - jz;
+          const float d2 = dx * dx + dz * dz;
+          if (d2 < bestRoad) { bestRoad = d2; halfW = seg.width * 0.5f; }
+        }
+      }
+      const float gap = std::sqrt(bestRoad);
+      if (gap < halfW + 4.2f || gap > 54.0f) continue;
+      const uint32_t seed = static_cast<uint32_t>(gx * 37.0f + gz * 91.0f) ^ 0x7ac31f29u;
+      const float sz = 15.0f + 4.0f * hashf(seed);
+      const float yawP = (hashf(seed * 3u) > 0.5f) ? 0.0f : kPi * 0.5f;
+      if (!B.terrainFlat(jx, jz, yawP, sz, sz, 2.2f)) continue;
+      if (!B.rectFreeMass(jx, jz, yawP, sz, sz, 0.4f)) continue;
+      const float r = hashf(seed * 11u);
+      const Mat surf = (r < 0.52f) ? kConcrete : (r < 0.84f) ? kPavers : kAsphalt;
+      B.box(jx, gy + 0.035f, jz, sz, 0.07f, sz, yawP, surf);
+      // joint/kerb line so neighbouring cells read as separate parcels
+      if (hashf(seed * 13u) > 0.45f) {
+        B.box(jx, gy + 0.09f, jz + sz * 0.5f - 0.16f, sz, 0.12f, 0.22f, yawP, kConcreteDk);
+      }
+      B.markRect(jx, jz, yawP, sz, sz);
+      ++st.urbanPlazaAndApronCount;
+      --paveLeft;
+    }
+  }
+  if (std::getenv("WESTGATE_URBAN_STATS")) {
+    std::fprintf(stderr, "[urban-dbg] infill cands=%zu failTerrain=%d failOcc=%d\n",
+                 bldCands.size(), dbgFailTerrain, dbgFailOcc);
+  }
+
 }
 
 } // namespace westgate

@@ -227,6 +227,7 @@ struct UrbanArchitectureStats {
   uint32_t industrialFacilityCount = 0;
   uint32_t landscapedParkCount = 0;
   uint32_t urbanPlazaAndApronCount = 0;
+  uint32_t surfaceParkingLotCount = 0;
   uint32_t medianIslandCount = 0;
   uint32_t streetNameSignCount = 0;
   uint32_t trafficSignCount = 0;
