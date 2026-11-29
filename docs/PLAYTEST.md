@@ -34,6 +34,7 @@ Chapter 00 range. If a save exists the button reads **CONTINUE OPERATION**.
 | Fruit Phone | `P` |
 | Takedown / 1st-person, orbit cam | `V`, `O` |
 | Pause / settings | `Esc` |
+| Window ⇄ fullscreen (any screen) | `F11` or `Alt+Enter` |
 
 Studios are on the pause screen: **3D Gunsmith Workbench**, **3D Savile Row Wardrobe**,
 **3D Customs Garage**, and **Open City Atlas**.

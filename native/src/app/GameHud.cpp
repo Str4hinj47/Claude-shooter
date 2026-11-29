@@ -155,6 +155,7 @@ void drawSettingsModal(
       }
       if (sel) ImGui::PopStyleColor();
     }
+    ImGui::TextColored({0.62f, 0.66f, 0.72f, 1.0f}, "[F11] or [Alt+Enter] toggles fullscreen at any time");
 
     ImGui::Spacing();
     ImGui::Text("Render Resolution (Windowed / Fullscreen):");

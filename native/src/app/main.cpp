@@ -49,6 +49,74 @@ std::filesystem::path findAssetsRoot(const char* argv0) {
   return exeDir / "assets";
 }
 
+// Central display-mode application. Uses SDL3's window fullscreen-mode API instead of the old
+// "border off + resize to the desktop" trick, which silently did nothing on some Windows drivers
+// and left the window borderless-but-windowed. Also keeps the requested resolution inside the
+// display's usable area so a windowed switch can never park the window off-screen.
+void applyDisplayMode(SDL_Window* window, const westgate::GameSettings& settings) {
+  if (!window) return;
+  SDL_DisplayID display = SDL_GetDisplayForWindow(window);
+  if (!display) display = SDL_GetPrimaryDisplay();
+
+  switch (settings.windowMode) {
+    case westgate::WindowDisplayMode::BorderlessFullscreen: {
+      // Desktop fullscreen: no mode switch, the window covers the display at its native size.
+      SDL_SetWindowFullscreenMode(window, nullptr);
+      if (!SDL_SetWindowFullscreen(window, true)) {
+        std::fprintf(stderr, "SDL_SetWindowFullscreen(borderless) failed: %s\n", SDL_GetError());
+        SDL_SetWindowBordered(window, false);
+        SDL_Rect b{};
+        if (SDL_GetDisplayBounds(display, &b) && b.w > 0 && b.h > 0) {
+          SDL_SetWindowPosition(window, b.x, b.y);
+          SDL_SetWindowSize(window, b.w, b.h);
+        }
+        SDL_RaiseWindow(window);
+      }
+      break;
+    }
+    case westgate::WindowDisplayMode::ExclusiveFullscreen: {
+      SDL_DisplayMode closest{};
+      const SDL_DisplayMode* modePtr = nullptr;
+      if (SDL_GetClosestFullscreenDisplayMode(display, settings.resolutionWidth,
+                                              settings.resolutionHeight, 0.0f, false, &closest)) {
+        modePtr = &closest;
+      }
+      SDL_SetWindowFullscreenMode(window, modePtr); // nullptr = desktop mode
+      if (!SDL_SetWindowFullscreen(window, true)) {
+        std::fprintf(stderr, "SDL_SetWindowFullscreen(exclusive) failed: %s\n", SDL_GetError());
+        SDL_SetWindowFullscreenMode(window, nullptr);
+        SDL_SetWindowFullscreen(window, true);
+      }
+      break;
+    }
+    case westgate::WindowDisplayMode::Windowed:
+    default: {
+      SDL_SetWindowFullscreen(window, false);
+      SDL_SetWindowFullscreenMode(window, nullptr);
+      SDL_SetWindowBordered(window, true);
+      int w = settings.resolutionWidth;
+      int h = settings.resolutionHeight;
+      SDL_Rect usable{};
+      if (SDL_GetDisplayUsableBounds(display, &usable) && usable.w > 320 && usable.h > 240) {
+        w = std::min(w, usable.w - 40);
+        h = std::min(h, usable.h - 80);
+      }
+      SDL_SetWindowSize(window, std::max(640, w), std::max(420, h));
+      SDL_SetWindowPosition(window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+      break;
+    }
+  }
+}
+
+// [F11] / [Alt+Enter]: flip between desktop fullscreen and a window, and remember the choice.
+void toggleFullscreenMode(SDL_Window* window, westgate::GameSettings& settings, const std::string& settingsPath) {
+  settings.windowMode = (settings.windowMode == westgate::WindowDisplayMode::Windowed)
+    ? westgate::WindowDisplayMode::BorderlessFullscreen
+    : westgate::WindowDisplayMode::Windowed;
+  applyDisplayMode(window, settings);
+  if (!settingsPath.empty()) settings.saveToFile(settingsPath);
+}
+
 void applyLiveClientSettings(
   const westgate::GameSettings& settings,
   SDL_Window* window,
@@ -74,21 +142,7 @@ void applyLiveClientSettings(
     audio.setMixVolumes(settings.masterVolume, settings.sfxVolume, settings.voiceVolume, settings.musicVolume);
   }
   if (window && !headlessMode) {
-    if (settings.windowMode == westgate::WindowDisplayMode::ExclusiveFullscreen) {
-      SDL_SetWindowFullscreen(window, true);
-    } else if (settings.windowMode == westgate::WindowDisplayMode::BorderlessFullscreen) {
-      SDL_SetWindowFullscreen(window, false);
-      SDL_SetWindowBordered(window, false);
-      SDL_Rect bounds{};
-      if (SDL_GetDisplayBounds(SDL_GetPrimaryDisplay(), &bounds) && bounds.w > 0 && bounds.h > 0) {
-        SDL_SetWindowPosition(window, bounds.x, bounds.y);
-        SDL_SetWindowSize(window, bounds.w, bounds.h);
-      }
-    } else {
-      SDL_SetWindowFullscreen(window, false);
-      SDL_SetWindowBordered(window, true);
-      SDL_SetWindowSize(window, settings.resolutionWidth, settings.resolutionHeight);
-    }
+    applyDisplayMode(window, settings);
   }
 }
 
@@ -724,6 +778,9 @@ int main(int argc, char** argv) {
       SDL_Quit();
       return 1;
     }
+    // Apply the saved display mode through the shared path so a stale window flag from
+    // SDL_CreateWindow can never leave the game borderless-but-windowed.
+    applyDisplayMode(window, settings);
     if (ui.screen == westgate::AppScreen::InGame && !session.gunsmithOpen() && !session.wardrobeOpen() && !ui.showPhone && !ui.showSettings && !ui.showFullMap) {
       ui.mouseCaptured = true;
       SDL_SetWindowRelativeMouseMode(window, true);
@@ -987,6 +1044,15 @@ int main(int argc, char** argv) {
         }
         if (ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat) {
           const SDL_Scancode sc = ev.key.scancode;
+          // [F11] or [Alt+Enter]: window <-> desktop fullscreen. Works from any screen, including
+          // the main menu, so the display never has to be changed through the settings modal.
+          const bool altEnter = (sc == SDL_SCANCODE_RETURN || sc == SDL_SCANCODE_KP_ENTER) &&
+                                ((ev.key.mod & SDL_KMOD_ALT) != 0);
+          if (sc == SDL_SCANCODE_F11 || altEnter) {
+            toggleFullscreenMode(window, settings, ui.settingsPath);
+            if (ui.mouseCaptured) SDL_SetWindowRelativeMouseMode(window, true);
+            continue;
+          }
           if (ui.showFullMap && ImGui::GetIO().WantTextInput && sc != SDL_SCANCODE_ESCAPE) continue;
           if (sc == SDL_SCANCODE_M && !ui.showSettings) {
             ui.showFullMap = !ui.showFullMap;
