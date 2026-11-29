@@ -12,12 +12,17 @@
 namespace westgate {
 
 enum class WeaponSurfaceMat : uint8_t {
-  ReceiverAnodized = 0, // Brushed CNC anodized billet aluminum / slide
-  TacticalStipple = 1,  // Laser-stippled hex polymer / M-LOK Cerakote
-  MachinedBarrel = 2,   // Lathe-turned fluted steel / diamond-knurled suppressor / rail teeth
+  ReceiverAnodized = 0, // Bead-blasted + brushed Type-III hardcoat anodized 7075 billet aluminum
+  TacticalStipple = 1,  // Laser-stippled glass-filled nylon (grip, stock, magazine, buttpad)
+  MachinedBarrel = 2,   // Lathe-turned & ground ordnance steel with polished knurl bands
   OpticGlass = 3,       // Multi-coated sapphire lens & illuminated reticle
+  SerialEngravedPistol = 4,  // Laser-engraved ID plates: one per weapon, unique serials
+  SerialEngravedCarbine = 5,
+  SerialEngravedSmg = 6,
+  SerialEngravedShotgun = 7,
+  SerialEngravedDmr = 8,
 };
-static constexpr size_t kWeaponSurfaceMatCount = 4;
+static constexpr size_t kWeaponSurfaceMatCount = 9;
 
 struct WeaponPbrTextureSet {
   uint32_t width = 256;
@@ -75,8 +80,15 @@ enum class WeaponMeshPartId : uint8_t {
   // First-Person Tactical Armored Forearms & Hard-Knuckle Gloves
   Fpv_Forearm = 30,
   Fpv_GloveHand = 31,
+
+  // Laser-engraved receiver identification plates (one per firearm, unique serial)
+  Detail_SerialPlate_Pistol = 32,
+  Detail_SerialPlate_Carbine = 33,
+  Detail_SerialPlate_Smg = 34,
+  Detail_SerialPlate_Shotgun = 35,
+  Detail_SerialPlate_Dmr = 36,
 };
-static constexpr size_t kWeaponMeshPartCount = 32;
+static constexpr size_t kWeaponMeshPartCount = 37;
 
 struct WeaponPartVertex {
   float px, py, pz;
@@ -163,7 +175,10 @@ class WeaponSystem3D {
     float reloadProgress01
   );
 
-  /** Generate 4 procedural 256x256 tileable PBR material texture sets (Albedo + Normal + ORM). */
+  /** Player-editable build codes engraved on the receiver plates (applied at bake time). */
+  static void setSerialPlateBuildCodes(const std::array<std::string, 5>& codes);
+
+  /** Generate the procedural PBR texture sets (Albedo + Normal + ORM) incl. engraved plates. */
   static void generateProceduralTextures(
     std::array<WeaponPbrTextureSet, kWeaponSurfaceMatCount>& outTextures
   );

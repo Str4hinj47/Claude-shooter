@@ -570,7 +570,9 @@ fn vsInstanced(in : InstancedVSIn) -> VSOut {
       out.clipPos.z = out.clipPos.z * 0.08;
     }
     out.color = in.vtxCol * in.instColEm.rgb;
-    out.surfaceKind = 4.0;
+    // 4.25 = procedural firearm: the PBR bake already authored roughness/metallic
+    // per material zone, so this must not fall through the generic prop branch.
+    out.surfaceKind = 4.25;
     out.pbrParams = vec2<f32>(clamp(rawMetal, 0.0, 1.0), clamp(-in.instMatOvrd.x - 10.0, 0.05, 0.98));
     out.uv = in.uv;
     out.emissiveBoost = in.instColEm.w;
@@ -1142,6 +1144,30 @@ fn fsMain(in : VSOut) -> @location(0) vec4<f32> {
     metallic = select(clamp(0.04 * mrTexSample.b, 0.0, 1.0), clamp(mrTexSample.b, 0.0, 1.0), hasOrm);
     let baseRough = select(clamp(0.68 * mrTexSample.g, 0.12, 0.96), clamp(mrTexSample.g, 0.12, 0.97), hasOrm);
     roughness = mix(baseRough, 0.36, wetness * 0.55);
+  } else if (in.surfaceKind > 4.2 && in.surfaceKind < 4.5) {
+    // ---------------------------------------------------------------------
+    // Procedural firearms (receiver anodize, machined steel, polymer, lens,
+    // engraved plates). The ORM map is physically baked, so roughness comes
+    // from the texture and the instance value only trims it — multiplying two
+    // already-low roughness values made every gun look like wet plastic.
+    // ---------------------------------------------------------------------
+    let texRough = clamp(mrTexSample.g, 0.04, 1.0);
+    let texMetal = clamp(mrTexSample.b, 0.0, 1.0);
+    albedo = vtxLin * texLin;
+    metallic = clamp(metallic * (0.35 + 0.65 * texMetal), 0.0, 1.0);
+    roughness = clamp(mix(roughness, texRough, 0.78), 0.07, 0.98);
+    texAo = clamp(mix(1.0, mrTexSample.r, 0.75), 0.35, 1.0);
+    // Fingerprint/oil sheen and rain beading on a carried weapon
+    if (wetness > 0.05) {
+      roughness = mix(roughness, 0.14, wetness * 0.45);
+    }
+    // Machined edges catch a skinny specular streak: brighten grazing highlights
+    // slightly on metal so chamfers read as cut aluminium rather than paint.
+    if (metallic > 0.55) {
+      let edgeFres = pow(1.0 - max(dot(normalize(in.normal), V), 0.0), 3.0);
+      albedo = albedo * (1.0 + edgeFres * 0.22);
+    }
+    emissive = vec3<f32>(0.0);
   } else if (in.surfaceKind > 3.5) {
     // Textured PBR GLB Houses, Trees, Aircraft, Ships, Props & Markers
     albedo = vtxLin * texLin;

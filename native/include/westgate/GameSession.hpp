@@ -1398,6 +1398,7 @@ public:
   void setGunsmithAutoRotate(bool autoRot) { gunsmithAutoRotate_ = autoRot; }
   void orbitGunsmith(float dYawRad, float dPitchRad, float dZoom);
   void setGunsmithCameraPreset(int preset); // 0=3/4 Beauty, 1=Side Profile, 2=Optic Zoom, 3=Muzzle Zoom
+  void setGunsmithTargetOffset(const glm::vec3& off) { gunsmithTargetOffset_ = off; }
   int gunsmithCameraPreset() const { return gunsmithPreset_; }
   glm::vec3 gunsmithAnchorPos(const PlayerController& player) const;
   void triggerGunsmithTestFire(AudioEngine* audio = nullptr);

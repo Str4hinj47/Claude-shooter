@@ -130,6 +130,12 @@ int main(int argc, char** argv) {
   int headlessGunsmithPreset = -1;
   bool hasHeadlessGunsmithYaw = false;
   float headlessGunsmithYaw = 0.0f;
+  bool hasHeadlessGunsmithTarget = false;
+  float headlessGunsmithTarget[3] = {0.0f, 0.0f, 0.0f};
+  bool hasHeadlessGunsmithZoom = false;
+  float headlessGunsmithZoom = 0.0f;
+  bool hasHeadlessGunsmithPitch = false;
+  float headlessGunsmithPitch = 0.0f;
   int headlessWepOptic = -1;
   int headlessWepMuzzle = -1;
   int headlessWepUnder = -1;
@@ -246,6 +252,16 @@ int main(int argc, char** argv) {
     } else if (arg == "--gunsmith-yaw" && i + 1 < argc) {
       hasHeadlessGunsmithYaw = true;
       headlessGunsmithYaw = static_cast<float>(std::atof(argv[++i]));
+    } else if (arg == "--gunsmith-pitch" && i + 1 < argc) {
+      hasHeadlessGunsmithPitch = true;
+      headlessGunsmithPitch = static_cast<float>(std::atof(argv[++i]));
+    } else if (arg == "--gunsmith-target" && i + 1 < argc) {
+      hasHeadlessGunsmithTarget =
+        std::sscanf(argv[++i], "%f,%f,%f", &headlessGunsmithTarget[0], &headlessGunsmithTarget[1],
+                    &headlessGunsmithTarget[2]) == 3;
+    } else if (arg == "--gunsmith-zoom" && i + 1 < argc) {
+      hasHeadlessGunsmithZoom = true;
+      headlessGunsmithZoom = static_cast<float>(std::atof(argv[++i]));
     } else if (arg == "--optic" && i + 1 < argc) {
       headlessWepOptic = std::atoi(argv[++i]);
     } else if (arg == "--muzzle" && i + 1 < argc) {
@@ -621,6 +637,16 @@ int main(int argc, char** argv) {
     if (hasHeadlessGunsmithYaw) {
       session.orbitGunsmith(headlessGunsmithYaw - session.gunsmithYaw(), 0.0f, 0.0f);
     }
+    if (hasHeadlessGunsmithPitch) {
+      session.orbitGunsmith(0.0f, headlessGunsmithPitch - session.gunsmithPitch(), 0.0f);
+    }
+    if (hasHeadlessGunsmithZoom) {
+      session.orbitGunsmith(0.0f, 0.0f, headlessGunsmithZoom - session.gunsmithZoom());
+    }
+    if (hasHeadlessGunsmithTarget) {
+      session.setGunsmithTargetOffset(
+        glm::vec3(headlessGunsmithTarget[0], headlessGunsmithTarget[1], headlessGunsmithTarget[2]));
+    }
   }
   if (headlessMode && headlessWardrobe) {
     // Headless verification: teleport player onto plaza in front of Vanguard Tailors Boutique & open fitting room
@@ -746,6 +772,20 @@ int main(int argc, char** argv) {
   if (hasSpt) for (const auto& m : sptVariantModels) renderAssets.sportsVariants.push_back(&m);
   if (hasCon) for (const auto& m : conVariantModels) renderAssets.constructionVariants.push_back(&m);
   if (hasFir) for (const auto& m : firVariantModels) renderAssets.firefighterVariants.push_back(&m);
+
+  // Engrave the player's own build codes onto the receiver plates before the
+  // weapon textures are baked at renderer init.
+  {
+    std::array<std::string, 5> buildCodes{{"", "", "", "", ""}};
+    const auto& weps = session.weapons();
+    const char* ids[5] = {"pistol", "carbine", "smg", "shotgun", "dmr"};
+    for (size_t i = 0; i < 5 && i + 1 < weps.size(); ++i) {
+      for (size_t k = 0; k + 1 < weps.size(); ++k) {
+        if (weps[k].id == ids[i]) { buildCodes[i] = weps[k].serialTag; break; }
+      }
+    }
+    westgate::WeaponSystem3D::setSerialPlateBuildCodes(buildCodes);
+  }
 
   westgate::WorldRenderer renderer;
   std::filesystem::path shaderPath = assetsRoot / "shaders" / "westgate.wgsl";

@@ -1,6 +1,8 @@
 #include "westgate/WeaponSystem3D.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <glm/gtc/constants.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 
@@ -73,7 +75,13 @@ struct MeshBuilder {
   ) {
     const auto mk = [&](const glm::vec3& p, const glm::vec3& n, const glm::vec2& uv) {
       const glm::vec3 nn = glm::length(n) > 1e-5f ? glm::normalize(n) : glm::vec3(0.0f, 1.0f, 0.0f);
-      return WeaponPartVertex{p.x, p.y, p.z, nn.x, nn.y, nn.z, uv.x, uv.y, shade, shade, shade, 1.0f, 1.0f};
+      // Per-face form shading. Without it every face of every chamfer box carries the same
+      // albedo and the whole firearm dissolves into overlapping silhouettes.
+      float form = 0.66f + 0.40f * std::clamp(nn.y, -1.0f, 1.0f);
+      form += 0.07f * std::clamp(-nn.z, -1.0f, 1.0f);      // muzzle-facing faces catch the key light
+      form += 0.04f * std::clamp(nn.x, -1.0f, 1.0f);
+      const float sh = shade * std::clamp(form, 0.46f, 1.16f);
+      return WeaponPartVertex{p.x, p.y, p.z, nn.x, nn.y, nn.z, uv.x, uv.y, sh, sh, sh, 1.0f, 1.0f};
     };
     const WeaponPartVertex v0 = mk(p0, n0, uv0);
     const WeaponPartVertex v1 = mk(p1, n1, uv1);
@@ -336,6 +344,91 @@ struct MeshBuilder {
     }
   }
 
+  // Cylinder on an arbitrary axis (side screws, cross pins, sling sockets).
+  void addCylinderAxis(
+    const glm::vec3& center,
+    glm::vec3 axis,
+    float rBack,
+    float rFront,
+    float length,
+    int segs = 12,
+    float uvDensity = 26.0f,
+    float shade = 1.0f
+  ) {
+    if (glm::length(axis) < 1e-6f) return;
+    axis = glm::normalize(axis);
+    const glm::vec3 ref = (std::abs(axis.y) > 0.9f) ? glm::vec3(1.0f, 0.0f, 0.0f) : glm::vec3(0.0f, 1.0f, 0.0f);
+    const glm::vec3 t1 = glm::normalize(glm::cross(ref, axis));
+    const glm::vec3 t2 = glm::cross(axis, t1);
+    const float hz = length * 0.5f;
+    for (int i = 0; i < segs; ++i) {
+      const float a0 = (static_cast<float>(i) / static_cast<float>(segs)) * kTwoPi;
+      const float a1 = (static_cast<float>(i + 1) / static_cast<float>(segs)) * kTwoPi;
+      const glm::vec3 d0 = t1 * std::cos(a0) + t2 * std::sin(a0);
+      const glm::vec3 d1 = t1 * std::cos(a1) + t2 * std::sin(a1);
+      const glm::vec3 p00 = center - axis * hz + d0 * rBack;
+      const glm::vec3 p01 = center + axis * hz + d0 * rFront;
+      const glm::vec3 p11 = center + axis * hz + d1 * rFront;
+      const glm::vec3 p10 = center - axis * hz + d1 * rBack;
+      const float u0 = (static_cast<float>(i) / static_cast<float>(segs)) * (kTwoPi * std::max(rBack, rFront) * uvDensity);
+      const float u1 = (static_cast<float>(i + 1) / static_cast<float>(segs)) * (kTwoPi * std::max(rBack, rFront) * uvDensity);
+      emitQuad(p00, p10, p11, p01,
+               glm::normalize(d0), glm::normalize(d1), glm::normalize(d1), glm::normalize(d0),
+               {u0, 0.0f}, {u1, 0.0f}, {u1, length * uvDensity}, {u0, length * uvDensity}, shade);
+      if (rFront > 1e-5f) {
+        const glm::vec3 cf = center + axis * hz;
+        emitTri({cf.x, cf.y, cf.z, axis.x, axis.y, axis.z, 0.5f, 0.5f, shade * 0.9f, shade * 0.9f, shade * 0.9f, 1.0f, 1.0f},
+                {p01.x, p01.y, p01.z, axis.x, axis.y, axis.z, 0.5f + d0.x * 0.4f, 0.5f + d0.y * 0.4f, shade, shade, shade, 1.0f, 1.0f},
+                {p11.x, p11.y, p11.z, axis.x, axis.y, axis.z, 0.5f + d1.x * 0.4f, 0.5f + d1.y * 0.4f, shade, shade, shade, 1.0f, 1.0f});
+      }
+    }
+  }
+
+  // Socket-head cap screw: bright head ring + recessed dark hex socket.
+  void addHexBolt(const glm::vec3& center, glm::vec3 axis, float radius, float depth, float shade = 1.0f) {
+    if (glm::length(axis) < 1e-6f) return;
+    axis = glm::normalize(axis);
+    addCylinderAxis(center, axis, radius, radius * 0.96f, depth, 10, 30.0f, shade);
+    const glm::vec3 socketC = center + axis * (depth * 0.52f);
+    addCylinderAxis(socketC, axis, radius * 0.52f, radius * 0.52f, depth * 0.30f, 6, 30.0f, shade * 0.34f);
+  }
+
+  // Flush identification plate: a double-sided quad + thin edge band, UV 0..1.
+  void addSerialPlate(float faceX, float height, float length) {
+    const glm::vec3 n(1.0f, 0.0f, 0.0f);
+    const float hy = height * 0.5f;
+    const float hz = length * 0.5f;
+    const float x = faceX;
+    auto v = [](const glm::vec3& p, const glm::vec3& nn, float u, float vv, float sh) {
+      return WeaponPartVertex{p.x, p.y, p.z, nn.x, nn.y, nn.z, u, vv, sh, sh, sh, 1.0f, 1.0f};
+    };
+    // front face (viewer on +X): text runs from +Z toward -Z
+    const glm::vec3 a(x, -hy, hz), b(x, -hy, -hz), c(x, hy, -hz), d(x, hy, hz);
+    const WeaponPartVertex va = v(a, n, 0.0f, 1.0f, 1.0f);
+    const WeaponPartVertex vb = v(b, n, 1.0f, 1.0f, 1.0f);
+    const WeaponPartVertex vc = v(c, n, 1.0f, 0.0f, 1.0f);
+    const WeaponPartVertex vd = v(d, n, 0.0f, 0.0f, 1.0f);
+    emitTri(va, vb, vc);
+    emitTri(va, vc, vd);
+    // back face so the plate still reads if the receiver is viewed from behind
+    const glm::vec3 nb(-1.0f, 0.0f, 0.0f);
+    const WeaponPartVertex vab = v(a, nb, 0.0f, 0.0f, 0.86f);
+    const WeaponPartVertex vbb = v(b, nb, 1.0f, 0.0f, 0.86f);
+    const WeaponPartVertex vcb = v(c, nb, 1.0f, 1.0f, 0.86f);
+    const WeaponPartVertex vdb = v(d, nb, 0.0f, 1.0f, 0.86f);
+    emitTri(vab, vcb, vbb);
+    emitTri(vab, vdb, vcb);
+    // thin edge band sampled from the dark border of the engraving texture
+    const float t = 0.0016f;
+    const float eu = 0.004f;
+    emitQuad(glm::vec3(x - t, -hy, hz), glm::vec3(x + t, -hy, hz), glm::vec3(x + t, hy, hz), glm::vec3(x - t, hy, hz),
+             glm::vec3(0.0f, 0.0f, 1.0f), glm::vec3(0.0f, 0.0f, 1.0f), glm::vec3(0.0f, 0.0f, 1.0f), glm::vec3(0.0f, 0.0f, 1.0f),
+             {0.0f, 0.0f}, {eu, 0.0f}, {eu, 1.0f}, {0.0f, 1.0f}, 0.82f);
+    emitQuad(glm::vec3(x + t, -hy, -hz), glm::vec3(x - t, -hy, -hz), glm::vec3(x - t, hy, -hz), glm::vec3(x + t, hy, -hz),
+             glm::vec3(0.0f, 0.0f, -1.0f), glm::vec3(0.0f, 0.0f, -1.0f), glm::vec3(0.0f, 0.0f, -1.0f), glm::vec3(0.0f, 0.0f, -1.0f),
+             {0.0f, 0.0f}, {eu, 0.0f}, {eu, 1.0f}, {0.0f, 1.0f}, 0.82f);
+  }
+
   void addPicatinnyRail(float yBase, float zStart, float zEnd, float width = 0.021f) {
     const float len = zEnd - zStart;
     if (len <= 0.005f) return;
@@ -421,30 +514,176 @@ WeaponMountSpec WeaponSystem3D::mountSpecForWeapon(const std::string& id) {
   return ::westgate::mountSpecForWeapon(id);
 }
 
+// ---------------------------------------------------------------------------
+// 5x7 engraving stencil font used for the laser-etched receiver markings.
+// Bit 4 of every row byte is the leftmost of the 5 columns.
+// ---------------------------------------------------------------------------
+struct EngraveGlyph {
+  char c;
+  uint8_t rows[7];
+};
+
+const EngraveGlyph kEngraveGlyphs[] = {
+  {'A', {0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11}},
+  {'B', {0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E}},
+  {'C', {0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E}},
+  {'D', {0x1E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1E}},
+  {'E', {0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F}},
+  {'F', {0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10}},
+  {'G', {0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F}},
+  {'H', {0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11}},
+  {'I', {0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x1F}},
+  {'J', {0x07, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0C}},
+  {'K', {0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11}},
+  {'L', {0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F}},
+  {'M', {0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11}},
+  {'N', {0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11}},
+  {'O', {0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E}},
+  {'P', {0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10}},
+  {'Q', {0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D}},
+  {'R', {0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11}},
+  {'S', {0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E}},
+  {'T', {0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04}},
+  {'U', {0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E}},
+  {'V', {0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04}},
+  {'W', {0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11}},
+  {'X', {0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11}},
+  {'Y', {0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04}},
+  {'Z', {0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F}},
+  {'0', {0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E}},
+  {'1', {0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E}},
+  {'2', {0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F}},
+  {'3', {0x1F, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0E}},
+  {'4', {0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02}},
+  {'5', {0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E}},
+  {'6', {0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E}},
+  {'7', {0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08}},
+  {'8', {0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E}},
+  {'9', {0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C}},
+  {'-', {0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00}},
+  {'.', {0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C}},
+  {'/', {0x01, 0x02, 0x02, 0x04, 0x08, 0x08, 0x10}},
+  {'+', {0x00, 0x04, 0x04, 0x1F, 0x04, 0x04, 0x00}},
+  {':', {0x00, 0x0C, 0x0C, 0x00, 0x0C, 0x0C, 0x00}},
+  {'(', {0x02, 0x04, 0x08, 0x08, 0x08, 0x04, 0x02}},
+  {')', {0x08, 0x04, 0x02, 0x02, 0x02, 0x04, 0x08}},
+  {'*', {0x00, 0x0A, 0x04, 0x1F, 0x04, 0x0A, 0x00}},
+  {' ', {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}},
+};
+
+const EngraveGlyph* findGlyph(char c) {
+  if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
+  for (const auto& g : kEngraveGlyphs) {
+    if (g.c == c) return &g;
+  }
+  return &kEngraveGlyphs[sizeof(kEngraveGlyphs) / sizeof(kEngraveGlyphs[0]) - 1];
+}
+
+// Stamps a stencil line into an 8-bit mask (255 = engraved stroke).
+std::array<std::string, 5> gPlateBuildCodes{{"", "", "", "", ""}};
+
+void stampText(std::vector<uint8_t>& mask, int W, int H, int x0, int y0, int scale, const char* text) {
+  int cursor = x0;
+  for (const char* p = text; *p; ++p) {
+    const EngraveGlyph* g = findGlyph(*p);
+    for (int row = 0; row < 7; ++row) {
+      for (int col = 0; col < 5; ++col) {
+        if ((g->rows[row] & (0x10u >> col)) == 0) continue;
+        for (int sy = 0; sy < scale; ++sy) {
+          const int py = y0 + row * scale + sy;
+          if (py < 0 || py >= H) continue;
+          for (int sx = 0; sx < scale; ++sx) {
+            const int px = cursor + col * scale + sx;
+            if (px < 0 || px >= W) continue;
+            mask[static_cast<size_t>(py) * static_cast<size_t>(W) + static_cast<size_t>(px)] = 255;
+          }
+        }
+      }
+    }
+    cursor += 6 * scale;
+  }
+}
+
+void stampRect(std::vector<uint8_t>& mask, int W, int H, int x0, int y0, int x1, int y1, uint8_t value) {
+  for (int y = std::max(0, y0); y < std::min(H, y1); ++y) {
+    for (int x = std::max(0, x0); x < std::min(W, x1); ++x) {
+      mask[static_cast<size_t>(y) * static_cast<size_t>(W) + static_cast<size_t>(x)] = value;
+    }
+  }
+}
+
+// Laser data-matrix block: hashed module grid inside a finder frame.
+void stampDataMatrix(std::vector<uint8_t>& mask, int W, int H, int x0, int y0, int modules, int cell, uint32_t seed) {
+  for (int my = 0; my < modules; ++my) {
+    for (int mx = 0; mx < modules; ++mx) {
+      const bool frame = (mx == 0 || my == 0);
+      const bool dark = frame || (((hash2dWrap(mx, my, 64, seed) >> 3u) & 1u) != 0u);
+      if (!dark) continue;
+      stampRect(mask, W, H, x0 + mx * cell, y0 + my * cell, x0 + (mx + 1) * cell, y0 + (my + 1) * cell, 255);
+    }
+  }
+}
+
+// Slot-head screw head (for the plate corners): ring + a slot through the middle.
+void stampScrew(std::vector<uint8_t>& mask, int W, int H, int cx, int cy, int r, int angleQuarter) {
+  for (int y = -r; y <= r; ++y) {
+    for (int x = -r; x <= r; ++x) {
+      const int py = cy + y;
+      const int px = cx + x;
+      if (px < 0 || px >= W || py < 0 || py >= H) continue;
+      const float d = std::sqrt(static_cast<float>(x * x + y * y));
+      const bool ring = d <= static_cast<float>(r) && d >= static_cast<float>(r) - 2.2f;
+      const bool slot = (angleQuarter == 0) ? (std::abs(y) <= 1 && std::abs(x) <= r - 3)
+                                            : (std::abs(x) <= 1 && std::abs(y) <= r - 3);
+      if (ring || slot) mask[static_cast<size_t>(py) * static_cast<size_t>(W) + static_cast<size_t>(px)] = 255;
+    }
+  }
+}
+
+namespace {
+float smoothstep01(float e0, float e1, float x) {
+  const float t = std::clamp((x - e0) / (e1 - e0 == 0.0f ? 1e-6f : e1 - e0), 0.0f, 1.0f);
+  return t * t * (3.0f - 2.0f * t);
+}
+} // namespace
+
+void WeaponSystem3D::setSerialPlateBuildCodes(const std::array<std::string, 5>& codes) {
+  for (size_t i = 0; i < 5; ++i) {
+    std::string clean;
+    for (char c : codes[i]) {
+      if (clean.size() >= 22) break;
+      if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
+      const bool ok = (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '.';
+      if (ok) clean.push_back(c);
+      else if (c == ' ' || c == '_') clean.push_back('-');
+    }
+    gPlateBuildCodes[i] = clean;
+  }
+}
+
 void WeaponSystem3D::generateProceduralTextures(
   std::array<WeaponPbrTextureSet, kWeaponSurfaceMatCount>& outTextures
 ) {
-  constexpr int W = 512;
-  constexpr int H = 512;
-
   auto bakeFromHeight = [&](
     WeaponPbrTextureSet& dst,
+    int W,
+    int H,
     float normalStrength,
     auto&& evalPixel // (int x, int y, float& outHeight, glm::vec3& outAlbedo, float& outAo, float& outRough, float& outMetal)
   ) {
-    dst.width = W;
-    dst.height = H;
-    dst.albedoRgba.resize(W * H * 4);
-    dst.normalRgba.resize(W * H * 4);
-    dst.ormRgba.resize(W * H * 4);
+    dst.width = static_cast<uint32_t>(W);
+    dst.height = static_cast<uint32_t>(H);
+    dst.albedoRgba.assign(static_cast<size_t>(W) * static_cast<size_t>(H) * 4u, 255);
+    dst.normalRgba.assign(static_cast<size_t>(W) * static_cast<size_t>(H) * 4u, 255);
+    dst.ormRgba.assign(static_cast<size_t>(W) * static_cast<size_t>(H) * 4u, 255);
 
-    std::vector<float> hMap(W * H, 0.5f);
+    std::vector<float> hMap(static_cast<size_t>(W) * static_cast<size_t>(H), 0.5f);
     for (int y = 0; y < H; ++y) {
       for (int x = 0; x < W; ++x) {
         float h = 0.5f, ao = 1.0f, rough = 1.0f, metal = 1.0f;
         glm::vec3 alb(0.95f);
         evalPixel(x, y, h, alb, ao, rough, metal);
-        const size_t idx = static_cast<size_t>(y * W + x);
+        const size_t idx = static_cast<size_t>(y) * static_cast<size_t>(W) + static_cast<size_t>(x);
         hMap[idx] = h;
         dst.albedoRgba[idx * 4 + 0] = toByte(alb.r);
         dst.albedoRgba[idx * 4 + 1] = toByte(alb.g);
@@ -464,10 +703,12 @@ void WeaponSystem3D::generateProceduralTextures(
       for (int x = 0; x < W; ++x) {
         const int xm = (x - 1 + W) % W;
         const int xp = (x + 1) % W;
-        const float dx = (hMap[static_cast<size_t>(y * W + xp)] - hMap[static_cast<size_t>(y * W + xm)]) * normalStrength;
-        const float dy = (hMap[static_cast<size_t>(yp * W + x)] - hMap[static_cast<size_t>(ym * W + x)]) * normalStrength;
+        const float dx = (hMap[static_cast<size_t>(y) * static_cast<size_t>(W) + static_cast<size_t>(xp)] -
+                          hMap[static_cast<size_t>(y) * static_cast<size_t>(W) + static_cast<size_t>(xm)]) * normalStrength;
+        const float dy = (hMap[static_cast<size_t>(yp) * static_cast<size_t>(W) + static_cast<size_t>(x)] -
+                          hMap[static_cast<size_t>(ym) * static_cast<size_t>(W) + static_cast<size_t>(x)]) * normalStrength;
         const glm::vec3 n = glm::normalize(glm::vec3(-dx, -dy, 1.0f));
-        const size_t idx = static_cast<size_t>(y * W + x);
+        const size_t idx = static_cast<size_t>(y) * static_cast<size_t>(W) + static_cast<size_t>(x);
         dst.normalRgba[idx * 4 + 0] = toByte(n.x * 0.5f + 0.5f);
         dst.normalRgba[idx * 4 + 1] = toByte(n.y * 0.5f + 0.5f);
         dst.normalRgba[idx * 4 + 2] = toByte(n.z * 0.5f + 0.5f);
@@ -476,101 +717,262 @@ void WeaponSystem3D::generateProceduralTextures(
     }
   };
 
-  // 0: CNC Endmill-Machined & Bead-Blasted Type-III Hardcoat Anodized Billet Receiver & Slide
+  // -------------------------------------------------------------------------
+  // 0: Type-III hardcoat anodized 7075 billet — bead-blasted satin, faint
+  //    linear brushing, sparse holster polish and handling smears. Amplitudes
+  //    are deliberately low: the old bake had a high-frequency sine that read
+  //    as corduroy fabric rather than machined aluminium.
+  // -------------------------------------------------------------------------
   bakeFromHeight(
     outTextures[static_cast<size_t>(WeaponSurfaceMat::ReceiverAnodized)],
-    4.6f,
+    1024, 1024, 2.45f,
     [&](int x, int y, float& h, glm::vec3& alb, float& ao, float& rough, float& metal) {
       const float fx = static_cast<float>(x);
       const float fy = static_cast<float>(y);
-      const float brushLong = valueNoiseWrap(fx * 0.10f, fy * 1.9f, 64, 101u);
-      const float brushFine = valueNoiseWrap(fx * 0.24f, fy * 4.2f, 128, 203u);
-      // Cyclical CNC endmill pass arcs + smooth anodized bead-blast grain
-      const float cncArc = 0.5f + 0.5f * std::sin((fx * 0.16f + std::sin(fy * 0.04f) * 2.4f) * 1.0f);
-      const float bead = valueNoiseWrap(fx * 0.65f, fy * 0.65f, 128, 307u);
-      // Milled panel groove + holster/operator handling micro-scratches revealing bare 7075 aluminum
-      const int gx = x & 127;
-      const float panelGroove = (gx <= 2 || gx >= 126) ? 1.0f : 0.0f;
-      const float diagA = std::sin((fx * 0.55f + fy * 1.15f) * 0.24f);
-      const float scratch = (diagA > 0.988f && valueNoiseWrap(fx * 0.08f, fy * 0.08f, 32, 409u) > 0.56f) ? 1.0f : 0.0f;
+      const float blast = valueNoiseWrap(fx * 0.85f, fy * 0.85f, 256, 101u);      // bead-blast grain
+      const float blastFine = valueNoiseWrap(fx * 2.60f, fy * 2.60f, 512, 211u);  // micro stipple
+      const float brush = valueNoiseWrap(fx * 0.055f, fy * 2.30f, 128, 307u);     // linear brush
+      const float blotch = valueNoiseWrap(fx * 0.018f, fy * 0.018f, 32, 409u);    // anodize dye mottle
 
-      h = 0.40f + 0.30f * brushLong + 0.16f * brushFine + 0.08f * cncArc + 0.06f * bead
-        - panelGroove * 0.36f - scratch * 0.22f;
-      const float lum = std::clamp(0.80f + 0.15f * brushLong + 0.06f * cncArc + 0.04f * bead
-        - panelGroove * 0.20f + scratch * 0.24f, 0.54f, 1.10f);
-      alb = glm::vec3(lum * 0.98f, lum, lum * 1.02f);
-      ao = std::clamp(0.86f + 0.14f * brushLong - panelGroove * 0.28f - scratch * 0.05f, 0.52f, 1.0f);
-      rough = std::clamp(0.70f + 0.24f * (1.0f - brushLong) - 0.08f * cncArc - scratch * 0.30f, 0.26f, 0.95f);
-      metal = std::min(1.0f, 0.92f + scratch * 0.08f);
+      // Sparse polished wear from holster/rack contact: thin, mostly horizontal
+      const float smearN = valueNoiseWrap(fx * 0.09f, fy * 0.62f, 128, 601u);
+      const float smear = smoothstep01(0.74f, 0.93f, smearN) * smoothstep01(0.35f, 0.62f, blotch);
+      // A couple of deep machining witness lines per tile
+      const float lineNoise = valueNoiseWrap(fx * 0.004f, fy * 0.31f, 64, 733u);
+      const float witness = smoothstep01(0.958f, 0.990f, lineNoise);
+      // fly-cutter face-mill arcs sweeping across the receiver flank
+      const float arcs = 0.5f + 0.5f * std::sin((fy * 0.055f + std::sin(fx * 0.010f) * 3.1f) * 6.2831853f);
+      const float arcRelief = 0.045f * (arcs - 0.5f);
+
+      h = 0.50f + 0.055f * blast + 0.035f * blastFine + 0.030f * brush
+        + arcRelief - 0.13f * witness - 0.02f * smear;
+
+      const float tone = 0.885f + 0.055f * blast + 0.030f * brush + 0.05f * (blotch - 0.5f)
+                       + 0.030f * (arcs - 0.5f);
+      alb = glm::vec3(tone * 0.98f, tone * 0.995f, tone * 1.02f);
+      alb = glm::mix(alb, glm::vec3(1.12f, 1.13f, 1.14f), smear * 0.75f);          // bare aluminum polish
+      alb = glm::mix(alb, glm::vec3(0.62f, 0.63f, 0.65f), witness * 0.45f);
+      ao = std::clamp(0.88f + 0.12f * blast - witness * 0.30f, 0.48f, 1.0f);
+      rough = std::clamp(0.295f + 0.10f * (blast - 0.5f) + 0.05f * (arcs - 0.5f)
+                         - smear * 0.13f + witness * 0.14f, 0.11f, 0.50f);
+      metal = std::min(1.0f, 0.95f + smear * 0.05f);
     }
   );
 
-  // 1: Custom Laser-Stippled Fiberglass-Reinforced Tactical Polymer (Grip, Stock, Handguard, PMAG)
+  // -------------------------------------------------------------------------
+  // 1: Glass-filled nylon furniture — crisp laser stipple lattice with a
+  //    satin mold finish between cells (matte, low metallic, no sheen spikes).
+  // -------------------------------------------------------------------------
   bakeFromHeight(
     outTextures[static_cast<size_t>(WeaponSurfaceMat::TacticalStipple)],
-    6.2f,
+    512, 512, 3.4f,
     [&](int x, int y, float& h, glm::vec3& alb, float& ao, float& rough, float& metal) {
-      // Crisp staggered hexagonal honeycomb laser-stipple lattice (32x32 smooth 16px cells across 512x512)
-      const float cellSz = 16.0f;
+      const float cellSz = 32.0f;
       const int row = static_cast<int>(std::floor(static_cast<float>(y) / cellSz));
       const float fx = static_cast<float>(x) / cellSz + ((row & 1) ? 0.5f : 0.0f);
       const float fy = static_cast<float>(y) / cellSz;
       const float cx = fx - std::floor(fx) - 0.5f;
       const float cy = fy - std::floor(fy) - 0.5f;
       const float r = std::sqrt(cx * cx + cy * cy);
-      // Smooth laser-melted center pit surrounded by raised tactile ridge rim!
-      const float ridge = std::clamp((r - 0.17f) / 0.25f, 0.0f, 1.0f);
-      const float micro = valueNoiseWrap(x * 0.45f, y * 0.45f, 128, 521u);
-      const float macroMold = valueNoiseWrap(x * 0.06f, y * 0.06f, 32, 811u);
+      const float pit = 1.0f - smoothstep01(0.10f, 0.30f, r);            // laser-melted stipple pit
+      const float ridge = 1.0f - pit;
+      const float micro = valueNoiseWrap(x * 0.9f, y * 0.9f, 256, 521u);
+      const float mold = valueNoiseWrap(x * 0.045f, y * 0.045f, 32, 811u);   // mold-flow mottle
 
-      h = 0.16f + 0.74f * ridge + 0.10f * micro;
-      const float lum = 0.64f + 0.32f * ridge + 0.05f * (macroMold - 0.5f) + 0.04f * micro;
-      alb = glm::vec3(lum, lum * 0.995f, lum * 0.985f);
-      ao = std::clamp(0.52f + 0.48f * ridge, 0.48f, 1.0f);
-      rough = std::clamp(0.84f + 0.12f * (1.0f - ridge), 0.72f, 0.98f);
-      // True matte nylon/polymer ORM (low metallic channel so polymer strongly contrasts against gunmetal!)
-      metal = 0.14f + 0.10f * ridge;
+      h = 0.42f + 0.34f * ridge + 0.05f * micro;
+      const float tone = 0.760f + 0.090f * ridge + 0.05f * (mold - 0.5f) + 0.03f * micro;
+      alb = glm::vec3(tone, tone * 0.99f, tone * 0.96f);       // warm black glass-filled nylon
+      ao = std::clamp(0.55f + 0.45f * ridge, 0.45f, 1.0f);
+      rough = std::clamp(0.78f + 0.14f * (1.0f - ridge), 0.62f, 0.96f);
+      metal = 0.03f + 0.02f * ridge;
     }
   );
 
-  // 2: Lathe-Turned Fluted Match Steel & Diamond-Knurled Hardware
+  // -------------------------------------------------------------------------
+  // 2: Lathe-turned & ground ordnance steel: fine circumferential tool marks,
+  //    a polished knurl band and a glassy lapped section for the muzzle.
+  // -------------------------------------------------------------------------
   bakeFromHeight(
     outTextures[static_cast<size_t>(WeaponSurfaceMat::MachinedBarrel)],
-    4.8f,
+    1024, 1024, 2.05f,
     [&](int x, int y, float& h, glm::vec3& alb, float& ao, float& rough, float& metal) {
-      const float u = static_cast<float>(x) / static_cast<float>(W);
-      const float v = static_cast<float>(y) / static_cast<float>(H);
-      const float latheRings = 0.5f + 0.5f * std::sin(u * kTwoPi * 56.0f);
-      const float knurlA = std::abs(std::sin((u + v) * kTwoPi * 24.0f));
-      const float knurlB = std::abs(std::sin((u - v) * kTwoPi * 24.0f));
-      const float knurl = knurlA * knurlB;
-      const float grain = valueNoiseWrap(x * 0.35f, y * 0.35f, 128, 733u);
+      const float u = static_cast<float>(x) / 1024.0f;
+      const float v = static_cast<float>(y) / 1024.0f;
+      // turning rings (very fine but soft), plus a slow feed-rate wander
+      const float wander = valueNoiseWrap(v * 3.0f, u * 0.5f, 64, 191u);
+      const float turn = 0.5f + 0.5f * std::sin(v * kTwoPi * 128.0f + wander * 2.2f);
+      // knurl band: diamond checkering only across part of the tile
+      const float bandMask = smoothstep01(0.10f, 0.16f, u) * (1.0f - smoothstep01(0.34f, 0.42f, u));
+      const float knurl = std::abs(std::sin((u + v) * kTwoPi * 26.0f)) * std::abs(std::sin((u - v) * kTwoPi * 26.0f));
+      const float grain = valueNoiseWrap(x * 0.55f, y * 0.55f, 256, 733u);
 
-      h = 0.26f + 0.40f * latheRings + 0.26f * knurl + 0.08f * grain;
-      const float lum = 0.74f + 0.20f * latheRings + 0.08f * knurl + 0.04f * grain;
-      alb = glm::vec3(lum * 0.98f, lum, lum * 1.03f);
-      ao = std::clamp(0.66f + 0.34f * h, 0.54f, 1.0f);
-      rough = std::clamp(0.58f + 0.26f * (1.0f - latheRings) - 0.08f * knurl, 0.24f, 0.88f);
-      metal = 0.98f;
+      h = 0.46f + 0.075f * turn + 0.22f * knurl * bandMask + 0.03f * grain;
+      const float tone = 0.930f + 0.045f * turn + 0.035f * knurl * bandMask + 0.02f * grain;
+      alb = glm::vec3(tone * 0.99f, tone, tone * 1.012f);      // bright ordnance steel
+      ao = std::clamp(0.78f + 0.22f * (0.4f + 0.6f * turn) - 0.10f * knurl * bandMask, 0.55f, 1.0f);
+      rough = std::clamp(0.185f + 0.075f * (1.0f - turn) + 0.10f * knurl * bandMask, 0.11f, 0.44f);
+      metal = 1.0f;
     }
   );
 
-  // 3: Multi-Coated Sapphire Reflex/Scope Lens & Reticle
+  // -------------------------------------------------------------------------
+  // 3: Multi-coated sapphire reflex/scope lens & reticle
+  // -------------------------------------------------------------------------
   bakeFromHeight(
     outTextures[static_cast<size_t>(WeaponSurfaceMat::OpticGlass)],
-    3.2f,
+    256, 256, 3.2f,
     [&](int x, int y, float& h, glm::vec3& alb, float& ao, float& rough, float& metal) {
-      const float nx = (static_cast<float>(x) / static_cast<float>(W)) * 2.0f - 1.0f;
-      const float ny = (static_cast<float>(y) / static_cast<float>(H)) * 2.0f - 1.0f;
+      const float nx = (static_cast<float>(x) / 256.0f) * 2.0f - 1.0f;
+      const float ny = (static_cast<float>(y) / 256.0f) * 2.0f - 1.0f;
       const float r2 = std::min(1.0f, nx * nx + ny * ny);
       const float coatRing = 0.04f * std::sin(std::sqrt(r2) * kTwoPi * 6.0f);
       h = 0.88f - 0.42f * r2 + coatRing;
       alb = glm::mix(glm::vec3(0.94f, 0.99f, 1.0f), glm::vec3(0.70f, 0.86f, 0.98f), r2);
       ao = 1.0f;
-      rough = 0.22f;
+      rough = 0.20f;
       metal = 0.38f;
     }
   );
+
+  // -------------------------------------------------------------------------
+  // 4..8: Laser-engraved identification plates — one per firearm, each with its
+  //       own model line, serial number, proof mark and data-matrix stamp.
+  // -------------------------------------------------------------------------
+  struct PlateSpec {
+    WeaponSurfaceMat mat;
+    const char* line1;
+    const char* line2;
+    const char* serial;
+    const char* line4;
+    const char* line5;
+    uint32_t dmSeed;
+  };
+  const PlateSpec kPlates[5] = {
+    {WeaponSurfaceMat::SerialEngravedPistol,
+     "WESTGATE ARMORY",
+     "MOD. APEX P226-SD",
+     "SN AP-01188W",
+     "CAL 9x19MM PARA",
+     "HPT / MPI PROOFED   LOT 12-A", 0x4f21u},
+    {WeaponSurfaceMat::SerialEngravedCarbine,
+     "WESTGATE ARMORY",
+     "MOD. VANGUARD M4A1-S",
+     "SN WG-00214W",
+     "CAL 5.56x45MM NATO",
+     "HPT / MPI PROOFED   LOT 44-B", 0x91fa27u},
+    {WeaponSurfaceMat::SerialEngravedSmg,
+     "WESTGATE ARMORY",
+     "MOD. SPECTRE MP5-SD",
+     "SN SP-00436W",
+     "CAL 4.6x30MM HK",
+     "HPT PROOFED   LOT 07-C", 0x7713u},
+    {WeaponSurfaceMat::SerialEngravedShotgun,
+     "WESTGATE ARMORY",
+     "MOD. BREACHER M1014",
+     "SN BR-00902W",
+     "CAL 12GA 2.75-3IN",
+     "PROOF TESTED 1325 BAR   LOT 31-D", 0x2ba9u},
+    {WeaponSurfaceMat::SerialEngravedDmr,
+     "WESTGATE ARMORY",
+     "MOD. SR-25 MATCH",
+     "SN SR-00157W",
+     "CAL 7.62x51MM NATO",
+     "HPT / MPI PROOFED   LOT 63-F", 0x5cd1u},
+  };
+
+  constexpr int PW = 1024;
+  constexpr int PH = 400;
+  for (const auto& spec : kPlates) {
+    std::vector<uint8_t> stroke(static_cast<size_t>(PW) * PH, 0);
+    std::vector<uint8_t> plate(static_cast<size_t>(PW) * PH, 0);
+
+    // plate body + double engraved border
+    stampRect(plate, PW, PH, 6, 6, PW - 6, PH - 6, 255);
+    for (int i = 0; i < 2; ++i) {
+      const int inset = 14 + i * 5;
+      stampRect(stroke, PW, PH, inset, inset, PW - inset, inset + 2, 255);
+      stampRect(stroke, PW, PH, inset, PH - inset - 2, PW - inset, PH - inset, 255);
+      stampRect(stroke, PW, PH, inset, inset, inset + 2, PH - inset, 255);
+      stampRect(stroke, PW, PH, PW - inset - 2, inset, PW - inset, PH - inset, 255);
+    }
+
+    stampScrew(stroke, PW, PH, 40, 40, 13, 0);
+    stampScrew(stroke, PW, PH, PW - 40, 40, 13, 1);
+    stampScrew(stroke, PW, PH, 40, PH - 40, 13, 1);
+    stampScrew(stroke, PW, PH, PW - 40, PH - 40, 13, 0);
+
+    stampText(stroke, PW, PH, 66, 34, 6, spec.line1);
+    stampText(stroke, PW, PH, 66, 92, 5, spec.line2);
+    stampText(stroke, PW, PH, 66, 146, 10, spec.serial);
+    stampText(stroke, PW, PH, 66, 244, 5, spec.line4);
+    stampText(stroke, PW, PH, 66, 300, 4, spec.line5);
+    {
+      const size_t plateIdx = static_cast<size_t>(&spec - &kPlates[0]);
+      const std::string& code = gPlateBuildCodes[plateIdx];
+      if (!code.empty()) {
+        std::string line = std::string("BUILD ") + code + "   WESTGATE TACTICAL SYSTEMS  BAY CITY";
+        stampText(stroke, PW, PH, 66, 346, 3, line.c_str());
+      } else {
+        stampText(stroke, PW, PH, 66, 346, 3, "WESTGATE TACTICAL SYSTEMS INC  BAY CITY");
+      }
+    }
+    stampDataMatrix(stroke, PW, PH, 852, 296, 14, 7, spec.dmSeed);
+
+    // proof mark: star inside a ring
+    for (int a = 0; a < 1440; ++a) {
+      const float t = static_cast<float>(a) * (kPi / 720.0f);
+      const int px = 908 + static_cast<int>(std::cos(t) * 62.0f);
+      const int py = 300 + static_cast<int>(std::sin(t) * 62.0f);
+      for (int dy = 0; dy < 2; ++dy) {
+        for (int dx = 0; dx < 2; ++dx) {
+          if (px + dx >= 0 && px + dx < PW && py + dy >= 0 && py + dy < PH) {
+            stroke[static_cast<size_t>(py + dy) * PW + px + dx] = 255;
+          }
+        }
+      }
+    }
+    stampText(stroke, PW, PH, 886, 282, 6, "*");
+
+    bakeFromHeight(
+      outTextures[static_cast<size_t>(spec.mat)],
+      PW, PH, 2.6f,
+      [&](int x, int y, float& h, glm::vec3& alb, float& ao, float& rough, float& metal) {
+        const size_t idx = static_cast<size_t>(y) * PW + static_cast<size_t>(x);
+        const bool onPlate = plate[idx] != 0;
+        const bool onStroke = stroke[idx] != 0;
+        const bool edgeShadow =
+          (x > 1 && stroke[idx - 2] != 0) || (y > 2 && stroke[idx - 2 * PW] != 0);
+        const float grain = valueNoiseWrap(static_cast<float>(x) * 0.7f, static_cast<float>(y) * 0.7f, 256, 97u);
+        const float brush = valueNoiseWrap(static_cast<float>(x) * 0.04f, static_cast<float>(y) * 2.1f, 128, 331u);
+        const float scratchN = valueNoiseWrap(static_cast<float>(x) * 0.20f, static_cast<float>(y) * 0.05f, 256, 517u);
+
+        float tone = onPlate ? 0.395f : 0.330f;
+        tone += 0.035f * (grain - 0.5f) + 0.030f * (brush - 0.5f);
+        alb = glm::vec3(tone * 0.98f, tone, tone * 1.02f);
+        h = 0.56f + 0.05f * grain + 0.03f * brush;
+        ao = 0.92f;
+        rough = onPlate ? 0.34f : 0.38f;
+        metal = 1.0f;
+
+        if (scratchN > 0.965f) {           // handling scratches across the plate
+          alb = glm::vec3(0.78f, 0.79f, 0.81f);
+          rough = 0.20f;
+        }
+        if (onStroke) {
+          // laser ablation exposes bright bare aluminum inside a recessed groove
+          alb = glm::vec3(1.320f, 1.335f, 1.350f);   // bright ablated aluminum
+          h -= 0.10f;
+          ao = 0.74f;
+          rough = 0.30f;
+          if (edgeShadow) {
+            alb *= 0.52f;
+            h -= 0.05f;
+            ao = 0.55f;
+          }
+        }
+      }
+    );
+  }
 }
 
 void WeaponSystem3D::generateAllPartMeshes(
@@ -622,6 +1024,14 @@ void WeaponSystem3D::generateAllPartMeshes(
     b.addChamferBox({0.0f, 0.066f, -0.016f}, {0.016f, 0.009f, 0.012f}, 0.0015f); // rear tritium sight
     b.addChamferBox({0.0f, 0.066f, 0.152f}, {0.005f, 0.009f, 0.010f}, 0.0012f);  // front sight blade
     b.addPicatinnyRail(0.015f, 0.092f, 0.145f, 0.022f);
+    // --- mechanical detail kit -------------------------------------------------
+    b.addCylinderAxis({0.0f, 0.048f, 0.150f}, {1.0f, 0.0f, 0.0f}, 0.0018f, 0.0018f, 0.031f, 10, 30.0f, 0.92f); // slide roll pin
+    b.addCylinderAxis({0.0f, -0.030f, 0.020f}, {1.0f, 0.0f, 0.0f}, 0.0016f, 0.0016f, 0.030f, 10, 30.0f, 0.92f); // hammer pin
+    b.addHexBolt({0.0158f, 0.030f, 0.030f}, {1.0f, 0.0f, 0.0f}, 0.0020f, 0.0018f, 1.08f);  // takedown lever screw
+    b.addHexBolt({0.0158f, 0.008f, 0.052f}, {1.0f, 0.0f, 0.0f}, 0.0015f, 0.0014f, 1.04f);  // trigger pin
+    b.addCylinderZ({0.0f, 0.048f, 0.196f}, 0.0076f, 0.0066f, 0.006f, 18, true, 24.0f, 0.86f);  // muzzle crown
+    b.addCylinderZ({0.0f, 0.048f, 0.190f}, 0.0054f, 0.0054f, 0.005f, 14, true, 26.0f, 0.42f);  // recessed bore
+    b.addHexBolt({0.0f, 0.070f, -0.004f}, {0.0f, 1.0f, 0.0f}, 0.0015f, 0.0012f, 1.02f);    // rear sight clamp screw
   }
 
   // =========================================================================
@@ -666,6 +1076,30 @@ void WeaponSystem3D::generateAllPartMeshes(
     b.addChamferBox({ 0.022f, 0.048f, 0.088f}, {0.005f, 0.018f, 0.014f}, 0.0015f); // bolt catch paddle (left)
     b.addChamferBox({0.0f, 0.075f, -0.032f}, {0.036f, 0.011f, 0.024f}, 0.003f); // T-charging handle
     b.addChamferBox({0.0f, 0.012f, 0.058f}, {0.006f, 0.022f, 0.006f}, 0.0015f, 0.25f); // trigger
+    // --- mechanical detail kit -------------------------------------------------
+    // cross pins through the lower receiver (hammer, trigger, takedown)
+    b.addCylinderAxis({0.0f, 0.026f, 0.152f}, {1.0f, 0.0f, 0.0f}, 0.0028f, 0.0028f, 0.0435f, 12, 28.0f, 0.95f);
+    b.addCylinderAxis({0.0f, 0.024f, 0.021f}, {1.0f, 0.0f, 0.0f}, 0.0030f, 0.0030f, 0.0435f, 12, 28.0f, 0.95f);
+    b.addCylinderAxis({0.0f, 0.030f, 0.128f}, {1.0f, 0.0f, 0.0f}, 0.0022f, 0.0022f, 0.0430f, 10, 28.0f, 0.92f);
+    // socket-head cap screws clamping the free-float handguard
+    for (int i = 0; i < 4; ++i) {
+      const float sy = (i & 1) ? 0.062f : 0.046f;
+      b.addHexBolt({0.0245f, sy, 0.225f + static_cast<float>(i) * 0.058f}, {1.0f, 0.0f, 0.0f}, 0.0022f, 0.0020f, 1.12f);
+    }
+    b.addHexBolt({0.0224f, 0.030f, 0.006f}, {1.0f, 0.0f, 0.0f}, 0.0018f, 0.0016f, 1.06f);  // mag release pivot
+    b.addHexBolt({0.0224f, 0.048f, 0.096f}, {1.0f, 0.0f, 0.0f}, 0.0018f, 0.0016f, 1.06f);  // bolt catch pin
+    // QD anti-rotation sling socket at the receiver/stock junction
+    b.addCylinderAxis({0.0238f, 0.050f, -0.068f}, {1.0f, 0.0f, 0.0f}, 0.0052f, 0.0050f, 0.0062f, 16, 26.0f, 0.94f);
+    b.addCylinderAxis({0.0262f, 0.050f, -0.068f}, {1.0f, 0.0f, 0.0f}, 0.0030f, 0.0030f, 0.0040f, 12, 26.0f, 0.30f);
+    // ejection port hinge rod + brass deflector rivet
+    b.addCylinderAxis({-0.0226f, 0.056f, 0.060f}, {0.0f, 1.0f, 0.0f}, 0.0012f, 0.0012f, 0.062f, 8, 30.0f, 0.90f);
+    b.addCylinderAxis({-0.0290f, 0.060f, 0.045f}, {1.0f, 0.0f, 0.0f}, 0.0020f, 0.0018f, 0.0030f, 10, 30.0f, 0.88f);
+    // muzzle: crown chamfer, thread relief groove and a bright recessed bore
+    b.addCylinderZ({0.0f, 0.055f, 0.5705f}, 0.0109f, 0.0101f, 0.005f, 20, true, 24.0f, 0.88f);
+    b.addCylinderZ({0.0f, 0.055f, 0.5655f}, 0.0093f, 0.0093f, 0.004f, 18, false, 26.0f, 0.42f);
+    b.addCylinderZ({0.0f, 0.055f, 0.5560f}, 0.0062f, 0.0062f, 0.004f, 14, true, 28.0f, 0.30f);
+    // gas block roll pin + sling loop under the stock
+    b.addCylinderAxis({0.0f, 0.060f, 0.458f}, {0.0f, 1.0f, 0.0f}, 0.0011f, 0.0011f, 0.032f, 8, 30.0f, 0.86f);
   }
 
   // =========================================================================
@@ -692,6 +1126,14 @@ void WeaponSystem3D::generateAllPartMeshes(
     b.addCylinderZ({ 0.022f, 0.064f, 0.215f}, 0.005f, 0.005f, 0.018f, 12); // left MP5 cocking handle knob
     b.addChamferBox({ 0.021f, 0.032f, 0.022f}, {0.005f, 0.008f, 0.022f}, 0.0015f); // ambidextrous fire selector
     b.addChamferBox({0.0f, 0.012f, 0.050f}, {0.006f, 0.022f, 0.006f}, 0.0015f, 0.22f);
+    // --- mechanical detail kit -------------------------------------------------
+    b.addCylinderAxis({0.0f, 0.026f, 0.168f}, {1.0f, 0.0f, 0.0f}, 0.0026f, 0.0026f, 0.0400f, 12, 28.0f, 0.94f);
+    b.addCylinderAxis({0.0244f, 0.050f, -0.092f}, {1.0f, 0.0f, 0.0f}, 0.0046f, 0.0044f, 0.0060f, 14, 26.0f, 0.92f); // stock rod cap
+    b.addHexBolt({0.0230f, 0.036f, 0.084f}, {1.0f, 0.0f, 0.0f}, 0.0019f, 0.0017f, 1.06f);
+    b.addHexBolt({0.0230f, 0.056f, 0.128f}, {1.0f, 0.0f, 0.0f}, 0.0019f, 0.0017f, 1.06f);
+    b.addCylinderAxis({0.0f, 0.070f, 0.150f}, {0.0f, 1.0f, 0.0f}, 0.0022f, 0.0022f, 0.0140f, 12, 28.0f, 0.90f); // rear sight drum
+    b.addCylinderZ({0.0f, 0.052f, 0.3695f}, 0.0116f, 0.0108f, 0.0050f, 20, true, 24.0f, 0.88f);
+    b.addCylinderZ({0.0f, 0.052f, 0.3640f}, 0.0072f, 0.0072f, 0.0040f, 14, true, 28.0f, 0.34f);
   }
 
   // =========================================================================
@@ -723,6 +1165,15 @@ void WeaponSystem3D::generateAllPartMeshes(
     b.addCylinderZ({-0.028f, 0.054f, 0.145f}, 0.0055f, 0.0065f, 0.022f, 12); // oversized combat bolt knob (right)
     b.addRingZ({0.0f, 0.088f, 0.012f}, 0.0075f, 0.002f, 16, 6); // ghost-ring rear aperture
     b.addChamferBox({0.0f, 0.074f, 0.618f}, {0.014f, 0.016f, 0.016f}, 0.002f); // winged front post
+    // --- mechanical detail kit -------------------------------------------------
+    b.addCylinderZ({0.0f, 0.026f, 0.6160f}, 0.0126f, 0.0118f, 0.0080f, 18, true, 24.0f, 0.90f); // magazine cap
+    b.addCylinderAxis({0.0f, 0.026f, 0.6020f}, {0.0f, 1.0f, 0.0f}, 0.0013f, 0.0013f, 0.0200f, 8, 30.0f, 0.84f); // cap detent
+    b.addCylinderZ({0.0f, 0.056f, 0.6430f}, 0.0128f, 0.0120f, 0.0050f, 20, true, 24.0f, 0.88f);   // muzzle crown
+    b.addCylinderZ({0.0f, 0.056f, 0.6380f}, 0.0096f, 0.0096f, 0.0050f, 16, true, 26.0f, 0.28f);   // bore
+    b.addCylinderAxis({0.0f, 0.056f, 0.6320f}, {0.0f, 1.0f, 0.0f}, 0.0012f, 0.0012f, 0.0170f, 8, 30.0f, 1.35f); // front bead
+    b.addHexBolt({0.0250f, 0.046f, 0.100f}, {1.0f, 0.0f, 0.0f}, 0.0020f, 0.0018f, 1.08f);
+    b.addHexBolt({0.0250f, 0.046f, 0.160f}, {1.0f, 0.0f, 0.0f}, 0.0020f, 0.0018f, 1.08f);
+    b.addCylinderAxis({0.0f, 0.028f, 0.170f}, {1.0f, 0.0f, 0.0f}, 0.0026f, 0.0026f, 0.0440f, 12, 28.0f, 0.94f);  // trigger group pin
   }
 
   // =========================================================================
@@ -758,6 +1209,19 @@ void WeaponSystem3D::generateAllPartMeshes(
     b.addCylinderZ({-0.024f, 0.018f, 0.485f}, 0.0055f, 0.0050f, 0.155f, 12);
     b.addCylinderZ({ 0.024f, 0.018f, 0.485f}, 0.0055f, 0.0050f, 0.155f, 12);
     b.addChamferBox({0.0f, 0.012f, 0.058f}, {0.006f, 0.022f, 0.006f}, 0.0015f, 0.20f);
+    // --- mechanical detail kit -------------------------------------------------
+    b.addCylinderAxis({0.0f, 0.028f, 0.188f}, {1.0f, 0.0f, 0.0f}, 0.0030f, 0.0030f, 0.0470f, 12, 28.0f, 0.95f);
+    b.addCylinderAxis({0.0f, 0.026f, 0.040f}, {1.0f, 0.0f, 0.0f}, 0.0030f, 0.0030f, 0.0470f, 12, 28.0f, 0.95f);
+    for (int i = 0; i < 4; ++i) {
+      const float sy = (i & 1) ? 0.064f : 0.048f;
+      b.addHexBolt({0.0245f, sy, 0.265f + static_cast<float>(i) * 0.075f}, {1.0f, 0.0f, 0.0f}, 0.0022f, 0.0020f, 1.12f);
+    }
+    b.addCylinderAxis({0.0236f, 0.050f, -0.062f}, {1.0f, 0.0f, 0.0f}, 0.0052f, 0.0050f, 0.0062f, 16, 26.0f, 0.94f);
+    b.addCylinderZ({0.0f, 0.056f, 0.7205f}, 0.0121f, 0.0110f, 0.0060f, 20, true, 24.0f, 0.88f);   // match crown
+    b.addCylinderZ({0.0f, 0.056f, 0.7150f}, 0.0090f, 0.0090f, 0.0050f, 16, true, 26.0f, 0.28f);   // bore
+    b.addCylinderAxis({-0.0240f, 0.018f, 0.4050f}, {1.0f, 0.0f, 0.0f}, 0.0058f, 0.0054f, 0.0080f, 14, 26.0f, 0.90f); // bipod feet
+    b.addCylinderAxis({ 0.0240f, 0.018f, 0.4050f}, {1.0f, 0.0f, 0.0f}, 0.0058f, 0.0054f, 0.0080f, 14, 26.0f, 0.90f);
+    b.addHexBolt({0.0f, 0.098f, -0.120f}, {0.0f, 1.0f, 0.0f}, 0.0020f, 0.0016f, 1.05f);          // cheek riser screw
   }
 
   // =========================================================================
@@ -885,6 +1349,24 @@ void WeaponSystem3D::generateAllPartMeshes(
   // =========================================================================
   // 9. MODULAR MAGAZINES (Curved Ribbed PMAG & 50-Round Drum)
   // =========================================================================
+  // =========================================================================
+  // 8. LASER-ENGRAVED RECEIVER IDENTIFICATION PLATE (serial / model / caliber)
+  // =========================================================================
+  {
+    const WeaponMeshPartId plateIds[5] = {
+      WeaponMeshPartId::Detail_SerialPlate_Pistol, WeaponMeshPartId::Detail_SerialPlate_Carbine,
+      WeaponMeshPartId::Detail_SerialPlate_Smg, WeaponMeshPartId::Detail_SerialPlate_Shotgun,
+      WeaponMeshPartId::Detail_SerialPlate_Dmr};
+    const WeaponSurfaceMat plateMats[5] = {
+      WeaponSurfaceMat::SerialEngravedPistol, WeaponSurfaceMat::SerialEngravedCarbine,
+      WeaponSurfaceMat::SerialEngravedSmg, WeaponSurfaceMat::SerialEngravedShotgun,
+      WeaponSurfaceMat::SerialEngravedDmr};
+    for (int i = 0; i < 5; ++i) {
+      auto b = initPart(plateIds[i], plateMats[i]);
+      b.addSerialPlate(0.0008f, 1.0f, 1.0f);   // canonical 1x1 quad, scaled per weapon instance
+    }
+  }
+
   {
     auto b = initPart(WeaponMeshPartId::Mag_Curved, WeaponSurfaceMat::TacticalStipple);
     b.addChamferBox({0.0f, 0.018f, 0.0f}, {0.026f, 0.085f, 0.060f}, 0.004f);
@@ -893,6 +1375,12 @@ void WeaponSystem3D::generateAllPartMeshes(
       b.addChamferBox({0.0f, -0.015f - i * 0.020f, 0.002f + i * 0.003f}, {0.0285f, 0.006f, 0.062f}, 0.0015f, -0.12f, 16.0f, 0.85f);
     }
     b.addChamferBox({0.0f, -0.094f, 0.018f}, {0.030f, 0.014f, 0.066f}, 0.003f, -0.16f, 14.0f, 0.78f); // Ranger floorplate
+    // witness holes down the spine + baseplate catch
+    for (int i = 0; i < 4; ++i) {
+      b.addCylinderAxis({0.0148f, -0.006f - static_cast<float>(i) * 0.021f, 0.006f + static_cast<float>(i) * 0.003f},
+                        {1.0f, 0.0f, 0.0f}, 0.0026f, 0.0026f, 0.0030f, 10, 30.0f, 0.30f);
+    }
+    b.addCylinderAxis({0.0f, -0.100f, 0.020f}, {0.0f, 1.0f, 0.0f}, 0.0024f, 0.0024f, 0.0100f, 10, 30.0f, 0.92f);
   }
   {
     auto b = initPart(WeaponMeshPartId::Mag_Drum, WeaponSurfaceMat::MachinedBarrel);
@@ -1271,7 +1759,9 @@ void WeaponSystem3D::appendAssembledWeapon(
   // Enforce authentic three-material gunsmith contrast:
   // 1) Anodized billet receiver: satin metallic sheen so CNC brush/scratches & bevels pop
   if (w.bodyFinish == WeaponFinishKind::Obsidian) {
-    bodyCol = glm::max(bodyCol * 1.45f, glm::vec3(0.32f, 0.35f, 0.40f)); // Type-III hardcoat gunmetal slate
+    // Neutral gunmetal, not slate blue: anodized aluminium reflects the sky, it
+    // should not carry a blue tint of its own.
+    bodyCol = glm::max(bodyCol * 1.55f, glm::vec3(0.365f, 0.370f, 0.378f));
   }
   bodyRough = std::clamp(bodyRough * 0.86f, 0.16f, 0.46f);
   bodyMetal = std::clamp(bodyMetal, 0.78f, 0.96f);
@@ -1351,13 +1841,22 @@ void WeaponSystem3D::appendAssembledWeapon(
   pushPart(accId, {0.0f, 0.0f, 0.0f}, {1.0f, 1.0f, 1.0f}, accCol, accRough, accMetal);
   pushPart(hwId, {0.0f, 0.0f, 0.0f}, {1.0f, 1.0f, 1.0f}, hwCol, hwRough, hwMetal);
 
-  // Custom Laser-Engraved Receiver Serial Plate (visible in 1st-person viewmodel & Gunsmith Studio)
-  if (!w.serialTag.empty()) {
-    const glm::vec3 plateCol = (w.bodyFinish == WeaponFinishKind::Gold)
-      ? glm::vec3(0.14f, 0.14f, 0.16f)
-      : glm::vec3(0.86f, 0.74f, 0.42f);
-    const glm::vec3 plateLocal(isPistol ? -0.0145f : -0.0205f, isPistol ? 0.036f : 0.044f, (isPistol ? 0.035f : 0.055f) + slideKickZ);
-    pushPart(WeaponMeshPartId::Optic_Lens, plateLocal, glm::vec3(0.06f, 0.30f, 1.35f), plateCol, 0.22f, 0.94f);
+  // Laser-engraved receiver identification plate: unique serial, model line,
+  // caliber, proof mark and data-matrix stamp per firearm, on the left flank.
+  {
+    struct PlateAnchor { WeaponMeshPartId part; float x, y, z, h, len; };
+    PlateAnchor pa = {WeaponMeshPartId::Detail_SerialPlate_Carbine, 0.0207f, 0.030f, 0.062f, 0.0205f, 0.0540f};
+    if (w.id == "pistol" || w.id == "pistol_sd") {
+      pa = {WeaponMeshPartId::Detail_SerialPlate_Pistol, 0.0137f, 0.0258f, 0.048f, 0.0128f, 0.0345f};
+    } else if (w.id == "smg") {
+      pa = {WeaponMeshPartId::Detail_SerialPlate_Smg, 0.0207f, 0.0490f, 0.098f, 0.0190f, 0.0500f};
+    } else if (w.id == "shotgun") {
+      pa = {WeaponMeshPartId::Detail_SerialPlate_Shotgun, 0.0227f, 0.0470f, 0.104f, 0.0205f, 0.0540f};
+    } else if (w.id == "dmr") {
+      pa = {WeaponMeshPartId::Detail_SerialPlate_Dmr, 0.0219f, 0.0300f, 0.082f, 0.0205f, 0.0540f};
+    }
+    pushPart(pa.part, {pa.x, pa.y, pa.z + (isPistol ? slideKickZ : 0.0f)},
+             glm::vec3(1.0f, pa.h, pa.len), glm::vec3(0.92f, 0.92f, 0.94f), 0.34f, 0.96f);
   }
 
   // Modular Magazine(s): renders both the tumbling gravity-dropped spent mag AND the fresh mag locked in Julian's left hand!
@@ -1473,6 +1972,16 @@ void WeaponSystem3D::appendAssembledWeapon(
     pushPart(WeaponMeshPartId::Optic_Lens, optBase + glm::vec3(0.0f, axisY, fLensZ), glm::vec3(lensScale), {0.16f, 0.42f, 0.56f}, 0.08f, 0.35f, 0.25f);
     pushPart(WeaponMeshPartId::Optic_Lens, optBase + glm::vec3(0.0f, axisY, bLensZ), glm::vec3(lensScale * 0.85f), {0.12f, 0.32f, 0.44f}, 0.08f, 0.35f, 0.18f);
     pushPart(WeaponMeshPartId::Optic_Reticle, optBase + glm::vec3(0.0f, axisY, 0.0f), glm::vec3(os), retCol, 0.10f, 0.0f, 4.5f);
+  }
+
+  if (std::getenv("WESTGATE_WEAPON_DUMP")) {
+    for (const auto& inst : outInstances) {
+      if (inst.scale.x > 0.02f || inst.scale.y > 0.06f) {
+        std::fprintf(stderr, "[wep] part=%d pos=(%.3f,%.3f,%.3f) scale=(%.3f,%.3f,%.3f)\n",
+                     static_cast<int>(inst.part), inst.pos.x, inst.pos.y, inst.pos.z,
+                     inst.scale.x, inst.scale.y, inst.scale.z);
+      }
+    }
   }
 }
 
