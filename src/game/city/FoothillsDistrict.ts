@@ -214,7 +214,7 @@ function buildWestgateHillSign(chunk: CityChunk, terrainAt: TerrainHeightFn): vo
       addBar(lx, midY - 0.8, z, 6.2, 2.0);
     }
 
-    addLodBox(chunk, lx, gy + 2.0, z, 11, 14.5, 2.5, 0xf1f5f9);
+    addLodBox(chunk, lx, gy + 2.0, z, 11, 14.5, 2.5, 0xf1f5f9, 0, "scenery");
   }
 }
 

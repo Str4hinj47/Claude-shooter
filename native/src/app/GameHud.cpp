@@ -342,7 +342,7 @@ void drawSettingsModal(
       {"Silent Takedown / Carry Body", "V (Takedown)  /  J (Carry & Dispose Body)"},
       {"Enter / Exit Vehicle or Door", "F  or  G"},
       {"Shops, Customs & Binoculars",  "B  (World Shops / 2x-8x Recon Binoculars)"},
-      {"Full Satellite Map & GPS",     "M"},
+      {"City Atlas & Navigation",     "M"},
       {"360 Showcase Orbit Camera",    "O"},
       {"Open iFruit 15iX Phone",       "P  or  Up Arrow"},
       {"Pause Game / Dossier Hub",     "ESC"},
@@ -473,7 +473,7 @@ void drawMainMenuScreen(
     ui.requestEngageMouseCapture = true;
   }
 
-  if (drawAaaMenuBlade("mm_map", "WESTGATE SATELLITE MAP", "[M] ATLAS",
+  if (drawAaaMenuBlade("mm_map", "WESTGATE CITY ATLAS", "[M] ATLAS",
                        ui.fonts.heading, ui.fonts.mono, bladeW)) {
     ui.showFullMap = true;
   }
@@ -551,7 +551,7 @@ void drawPauseScreen(
     ui.screen = AppScreen::InGame;
     ui.requestEngageMouseCapture = true;
   }
-  if (drawAaaMenuBlade("p_map", "WESTGATE SATELLITE MAP", "[M] GPS", ui.fonts.heading, ui.fonts.mono, bladeW)) {
+  if (drawAaaMenuBlade("p_map", "WESTGATE CITY ATLAS", "[M] GPS", ui.fonts.heading, ui.fonts.mono, bladeW)) {
     ui.showFullMap = true;
   }
   if (drawAaaMenuBlade("p_phone", "iFRUIT 15iX PHONE", "[P]", ui.fonts.heading, ui.fonts.mono, bladeW)) {
@@ -687,7 +687,7 @@ void drawWestgateHud(
     }
   }
 
-  // Full-Screen Topographic & Bathymetric Satellite Map [M] (accessible from In-Game, Pause & Main Menu!)
+  // City Atlas [M] (accessible from In-Game, Pause & Main Menu!)
   if (ui.showFullMap) {
     drawWestgateFullMapModal(ui, session, player, world, gpu, audio, elapsedSec);
     return;

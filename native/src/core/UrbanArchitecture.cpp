@@ -1105,6 +1105,7 @@ void buildTectonicBuilding(Builder& B, const BldgSpec& s) {
   const glm::vec3 o = s.pos;
   const float yaw = s.yaw;
   const float w = s.w, h = s.h, d = s.d;
+  B.W.addMapBuilding(o,w,h,d,yaw);
   const int floors = std::max(1, s.floors);
   const float fh = h / static_cast<float>(floors);
   const Mat wallDk = matShade(s.wall, 0.82f);
@@ -1718,6 +1719,7 @@ void buildConstructionSite(Builder& B, float x, float z, float yaw, uint32_t see
     fenceRun(c.first, c.second, d.first, d.second);
     fenceRun(d.first, d.second, a.first, a.second);
   }
+  B.W.addMapBuilding(o,10.0f,10.4f,9.0f,yaw);
   // partially completed concrete frame under construction
   for (int fl = 0; fl < 3; ++fl) {
     const float fy = 0.2f + static_cast<float>(fl) * 3.4f;
@@ -1787,6 +1789,7 @@ void buildParkingGarage(Builder& B, float x, float z, float yaw, uint32_t seed) 
   const float W = 36.0f, D = 26.0f;
   const int levels = 4;
   const float lh = 3.05f;
+  B.W.addMapBuilding(o,W,(levels-1)*lh+1.9f,D,yaw);
   B.lbox(o, yaw, 0.0f, 0.06f, 0.0f, W + 1.0f, 0.12f, D + 1.0f, kConcreteDk);
   for (int lv = 0; lv < levels; ++lv) {
     const float fy = 0.15f + static_cast<float>(lv) * lh;
@@ -2036,6 +2039,7 @@ void buildHotel(Builder& B, float x, float z, float yaw, uint32_t seed, bool mot
     // two exterior-corridor wings with railings + parked cars
     for (int wing = 0; wing < 2; ++wing) {
       const float wz = -4.0f + static_cast<float>(wing) * 14.0f;
+      B.W.addMapBuilding(o + glm::vec3(std::sin(yaw)*wz,0,std::cos(yaw)*wz),26,6.4f,8,yaw);
       for (int lv = 0; lv < 2; ++lv) {
         const float fy = 3.20f * static_cast<float>(lv);
         B.lbox(o, yaw, 0.0f, fy + 1.60f, wz, 26.0f, 3.20f, 8.0f, matShade(kbrickOrStucco(seed + static_cast<uint32_t>(wing)), 1.02f));
@@ -2973,6 +2977,7 @@ void buildSuburbanHouse(Builder& B, float x, float z, float yaw, uint32_t seed, 
   const float pitch = std::atan2(rise, halfD);
   const float eaveY = 0.35f + h + 0.10f;
   const float ridgeY = eaveY + rise;
+  B.W.addMapBuilding(o,w,eaveY,dd,yaw,rise);
   for (int side = -1; side <= 1; side += 2) {
     const float midZ = static_cast<float>(side) * halfD * 0.5f;
     const float midY = eaveY + rise * 0.5f;
@@ -2997,6 +3002,8 @@ void buildSuburbanHouse(Builder& B, float x, float z, float yaw, uint32_t seed, 
   // garage wing on one side, with a ribbed door facing the street
   const float gw = 5.4f, gd = dd * 0.82f, gh = 3.05f;
   const float gx = (h3 > 0.5f ? 1.0f : -1.0f) * (w * 0.5f + gw * 0.5f - 0.05f);
+  const auto garageOffset = glm::angleAxis(yaw,glm::vec3(0,1,0)) * glm::vec3(gx,0,.35f);
+  B.W.addMapBuilding(o+garageOffset,gw,gh+.5f,gd,yaw);
   B.lbox(o, yaw, gx, 0.35f + gh * 0.5f, 0.35f, gw, gh, gd, siding);
   B.lbox(o, yaw, gx, 0.35f + gh + 0.16f, 0.35f, gw + 0.5f, 0.30f, gd + 0.5f, matShade(roof, 1.05f));
   B.lbox(o, yaw, gx, 0.35f + 1.25f, 0.35f + gd * 0.5f + 0.02f, gw - 0.9f, 2.25f, 0.10f, kGalv);

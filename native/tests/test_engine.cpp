@@ -2318,7 +2318,7 @@ int main() {
     WG_CHECK(sPar.startSelfCageTier(3, 500, world, nullptr));
     WG_CHECK(!sPar.bookieOpen() && sPar.ironPit().tier == 3 && sPar.ironPit().betActive && sPar.ironPit().betWager == 500);
 
-    // (G) Dijkstra Road-Snapped GPS Route Solver (`computeGpsRouteXZ`)
+    // (G) A* Road-Snapped GPS Route Solver (`computeGpsRouteXZ`)
     const glm::vec3 farTargetPos = world.fightPitPos; // Iron Pit Docks (+722, +115) across the entire city!
     sPar.setGpsWaypoint(farTargetPos, "The Iron Pit");
     std::vector<glm::vec2> gpsPts;
@@ -2327,8 +2327,21 @@ int main() {
     WG_CHECK(gpsPts.size() >= 6 && gpsDistM > 500.0f);
     WG_CHECK(glm::distance(gpsPts.back(), glm::vec2(farTargetPos.x, farTargetPos.z)) < 1.0f);
 
-    std::printf("[PASS] Browser Parity Suite: Customs3D(Chrome,Stg1/1/1,Repair=OK), Bookie(Tier3,$500), Holster/Lean/Signals/Bino(6.0x)/Orbit=OK, DijkstraGPS(pts=%zu,dist=%.0fm)\n",
+    std::printf("[PASS] Browser Parity Suite: Customs3D(Chrome,Stg1/1/1,Repair=OK), Bookie(Tier3,$500), Holster/Lean/Signals/Bino(6.0x)/Orbit=OK, RoadGPS(pts=%zu,dist=%.0fm)\n",
                 gpsPts.size(), gpsDistM);
+
+    // A personal pin can temporarily supersede a real contract. Standing beneath
+    // the target deck is not arrival; reaching it resumes the existing objective.
+    sPar.acceptContract(0, world);
+    WG_CHECK(sPar.objectiveNavigation());
+    const auto contractDest = sPar.gpsWaypoint();
+    const auto pinAbove = pPar.position() + glm::vec3(0.0f, 9.0f, 0.0f);
+    sPar.placeMapPin(pinAbove, "Upper deck");
+    sPar.update(1.0f / 60.0f, {}, pPar, physics, world, nullptr);
+    WG_CHECK(sPar.hasMapPin());
+    pPar.teleport(pinAbove, 0.f);
+    sPar.update(1.0f / 60.0f, {}, pPar, physics, world, nullptr);
+    WG_CHECK(!sPar.hasMapPin() && sPar.objectiveNavigation() && sPar.gpsWaypoint() == contractDest);
   }
 
   // ---------------------------------------------------------------------------

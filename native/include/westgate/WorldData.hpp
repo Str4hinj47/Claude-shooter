@@ -1,6 +1,8 @@
 #pragma once
 
 #include "EngineTypes.hpp"
+#include "CityAtlas.hpp"
+#include "RoadGraph.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -149,6 +151,7 @@ struct RoadSegmentData {
   float width = 10.0f;
   bool isBridge = false;
   std::vector<RoadSample> samples;
+  bool oneWay = false;
 };
 
 struct PropInstanceData {
@@ -191,6 +194,15 @@ class Heightfield {
   float worldMin_ = -1200.0f;
   float worldMax_ = 1200.0f;
   std::vector<float> samples_;
+};
+
+// The Ironworks pavilion is authored by the native game, not the exported city.
+// Share its envelope with the survey; its individual gym stations are not map features.
+struct IronworksPavilion {
+  static constexpr glm::vec3 site{-250.f, 0.f, 20.f};
+  static constexpr glm::vec3 canopySize{26.8f, .28f, 24.8f};
+  static constexpr float canopyY = 4.58f;
+  static glm::vec3 floor(const Heightfield& terrain);
 };
 
 struct StreetSignalNode {
@@ -258,6 +270,10 @@ struct WorldData {
   std::vector<GlbPlacementData> glbPlacements;
   std::vector<GrammarBuildingSpec> grammarBuildings;
   std::vector<KitDetailSpec> kitDetails;
+  std::vector<RoadSegmentData> surveyRoads; // map-only: includes authored roundabout lanes
+  RoadGraph roadGraph;
+  std::vector<MapBuilding> mapBuildings;
+  void addMapBuilding(glm::vec3 base, float w, float h, float d, float yaw, float roofRise = 0);
   UrbanArchitectureStats urbanStats{};
   std::vector<StreetSignalNode> streetSignalNodes;
   std::vector<glm::vec3> stopSignStops; // stop bar / sign axis a driver must halt at
@@ -269,6 +285,7 @@ struct WorldData {
   std::vector<ProceduralPropPrototype> propPrototypes;
 
   bool loadFromDirectory(const std::string& worldDir, std::string* err = nullptr);
+  glm::vec3 atlasGroundAt(glm::vec2 xz, int* street = nullptr) const;
   std::string nearestStreetInfoAt(float x, float z, int* outAddressNum = nullptr, int* outSpeedMph = nullptr) const;
 
  private:

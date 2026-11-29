@@ -265,6 +265,71 @@ bool WgpuContext::initOffscreen(uint32_t width, uint32_t height, std::string* er
   return offscreenView_ != nullptr && depthView_ != nullptr;
 }
 
+bool WgpuContext::renderUiOnly(ImDrawData* drawData) {
+  // WebGPU Swapchain / Offscreen Render Pass
+  WGPUSurfaceTexture surfTex{};
+  WGPUTextureView backView = nullptr;
+  bool ownsBackView = false;
+  if (isOffscreen()) {
+    backView = offscreenView();
+  } else {
+    wgpuSurfaceGetCurrentTexture(surface(), &surfTex);
+    if (ImGui_ImplWGPU_IsSurfaceStatusError(surfTex.status) || ImGui_ImplWGPU_IsSurfaceStatusSubOptimal(surfTex.status)) {
+      if (surfTex.texture) {
+        wgpuTextureRelease(surfTex.texture);
+        surfTex.texture = nullptr;
+      }
+      reconfigureSurface();
+      wgpuSurfaceGetCurrentTexture(surface(), &surfTex);
+      if (ImGui_ImplWGPU_IsSurfaceStatusError(surfTex.status) || !surfTex.texture) {
+        if (surfTex.texture) wgpuTextureRelease(surfTex.texture);
+        return false;
+      }
+    }
+    WGPUTextureViewDescriptor tvd = WGPU_TEXTURE_VIEW_DESCRIPTOR_INIT;
+    tvd.format = surfaceFormat();
+    tvd.dimension = WGPUTextureViewDimension_2D;
+    tvd.mipLevelCount = 1;
+    tvd.arrayLayerCount = 1;
+    tvd.aspect = WGPUTextureAspect_All;
+    backView = wgpuTextureCreateView(surfTex.texture, &tvd);
+    ownsBackView = true;
+  }
+
+  WGPUCommandEncoderDescriptor encDesc = {};
+  WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(device(), &encDesc);
+
+  WGPURenderPassColorAttachment uiAtt = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+  uiAtt.view = backView;
+  uiAtt.depthSlice = WGPU_DEPTH_SLICE_UNDEFINED;
+  uiAtt.loadOp = WGPULoadOp_Clear;
+  uiAtt.storeOp = WGPUStoreOp_Store;
+  uiAtt.clearValue = {0.027, 0.035, 0.055, 1.0};
+
+  WGPURenderPassDescriptor uiRp = {};
+  uiRp.colorAttachmentCount = 1;
+  uiRp.colorAttachments = &uiAtt;
+
+  WGPURenderPassEncoder uiPass = wgpuCommandEncoderBeginRenderPass(enc, &uiRp);
+  ImGui_ImplWGPU_RenderDrawData(drawData, uiPass);
+  wgpuRenderPassEncoderEnd(uiPass);
+  wgpuRenderPassEncoderRelease(uiPass);
+
+  WGPUCommandBufferDescriptor cmdDesc = {};
+  WGPUCommandBuffer cmd = wgpuCommandEncoderFinish(enc, &cmdDesc);
+  wgpuQueueSubmit(queue(), 1, &cmd);
+  if (!isOffscreen() && surface()) {
+    wgpuSurfacePresent(surface());
+  }
+
+  wgpuCommandBufferRelease(cmd);
+  wgpuCommandEncoderRelease(enc);
+  if (ownsBackView && backView) wgpuTextureViewRelease(backView);
+  if (surfTex.texture) wgpuTextureRelease(surfTex.texture);
+
+  return true;
+}
+
 bool WgpuContext::saveOffscreenPng(const std::string& path, std::string* err) const {
   if (!offscreenTexture_ || !device_ || !queue_ || !instance_) {
     if (err) *err = "Offscreen texture not initialized";

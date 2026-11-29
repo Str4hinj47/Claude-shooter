@@ -1,5 +1,6 @@
 #pragma once
 #include "westgate/AudioEngine.hpp"
+#include "westgate/AtlasPlaces.hpp"
 #include "westgate/GameSession.hpp"
 #include "westgate/GameSettings.hpp"
 #include "westgate/PhoneOs.hpp"
@@ -33,13 +34,15 @@ struct HudUiState {
   bool mouseCaptured = false;
   PhoneOsState phoneOs{};
 
-  // Full-Screen Interactive Westgate Bay Topographic & Bathymetric Map [M]
+  // The city atlas keeps the same world focus, selection and destination across projections.
   bool showFullMap = false;
-  float mapZoom = 1.0f;
-  glm::vec2 mapPanWorld{0.0f, 0.0f};
-  int mapLayerFilter = 0;  // 0=All, 1=Contracts, 2=Properties & Shops, 3=Activities
-  int mapSelectedKind = 0; // 0=None, 1=StoryChapter, 2=Apartment, 3=Shop, 4=Teleport, 5=SpeedTrap, 6=Race
-  int mapSelectedIdx = -1;
+  bool mapRelief = true;
+  float mapBearing = -0.43f;
+  float mapZoom = 1.70f;
+  glm::vec2 mapPanWorld{0.f};
+  PlaceGroup mapFilter = PlaceGroup::All;
+  PlaceId mapSelection{};
+  char mapSearch[80]{};
 
   // Hold [TAB] 6-Sector Radial Tactical Weapon Wheel
   bool showWeaponWheel = false;

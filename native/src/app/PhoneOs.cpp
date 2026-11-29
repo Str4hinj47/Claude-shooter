@@ -746,7 +746,7 @@ void updateAndDrawPhoneOs(
               }
               ImGui::SameLine();
               if (ImGui::SmallButton("Set GPS")) {
-                session.setGpsWaypoint(ch.beaconPos, "CH " + ch.code + ": " + ch.codename);
+                session.placeMapPin(ch.beaconPos, "CH " + ch.code + ": " + ch.codename);
               }
             }
             ImGui::Separator();
@@ -785,7 +785,7 @@ void updateAndDrawPhoneOs(
           ImGui::Separator();
           ImGui::TextColored({0.98f, 0.54f, 0.28f, 1.0f}, "IRON PIT UNDERGROUND (Tier %d/5):", session.ironPit().tier);
           if (ImGui::SmallButton("GPS Iron Pit")) {
-            session.setGpsWaypoint(world.fightPitPos, "Iron Pit Arena");
+            session.placeMapPin(world.fightPitPos, "Iron Pit Arena");
           }
           ImGui::SameLine();
           if (ImGui::SmallButton("Refresh Card")) {
@@ -890,7 +890,7 @@ void updateAndDrawPhoneOs(
           char nextBtn[96];
           std::snprintf(nextBtn, sizeof(nextBtn), "Track Next Lead: CH %s %s", nextCh.code.c_str(), nextCh.codename.c_str());
           if (ImGui::Button(nextBtn, {-1.0f, 30.0f})) {
-            session.setGpsWaypoint(nextCh.beaconPos, "CH " + nextCh.code + ": " + nextCh.codename);
+            session.placeMapPin(nextCh.beaconPos, "CH " + nextCh.code + ": " + nextCh.codename);
           }
           ImGui::PopStyleColor(2);
         }
@@ -1035,7 +1035,7 @@ void updateAndDrawPhoneOs(
               ImGui::SameLine();
             }
             if (ImGui::SmallButton("GPSLobby")) {
-              session.setGpsWaypoint(apt.doorPos, apt.name);
+              session.placeMapPin(apt.doorPos, apt.name);
             }
             ImGui::PopStyleColor();
             ImGui::Separator();
@@ -1077,7 +1077,7 @@ void updateAndDrawPhoneOs(
               }
             }
             ImGui::SameLine();
-            if (ImGui::SmallButton("GPS")) session.setGpsWaypoint(b.pos, b.name);
+            if (ImGui::SmallButton("GPS")) session.placeMapPin(b.pos, b.name);
             ImGui::PopStyleColor();
             ImGui::Separator();
             ImGui::PopID();
@@ -1280,9 +1280,9 @@ void updateAndDrawPhoneOs(
           }
           if (sel) ImGui::PopStyleColor();
         }
-        if (session.hasGpsWaypoint()) {
+        if (session.hasGpsWaypoint() && (session.hasMapPin() || !session.objectiveNavigation())) {
           if (ImGui::SmallButton("Clear Active GPS Waypoint")) {
-            session.clearGpsWaypoint();
+            session.clearMapPin();
           }
         }
         ImGui::PopStyleColor();
@@ -1302,7 +1302,7 @@ void updateAndDrawPhoneOs(
             ImGui::TextColored(tagCol, "%s (%dm)", s.name.c_str(), distM);
             ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
             if (ImGui::SmallButton("Set GPS Route")) {
-              session.setGpsWaypoint(s.pos, s.name);
+              session.placeMapPin(s.pos, s.name);
             }
             ImGui::PopStyleColor();
             ImGui::Separator();
@@ -1316,7 +1316,7 @@ void updateAndDrawPhoneOs(
             ImGui::Text("%s (%dm)", tp.label.c_str(), distM);
             ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
             if (ImGui::SmallButton("Set GPS")) {
-              session.setGpsWaypoint(tp.pos, tp.label);
+              session.placeMapPin(tp.pos, tp.label);
             }
             ImGui::PopStyleColor();
             ImGui::Separator();

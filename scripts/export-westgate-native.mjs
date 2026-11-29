@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { exportAtlasSurvey } from "./lib/export-native-atlas.mjs";
 
 // Headless DOM stubs so WestgateWorld & Three.js run cleanly in Node
 const ctxStub = new Proxy(
@@ -957,6 +958,8 @@ const weaponsOut = WEAPONS.map((w) => ({
   rpm: w.rpm,
   magSize: w.magSize,
 }));
+
+exportAtlasSurvey(outDir, engine.chunks.getChunks(), grammarBuildingsOut, glbPlacementsOut, engine.roads);
 
 const manifest = {
   version: 2,

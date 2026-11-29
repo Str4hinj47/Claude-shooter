@@ -559,6 +559,46 @@ void WorldData::expandProceduralArchitecture() {
   }
 }
 
+glm::vec3 WorldData::atlasGroundAt(glm::vec2 xz, int* street) const {
+  // A ground-plane pick on a bridge means its deck, not the riverbed. At a
+  // grade-separated crossing the upper deck is the visible/selectable street.
+  float y = std::max(.1f, heightfield.sampleHeight(xz.x, xz.y));
+  float bestOffset = 1e9f;
+  int selected = -1;
+  for (int r = 0; r < int(surveyRoads.size()); ++r) {
+    const auto& road = surveyRoads[r];
+    for (size_t i = 1; i < road.samples.size(); ++i) {
+      auto a = road.samples[i - 1].pos, b = road.samples[i].pos;
+      glm::vec2 start(a.x, a.z), d(b.x - a.x, b.z - a.z);
+      float t = std::clamp(glm::dot(xz - start, d) / std::max(.0001f, glm::dot(d, d)), 0.f, 1.f);
+      float offset = glm::distance(xz, start + d * t), deck = glm::mix(a.y, b.y, t);
+      if (offset > road.width * .5f || (selected >= 0 && (deck < y - .5f || (deck <= y + .5f && offset >= bestOffset))))
+        continue;
+      selected = r;
+      y = deck;
+      bestOffset = offset;
+    }
+  }
+  if (street) *street = selected;
+  return {xz.x, y, xz.y};
+}
+
+glm::vec3 IronworksPavilion::floor(const Heightfield& terrain) {
+  return {site.x, std::max(.25f, terrain.sampleHeight(site.x, site.z)), site.z};
+}
+
+void WorldData::addMapBuilding(glm::vec3 pos, float w, float h, float d, float yaw, float roofRise) {
+  if (w <= 0 || h <= 0 || d <= 0) return;
+  const glm::vec2 x(std::cos(yaw) * w * .5f, -std::sin(yaw) * w * .5f);
+  const glm::vec2 z(std::sin(yaw) * d * .5f, std::cos(yaw) * d * .5f);
+  const glm::vec2 c(pos.x, pos.z);
+  mapBuildings.push_back({{c - x - z, c + x - z, c + x + z, c - x + z},
+                          c,
+                          std::max(0.f, pos.y - heightfield.sampleHeight(c.x, c.y)),
+                          h,
+                          roofRise});
+}
+
 bool WorldData::loadFromDirectory(const std::string& worldDir, std::string* err) {
   const std::filesystem::path parentDir = std::filesystem::path(worldDir).parent_path();
   assetsRoot = parentDir.string();
@@ -766,9 +806,74 @@ bool WorldData::loadFromDirectory(const std::string& worldDir, std::string* err)
     }
   }
 
+  // Positive structural sources only. Physics boxes, facade details, props and
+  // render LOD buckets also contain furniture, masts and signals: never map those.
+  mapBuildings.clear();
+  const auto gym = IronworksPavilion::floor(heightfield);
+  if (gym.x >= worldMin && gym.x <= worldMax && gym.z >= worldMin && gym.z <= worldMax) {
+    const auto roof = IronworksPavilion::canopySize;
+    addMapBuilding(gym, roof.x, IronworksPavilion::canopyY + roof.y * .5f, roof.z, 0);
+  }
+  for (const auto& b : grammarBuildings) addMapBuilding(b.pos, b.w, b.h, b.d, b.yaw);
+  nlohmann::json survey;
+  if (std::ifstream f(worldDir + "/westgate_atlas.json"); f) {
+    survey = nlohmann::json::parse(f, nullptr, false);
+  }
+  if (survey.contains("landmarks"))
+    for (const auto& b : survey["landmarks"]) {
+      addMapBuilding({b[0], b[1], b[2]}, b[3], b[4], b[5], b[6]);
+    }
+  for (const auto& p : glbPlacements) {
+    if (!p.file.starts_with("houses/") || !p.hasFitFootprint) continue;
+    glm::vec3 size(p.fitMaxWdh.x, p.fitMaxWdh.z, p.fitMaxWdh.y);
+    if (survey.contains("houseSpans") && survey["houseSpans"].contains(p.file)) {
+      const auto& s = survey["houseSpans"][p.file];
+      const glm::vec3 span(s[0], s[1], s[2]);
+      const auto fit = size / glm::max(span, glm::vec3(.01f));
+      size = span * std::min({fit.x, fit.y, fit.z});
+    }
+    addMapBuilding(p.pos + glm::vec3(0, p.baseY, 0), size.x, size.y, size.z, p.yaw);
+  }
   loadMeshPack(meshBinPath);
   expandProceduralArchitecture();
   if (!std::getenv("WESTGATE_NO_URBAN")) buildRealUrbanArchitecture(*this);
+  surveyRoads = roads;  // do not change traffic, world generation, or colliders
+  if (survey.contains("roundabouts"))
+    for (const auto& rb : survey["roundabouts"]) {
+      RoadSegmentData ring;
+      ring.id = rb.at("id");
+      ring.name = "Roundabout";
+      ring.tier = "roundabout";
+      ring.width = 12.7f;
+      ring.oneWay = true;
+      for (const auto& q : rb.at("samples")) ring.samples.push_back({{q[0], q[1], q[2]}});
+      if (ring.samples.size() < 3) continue;
+      for (const auto& end : rb.at("ends")) {
+        auto road = std::find_if(surveyRoads.begin(), surveyRoads.end(), [&](const auto& r) { return r.id == end[0]; });
+        if (road == surveyRoads.end() || road->samples.empty()) continue;
+        bool last = end[1];
+        RoadSample join = last ? road->samples.back() : road->samples.front();
+        const auto p = join.pos;
+        float best = 12.f;  // only close the gap across the kerb to this lane
+        for (size_t i = 1; i < ring.samples.size(); ++i) {
+          auto a = ring.samples[i - 1].pos, d = ring.samples[i].pos - a;
+          auto q = a + d * std::clamp(glm::dot(p - a, d) / std::max(.0001f, glm::dot(d, d)), 0.f, 1.f);
+          float dist = glm::distance(p, q);
+          if (dist < best) {
+            best = dist;
+            join.pos = q;
+          }
+        }
+        if (best < 12.f) {
+          if (last)
+            road->samples.push_back(join);
+          else
+            road->samples.insert(road->samples.begin(), join);
+        }
+      }
+      surveyRoads.push_back(std::move(ring));
+    }
+  roadGraph.build(surveyRoads);
   if (std::getenv("WESTGATE_URBAN_STATS")) {
     const auto& us = urbanStats;
     std::fprintf(stderr,

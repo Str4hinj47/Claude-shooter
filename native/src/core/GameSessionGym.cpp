@@ -15,8 +15,7 @@ bool GameSession::isInsideGymProtectedZone(const glm::vec3& pos) const {
 }
 
 void GameSession::initIronworksGym(const WorldData& world) {
-  const float gy = std::max(0.25f, world.heightfield.sampleHeight(kGymOrigin.x, kGymOrigin.z));
-  gymOrigin_ = glm::vec3(kGymOrigin.x, gy, kGymOrigin.z);
+  gymOrigin_ = IronworksPavilion::floor(world.heightfield);
 
   // 4 Spring-Pendulum Heavy Punching Bags suspended from a 3.35m overhead steel rig I-beam
   heavyBags_.clear();
@@ -24,7 +23,7 @@ void GameSession::initIronworksGym(const WorldData& world) {
     HeavyBagEntity bag{};
     const float bx = gymOrigin_.x - 8.4f + static_cast<float>(i) * 2.55f;
     const float bz = gymOrigin_.z - 8.2f;
-    bag.ceilingPivot = glm::vec3(bx, gy + 3.22f, bz);
+    bag.ceilingPivot = glm::vec3(bx, gymOrigin_.y + 3.22f, bz);
     bag.bagLengthM = 1.92f;
     // Slight ambient micro-sway so bags look alive on arrival
     bag.thetaX = 0.015f * static_cast<float>((i % 2 == 0) ? 1 : -1);
@@ -590,7 +589,7 @@ void GameSession::appendGymMarkers(float elapsedSec, std::vector<WorldMarkerBox>
     }
   }
   // Roof fascia + Skylight truss roof
-  out.push_back(WorldMarkerBox{o + glm::vec3(0.0f, 4.58f, 0.0f), {26.8f, 0.28f, 24.8f}, 0.0f, {0.14f, 0.16f, 0.20f}, 0.0f, 0.0f, 0.48f, 0.65f});
+  out.push_back(WorldMarkerBox{o + glm::vec3(0, IronworksPavilion::canopyY, 0), IronworksPavilion::canopySize, 0.0f, {0.14f, 0.16f, 0.20f}, 0.0f, 0.0f, 0.48f, 0.65f});
   // Neon Crimson & Gold "IRONWORKS ATHLETIC CLUB" Entrance Fascia Bar (West & South fronts)
   out.push_back(WorldMarkerBox{o + glm::vec3(-13.25f, 4.18f, 0.0f), {0.16f, 0.42f, 14.5f}, 0.0f, {0.94f, 0.22f, 0.24f}, 0.0f, 3.8f + pulse * 0.8f});
   out.push_back(WorldMarkerBox{o + glm::vec3(0.0f, 4.18f, -12.25f), {14.5f, 0.42f, 0.16f}, 0.0f, {0.96f, 0.68f, 0.16f}, 0.0f, 3.4f + pulse * 0.6f});

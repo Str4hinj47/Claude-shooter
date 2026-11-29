@@ -162,6 +162,8 @@ endif()
 add_library(westgate_core STATIC
   src/audio/AudioEngine.cpp
   src/core/GameSettings.cpp
+  src/core/AtlasPlaces.cpp
+  src/core/RoadGraph.cpp
   src/core/WorldData.cpp
   src/core/UrbanArchitecture.cpp
   src/core/GltfAssetLoader.cpp
@@ -218,6 +220,10 @@ if(WESTGATE_BUILD_TESTS)
   target_link_libraries(westgate_tests PRIVATE westgate_core)
   enable_testing()
   add_test(NAME westgate_core_tests COMMAND westgate_tests)
+  add_executable(westgate_atlas_tests tests/test_city_atlas.cpp)
+  target_compile_definitions(westgate_atlas_tests PRIVATE WESTGATE_SOURCE_ROOT="${WESTGATE_REPO_ROOT}")
+  target_link_libraries(westgate_atlas_tests PRIVATE westgate_core)
+  add_test(NAME westgate_city_atlas COMMAND westgate_atlas_tests)
 endif()
 
 if(UNIX)
@@ -327,6 +333,9 @@ if(WESTGATE_BUILD_DESKTOP)
     src/render/WgpuContext.cpp
     src/render/WorldRenderer.cpp
     src/render/UiTheme.cpp
+    src/app/AtlasDrawing.cpp
+    src/app/CityAtlasView.cpp
+    src/app/CityRadar.cpp
     src/app/PhoneOs.cpp
   )
   target_include_directories(westgate_runtime PUBLIC
@@ -347,6 +356,17 @@ if(WESTGATE_BUILD_DESKTOP)
     src/app/main.cpp
   )
   target_link_libraries(WestgateBay PRIVATE westgate_runtime)
+
+  if(WESTGATE_BUILD_TESTS)
+    add_executable(westgate_atlas_input_tests tests/test_atlas_input.cpp)
+    target_compile_definitions(westgate_atlas_input_tests PRIVATE WESTGATE_SOURCE_ROOT="${WESTGATE_REPO_ROOT}")
+    target_link_libraries(westgate_atlas_input_tests PRIVATE westgate_runtime)
+    if(WIN32)
+      add_custom_command(TARGET westgate_atlas_input_tests POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${WGPU_DIR}/lib/wgpu_native.dll" "$<TARGET_FILE_DIR:westgate_atlas_input_tests>/")
+    endif()
+    add_test(NAME westgate_atlas_input COMMAND westgate_atlas_input_tests)
+  endif()
 
   # Standalone Native Desktop Pre-Game Launcher (WestgateLauncher)
   add_executable(WestgateLauncher

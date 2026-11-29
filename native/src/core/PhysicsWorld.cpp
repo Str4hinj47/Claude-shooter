@@ -696,10 +696,7 @@ bool PhysicsWorld::initFromWorld(const WorldData& world, std::string* err) {
 
   // 4b. Midtown Ironworks Athletic Club Pavilion, Competition Boxing Ring & 13 Gym Stations ((-250, gy, 20))
   if (world.worldMin <= -265.0f && world.worldMax >= 40.0f) {
-    const float gx = -250.0f;
-    const float gz = 20.0f;
-    const float gy = std::max(0.25f, world.heightfield.sampleHeight(gx, gz));
-    const glm::vec3 o(gx, gy, gz);
+    const auto o = IronworksPavilion::floor(world.heightfield);
 
     auto addGymBox = [&](const glm::vec3& center, const glm::vec3& halfExt, float yawRad = 0.0f) {
       const float convexR = std::min({0.02f, halfExt.x * 0.3f, halfExt.y * 0.3f, halfExt.z * 0.3f});
@@ -726,7 +723,7 @@ bool PhysicsWorld::initFromWorld(const WorldData& world, std::string* err) {
         addGymBox(o + glm::vec3(cx, 2.25f, cz), {0.20f, 2.25f, 0.20f});
       }
     }
-    addGymBox(o + glm::vec3(0.0f, 4.58f, 0.0f), {13.4f, 0.14f, 12.4f});
+    addGymBox(o + glm::vec3(0, IronworksPavilion::canopyY, 0), IronworksPavilion::canopySize * .5f);
     addGymBox(o + glm::vec3(-4.58f, 3.28f, -8.2f), {4.70f, 0.09f, 0.12f});
     addGymBox(o + glm::vec3(-9.2f,  1.64f, -8.2f), {0.11f, 1.64f, 0.11f});
     addGymBox(o + glm::vec3( 0.05f, 1.64f, -8.2f), {0.11f, 1.64f, 0.11f});
@@ -736,7 +733,7 @@ bool PhysicsWorld::initFromWorld(const WorldData& world, std::string* err) {
     for (int bi = 0; bi < 4; ++bi) {
       const float bx = o.x - 8.4f + static_cast<float>(bi) * 2.55f;
       bodyInterface.CreateAndAddBody(
-        JPH::BodyCreationSettings(bagCyl, JPH::RVec3(bx, gy + 2.18f, o.z - 8.2f), JPH::Quat::sIdentity(), JPH::EMotionType::Static, Layers::NON_MOVING),
+        JPH::BodyCreationSettings(bagCyl, JPH::RVec3(bx, o.y + 2.18f, o.z - 8.2f), JPH::Quat::sIdentity(), JPH::EMotionType::Static, Layers::NON_MOVING),
         JPH::EActivation::DontActivate
       );
       ++staticBodyCount_;

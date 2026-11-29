@@ -579,6 +579,9 @@ int main(int argc, char** argv) {
       ui.screen = westgate::AppScreen::MainMenu;
       ui.showSettings = true;
       if (todOverride.empty()) session.setTimeOfDayPreset(westgate::TimeOfDayPreset::Sunset);
+    } else if (cliScreenOverride == "atlas-2d" || cliScreenOverride == "atlas-3d") {
+      ui.showFullMap = true;
+      ui.mapRelief = cliScreenOverride == "atlas-3d";
     } else if (cliScreenOverride == "gameplay") {
       ui.screen = westgate::AppScreen::InGame;
     }
@@ -721,7 +724,7 @@ int main(int argc, char** argv) {
       SDL_Quit();
       return 1;
     }
-    if (ui.screen == westgate::AppScreen::InGame && !session.gunsmithOpen() && !session.wardrobeOpen() && !ui.showPhone && !ui.showSettings) {
+    if (ui.screen == westgate::AppScreen::InGame && !session.gunsmithOpen() && !session.wardrobeOpen() && !ui.showPhone && !ui.showSettings && !ui.showFullMap) {
       ui.mouseCaptured = true;
       SDL_SetWindowRelativeMouseMode(window, true);
     }
@@ -984,11 +987,11 @@ int main(int argc, char** argv) {
         }
         if (ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat) {
           const SDL_Scancode sc = ev.key.scancode;
+          if (ui.showFullMap && ImGui::GetIO().WantTextInput && sc != SDL_SCANCODE_ESCAPE) continue;
           if (sc == SDL_SCANCODE_M && !ui.showSettings) {
             ui.showFullMap = !ui.showFullMap;
             ui.showWeaponWheel = false;
             if (ui.showFullMap) {
-              ui.mapPanWorld = {player.position().x, player.position().z};
               if (ui.mouseCaptured) {
                 ui.mouseCaptured = false;
                 SDL_SetWindowRelativeMouseMode(window, false);
@@ -999,10 +1002,12 @@ int main(int argc, char** argv) {
             }
           } else if (ui.showFullMap && sc == SDL_SCANCODE_C) {
             ui.mapPanWorld = {player.position().x, player.position().z};
-            ui.mapZoom = std::max(1.8f, ui.mapZoom);
+            ui.mapZoom = std::max(2.8f, ui.mapZoom);
           } else if (ui.showFullMap && sc == SDL_SCANCODE_R) {
-            ui.mapPanWorld = {0.0f, 0.0f};
+            ui.mapPanWorld = glm::vec2((world.worldMin+world.worldMax)*.5f);
             ui.mapZoom = 1.0f;
+          } else if (ui.showFullMap && sc == SDL_SCANCODE_V) {
+            ui.mapRelief = !ui.mapRelief;
           } else if (sc == SDL_SCANCODE_ESCAPE) {
             if (ui.showFullMap) {
               ui.showFullMap = false;
@@ -1793,84 +1798,89 @@ int main(int argc, char** argv) {
         running = false;
       }
 
-      physics.gatherDynamicProps(dynamicProps);
-      dynamicProps.insert(dynamicProps.end(), civilianHeldProps.begin(), civilianHeldProps.end());
       ImGui::Render();
-
-      // Live 3D Cinematic Skyline Camera on Main Menu vs Gameplay/Pause Camera
-      glm::vec3 camPos;
-      glm::vec3 camTgt;
-      glm::vec3 focus;
-      float activeFov = session.cameraFovDeg(gameInput.aimDown);
-      if (hasCamOverride) {
-        camPos = camOverridePos;
-        camTgt = camOverrideTarget;
-        focus = camOverrideTarget;
-      } else if (ui.screen == westgate::AppScreen::MainMenu) {
-        camPos = menuCamPos;
-        camTgt = glm::vec3(42.0f + std::cos(menuSweep * 0.5f) * 10.0f, 13.5f, -168.0f);
-        focus = camPos;
-        activeFov = 58.0f;
+      if (ui.showFullMap) {
+        // The opaque survey needs one UI pass, not a hidden frame of the PBR city.
+        gpu.renderUiOnly(ImGui::GetDrawData());
       } else {
-        camPos = session.cameraPosition(player);
-        camTgt = session.cameraTarget(player);
-        focus = session.gunsmithOpen() ? session.gunsmithAnchorPos(player)
-              : (session.garageOpen() ? camTgt : pPos);
-      }
+        physics.gatherDynamicProps(dynamicProps);
+        dynamicProps.insert(dynamicProps.end(), civilianHeldProps.begin(), civilianHeldProps.end());
 
-      // Assemble First-Person 3D Viewmodel + Gloves locked to the exact eye camera
-      const bool inSniperGlass = session.isAiming() && session.isRangedWeapon() &&
-                                 session.activeWeapon().optic == westgate::WeaponOpticKind::SniperScope;
-      if (!hasCamOverride && ui.screen != westgate::AppScreen::MainMenu &&
-          !session.anyStudioModalOpen() && !session.binocularsOpen() && !session.showcaseOrbitOpen() &&
-          !session.weaponHolstered() && !session.inVehicle() && session.firstPersonMode() && !inSniperGlass) {
-        const bool meleeBlocking = gameInput.aimDown && session.activeWeapon().isMelee;
-        westgate::WeaponSystem3D::appendFirstPersonViewmodel(
+        // Live 3D Cinematic Skyline Camera on Main Menu vs Gameplay/Pause Camera
+        glm::vec3 camPos;
+        glm::vec3 camTgt;
+        glm::vec3 focus;
+        float activeFov = session.cameraFovDeg(gameInput.aimDown);
+        if (hasCamOverride) {
+          camPos = camOverridePos;
+          camTgt = camOverrideTarget;
+          focus = camOverrideTarget;
+        } else if (ui.screen == westgate::AppScreen::MainMenu) {
+          camPos = menuCamPos;
+          camTgt = glm::vec3(42.0f + std::cos(menuSweep * 0.5f) * 10.0f, 13.5f, -168.0f);
+          focus = camPos;
+          activeFov = 58.0f;
+        } else {
+          camPos = session.cameraPosition(player);
+          camTgt = session.cameraTarget(player);
+          focus = session.gunsmithOpen() ? session.gunsmithAnchorPos(player)
+                : (session.garageOpen() ? camTgt : pPos);
+        }
+
+        // Assemble First-Person 3D Viewmodel + Gloves locked to the exact eye camera
+        const bool inSniperGlass = session.isAiming() && session.isRangedWeapon() &&
+                                   session.activeWeapon().optic == westgate::WeaponOpticKind::SniperScope;
+        if (!hasCamOverride && ui.screen != westgate::AppScreen::MainMenu &&
+            !session.anyStudioModalOpen() && !session.binocularsOpen() && !session.showcaseOrbitOpen() &&
+            !session.weaponHolstered() && !session.inVehicle() && session.firstPersonMode() && !inSniperGlass) {
+          const bool meleeBlocking = gameInput.aimDown && session.activeWeapon().isMelee;
+          westgate::WeaponSystem3D::appendFirstPersonViewmodel(
+            camPos,
+            camTgt,
+            session.activeWeapon(),
+            session.playerSuit(),
+            session.adsBlend(),
+            session.recoilImpulse(),
+            session.reloadProgress01(),
+            player.speed(),
+            player.sprinting(),
+            session.playerLocomotionTime(),
+            turnBankSmooth,
+            session.playerAttackClip(),
+            session.playerAttackProgress(),
+            meleeBlocking,
+            weaponPartInstances
+          );
+        }
+
+        auto worldMarkers = session.gatherWorldMarkers(elapsedSec);
+        auto dynLights = session.gatherDynamicLights(world, player, elapsedSec);
+        if (session.garageOpen()) {
+          dynLights.push_back({camTgt + glm::vec3(0.0f, 4.2f, 0.0f), 15.0f, glm::vec3(1.0f, 0.96f, 0.90f), 3.6f});
+          dynLights.push_back({camTgt + glm::vec3(3.2f, 2.0f, 2.8f), 11.0f, glm::vec3(0.45f, 0.82f, 1.0f), 2.2f});
+        }
+
+        renderer.render(
+          gpu,
+          world,
+          streamer,
           camPos,
           camTgt,
-          session.activeWeapon(),
-          session.playerSuit(),
-          session.adsBlend(),
-          session.recoilImpulse(),
-          session.reloadProgress01(),
-          player.speed(),
-          player.sprinting(),
-          session.playerLocomotionTime(),
-          turnBankSmooth,
-          session.playerAttackClip(),
-          session.playerAttackProgress(),
-          meleeBlocking,
-          weaponPartInstances
+          focus,
+          activeFov,
+          elapsedSec,
+          session.skyLighting(),
+          renderChars,
+          session.vehicles(),
+          worldMarkers,
+          dynLights,
+          dynamicProps,
+          true,
+          session.gatherDynamicGlbProps(elapsedSec),
+          weaponPartInstances,
+          &session.vfx()
         );
       }
-
-      auto worldMarkers = session.gatherWorldMarkers(elapsedSec);
-      auto dynLights = session.gatherDynamicLights(world, player, elapsedSec);
-      if (session.garageOpen()) {
-        dynLights.push_back({camTgt + glm::vec3(0.0f, 4.2f, 0.0f), 15.0f, glm::vec3(1.0f, 0.96f, 0.90f), 3.6f});
-        dynLights.push_back({camTgt + glm::vec3(3.2f, 2.0f, 2.8f), 11.0f, glm::vec3(0.45f, 0.82f, 1.0f), 2.2f});
-      }
-
-      renderer.render(
-        gpu,
-        world,
-        streamer,
-        camPos,
-        camTgt,
-        focus,
-        activeFov,
-        elapsedSec,
-        session.skyLighting(),
-        renderChars,
-        session.vehicles(),
-        worldMarkers,
-        dynLights,
-        dynamicProps,
-        true,
-        session.gatherDynamicGlbProps(elapsedSec),
-        weaponPartInstances,
-        &session.vfx()
-      );
     }
 
     if (headlessMode) {

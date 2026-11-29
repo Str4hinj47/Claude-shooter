@@ -26,13 +26,14 @@ winget install Microsoft.VisualStudio.2022.BuildTools --override "--wait --passi
    ```bat
    cmake -B build -G "Visual Studio 17 2022" -A x64 -DWESTGATE_BUILD_DESKTOP=ON
    cmake --build build --config Release --parallel
-   build\Release\westgate_tests.exe
+   ctest --test-dir build -C Release --output-on-failure
    build\Release\WestgateLauncher.exe
    rem Or boot the shipping game client directly:
    build\Release\WestgateBay.exe
    ```
 
 ## Controls & Gameplay
+- `M`: Open the **[Westgate Bay field atlas](../docs/NATIVE_ATLAS.md)**. `V` switches 2D plan / 3D relief. Click a place to inspect it, right-click to route, wheel to zoom, and right-drag to orbit in 3D. `C` centers on the player; `R` fits the survey.
 - `ESC`: Open/Close simulation-freezing **Pause Menu** (or close Settings / SkyPhone / 3D Gunsmith)
 - `TAB`: Release / recapture mouse cursor in-game
 - `V` / `F5`: Toggle **First-Person / Third-Person** on foot (or Rear Silent Takedown when behind an isolated target); cycle **Driving Camera** (`Chase` -> `Wide` -> `Hood`) in vehicles
