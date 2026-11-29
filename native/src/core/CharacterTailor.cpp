@@ -494,10 +494,447 @@ void CharacterTailor::polishCharacterModel(GltfModel& bizModel) {
       if (m.metallicRoughnessTexIndex < 0) m.metallicRoughnessTexIndex = addSolidOrm(242u);
     }
   }
+
+  // Seam-locked Skinned Phong Tessellation on low-poly humanoid characters (< 10k tris)
+  if (bizModel.skin.valid && (bizModel.totalIndices() / 3u) < 10000u) {
+    subdivideSkinnedCharacterMesh(bizModel, 0.38f);
+  }
+}
+
+void CharacterTailor::subdivideSkinnedCharacterMesh(GltfModel& model, float phongAlpha) {
+  struct QPos {
+    int32_t x, y, z;
+    bool operator==(const QPos& o) const { return x == o.x && y == o.y && z == o.z; }
+  };
+  struct QPosHash {
+    size_t operator()(const QPos& p) const noexcept {
+      uint64_t h = static_cast<uint64_t>(static_cast<uint32_t>(p.x)) * 73856093ull;
+      h ^= static_cast<uint64_t>(static_cast<uint32_t>(p.y)) * 19349663ull;
+      h ^= static_cast<uint64_t>(static_cast<uint32_t>(p.z)) * 83492791ull;
+      return static_cast<size_t>(h);
+    }
+  };
+
+  auto packEdge = [](uint32_t a, uint32_t b) -> uint64_t {
+    const uint32_t lo = std::min(a, b);
+    const uint32_t hi = std::max(a, b);
+    return (static_cast<uint64_t>(lo) << 32u) | static_cast<uint64_t>(hi);
+  };
+
+  for (auto& prim : model.primitives) {
+    if (!prim.hasSkin || prim.indices.size() < 3u || prim.vertices.empty()) continue;
+    if (prim.materialIndex >= 0 && static_cast<size_t>(prim.materialIndex) < model.materials.size()) {
+      const std::string mLow = toLowerCopy(model.materials[prim.materialIndex].name);
+      if (containsAny(mLow, {"opacity", "hair", "eyebrow", "eyelash"})) continue;
+    }
+    const size_t origV = prim.vertices.size();
+    const size_t triCount = prim.indices.size() / 3u;
+    if (triCount < 8u || triCount > 16000u) continue;
+
+    // 1. Group co-located 3D vertices (welds UV seams so both sides deform & displace identically)
+    std::unordered_map<QPos, uint32_t, QPosHash> posMap;
+    posMap.reserve(origV);
+    std::vector<uint32_t> vGroup(origV, 0u);
+    std::vector<glm::vec3> gPos;
+    std::vector<glm::vec3> gNorm;
+    std::vector<uint32_t> gRepVert;
+    gPos.reserve(origV);
+    gNorm.reserve(origV);
+    gRepVert.reserve(origV);
+
+    for (size_t i = 0; i < origV; ++i) {
+      const auto& p = prim.vertices[i].position;
+      const QPos qp{
+        static_cast<int32_t>(std::lround(p.x * 10000.0f)),
+        static_cast<int32_t>(std::lround(p.y * 10000.0f)),
+        static_cast<int32_t>(std::lround(p.z * 10000.0f)),
+      };
+      auto [it, inserted] = posMap.emplace(qp, static_cast<uint32_t>(gPos.size()));
+      const uint32_t gid = it->second;
+      vGroup[i] = gid;
+      if (inserted) {
+        gPos.push_back(p);
+        gNorm.push_back(prim.vertices[i].normal);
+        gRepVert.push_back(static_cast<uint32_t>(i));
+      } else {
+        gNorm[gid] += prim.vertices[i].normal;
+      }
+    }
+    for (auto& n : gNorm) {
+      const float len = glm::length(n);
+      n = (len > 1e-6f) ? (n / len) : glm::vec3(0.0f, 1.0f, 0.0f);
+    }
+
+    // 2. Count triangles per geometric edge so boundary sockets (eyes, mouth, collar) stay locked
+    std::unordered_map<uint64_t, uint32_t> geomEdgeTris;
+    geomEdgeTris.reserve(triCount * 2u);
+    for (size_t t = 0; t < triCount; ++t) {
+      const uint32_t i0 = prim.indices[t * 3u + 0u];
+      const uint32_t i1 = prim.indices[t * 3u + 1u];
+      const uint32_t i2 = prim.indices[t * 3u + 2u];
+      if (i0 >= origV || i1 >= origV || i2 >= origV) continue;
+      const uint32_t g0 = vGroup[i0], g1 = vGroup[i1], g2 = vGroup[i2];
+      if (g0 != g1) geomEdgeTris[packEdge(g0, g1)]++;
+      if (g1 != g2) geomEdgeTris[packEdge(g1, g2)]++;
+      if (g2 != g0) geomEdgeTris[packEdge(g2, g0)]++;
+    }
+
+    // Precompute canonical seam-safe midpoint 3D position + skin weights per geometric edge
+    struct GeomMidCache {
+      glm::vec3 pos{0.0f};
+      glm::vec3 nrm{0.0f, 1.0f, 0.0f};
+      glm::uvec4 joints{0u};
+      glm::vec4 weights{1.0f, 0.0f, 0.0f, 0.0f};
+    };
+    std::unordered_map<uint64_t, GeomMidCache> geomMidMap;
+    geomMidMap.reserve(geomEdgeTris.size());
+
+    auto getGeomMid = [&](uint32_t ga, uint32_t gb) -> const GeomMidCache& {
+      const uint32_t lo = std::min(ga, gb);
+      const uint32_t hi = std::max(ga, gb);
+      const uint64_t key = packEdge(lo, hi);
+      auto it = geomMidMap.find(key);
+      if (it != geomMidMap.end()) return it->second;
+
+      GeomMidCache mc{};
+      const glm::vec3 p0 = gPos[lo];
+      const glm::vec3 p1 = gPos[hi];
+      const glm::vec3 n0 = gNorm[lo];
+      const glm::vec3 n1 = gNorm[hi];
+      const glm::vec3 linearMid = 0.5f * (p0 + p1);
+      const float edgeLen = glm::length(p1 - p0);
+      const uint32_t sharedTris = (lo == hi) ? 0u : geomEdgeTris[key];
+
+      // Clamped Phong tangent projection only on smooth interior manifold edges
+      float effAlpha = (sharedTris >= 2u && glm::dot(n0, n1) > 0.55f) ? phongAlpha : 0.0f;
+      glm::vec3 disp(0.0f);
+      if (effAlpha > 0.0f && edgeLen > 1e-6f) {
+        const glm::vec3 proj0 = linearMid - glm::dot(linearMid - p0, n0) * n0;
+        const glm::vec3 proj1 = linearMid - glm::dot(linearMid - p1, n1) * n1;
+        disp = 0.5f * effAlpha * ((proj0 + proj1) - 2.0f * linearMid);
+        const float maxDisp = 0.055f * edgeLen;
+        const float dLen = glm::length(disp);
+        if (dLen > maxDisp && dLen > 1e-6f) {
+          disp *= (maxDisp / dLen);
+        }
+      }
+      mc.pos = linearMid + disp;
+      const glm::vec3 ns = n0 + n1;
+      const float nl = glm::length(ns);
+      mc.nrm = (nl > 1e-6f) ? (ns / nl) : n0;
+
+      // Blend skeletal skinning weights from canonical group representatives
+      const GltfVertex& va = prim.vertices[gRepVert[lo]];
+      const GltfVertex& vb = prim.vertices[gRepVert[hi]];
+      std::array<std::pair<uint32_t, float>, 8> cand{};
+      size_t candCnt = 0;
+      auto accumBone = [&](uint32_t j, float w) {
+        if (w <= 1e-5f) return;
+        for (size_t ci = 0; ci < candCnt; ++ci) {
+          if (cand[ci].first == j) {
+            cand[ci].second += w;
+            return;
+          }
+        }
+        if (candCnt < cand.size()) cand[candCnt++] = {j, w};
+      };
+      for (int c = 0; c < 4; ++c) accumBone(va.joints[c], va.weights[c] * 0.5f);
+      for (int c = 0; c < 4; ++c) accumBone(vb.joints[c], vb.weights[c] * 0.5f);
+      for (size_t i = 1; i < candCnt; ++i) {
+        const auto cur = cand[i];
+        size_t j = i;
+        while (j > 0 && cand[j - 1].second < cur.second) {
+          cand[j] = cand[j - 1];
+          --j;
+        }
+        cand[j] = cur;
+      }
+      const size_t k = std::min<size_t>(4u, candCnt);
+      float wSum = 0.0f;
+      for (size_t ci = 0; ci < k; ++ci) wSum += cand[ci].second;
+      if (wSum > 1e-5f) {
+        mc.joints = glm::uvec4(0u);
+        mc.weights = glm::vec4(0.0f);
+        for (size_t ci = 0; ci < k; ++ci) {
+          mc.joints[static_cast<int>(ci)] = cand[ci].first;
+          mc.weights[static_cast<int>(ci)] = cand[ci].second / wSum;
+        }
+      }
+      return geomMidMap.emplace(key, mc).first->second;
+    };
+
+    // 3. Subdivide every triangle 1 -> 4 with exact attribute-edge midpoint caching
+    std::unordered_map<uint64_t, uint32_t> vertEdgeMid;
+    vertEdgeMid.reserve(triCount * 3u);
+    std::vector<uint32_t> newIndices;
+    newIndices.reserve(triCount * 12u);
+    prim.vertices.reserve(origV + triCount * 2u);
+
+    auto getVertMid = [&](uint32_t i0, uint32_t i1) -> uint32_t {
+      const uint64_t vKey = packEdge(i0, i1);
+      auto it = vertEdgeMid.find(vKey);
+      if (it != vertEdgeMid.end()) return it->second;
+
+      const auto& gm = getGeomMid(vGroup[i0], vGroup[i1]);
+      const GltfVertex& v0 = prim.vertices[i0];
+      const GltfVertex& v1 = prim.vertices[i1];
+      GltfVertex vm{};
+      vm.position = gm.pos;
+      vm.normal = gm.nrm;
+      vm.uv = 0.5f * (v0.uv + v1.uv);
+      vm.color = 0.5f * (v0.color + v1.color);
+      vm.joints = gm.joints;
+      vm.weights = gm.weights;
+
+      const uint32_t newIdx = static_cast<uint32_t>(prim.vertices.size());
+      prim.vertices.push_back(vm);
+      vertEdgeMid.emplace(vKey, newIdx);
+      return newIdx;
+    };
+
+    for (size_t t = 0; t < triCount; ++t) {
+      const uint32_t i0 = prim.indices[t * 3u + 0u];
+      const uint32_t i1 = prim.indices[t * 3u + 1u];
+      const uint32_t i2 = prim.indices[t * 3u + 2u];
+      if (i0 >= origV || i1 >= origV || i2 >= origV) continue;
+      const uint32_t m01 = getVertMid(i0, i1);
+      const uint32_t m12 = getVertMid(i1, i2);
+      const uint32_t m20 = getVertMid(i2, i0);
+
+      newIndices.insert(newIndices.end(), {
+        i0,  m01, m20,
+        m01, i1,  m12,
+        m20, m12, i2,
+        m01, m12, m20,
+      });
+    }
+    prim.indices.swap(newIndices);
+  }
+
+  upgradeCharacterNormals(model, 56.0f);
+}
+
+void CharacterTailor::appendVolumetricHairCrown(GltfModel& bizModel) {
+  // Avoid duplicate hair crown if called more than once
+  for (const auto& m : bizModel.materials) {
+    if (m.name == "voss_volumetric_hair") return;
+  }
+
+  // Locate primary head primitive (m005_head) to sprout 3D ribbons directly from scalp triangles
+  int headPrimIdx = -1;
+  size_t bestVerts = 0;
+  for (size_t pi = 0; pi < bizModel.primitives.size(); ++pi) {
+    const auto& p = bizModel.primitives[pi];
+    if (!p.hasSkin || p.materialIndex < 0 || static_cast<size_t>(p.materialIndex) >= bizModel.materials.size()) continue;
+    const std::string mLow = toLowerCopy(bizModel.materials[p.materialIndex].name);
+    if (containsAny(mLow, {"head", "face"}) && p.vertices.size() > bestVerts) {
+      bestVerts = p.vertices.size();
+      headPrimIdx = static_cast<int>(pi);
+    }
+  }
+  if (headPrimIdx < 0) return;
+
+  const GltfPrimitive& headPrim = bizModel.primitives[static_cast<size_t>(headPrimIdx)];
+  const GltfMaterialInfo& headMat = bizModel.materials[static_cast<size_t>(headPrim.materialIndex)];
+  const GltfTextureData* headAlb =
+    (headMat.baseColorTexIndex >= 0 && static_cast<size_t>(headMat.baseColorTexIndex) < bizModel.textures.size())
+      ? &bizModel.textures[static_cast<size_t>(headMat.baseColorTexIndex)]
+      : nullptr;
+
+  auto sampleScalpLuma = [&](const glm::vec2& uv) -> float {
+    if (!headAlb || headAlb->width == 0 || headAlb->height == 0 || headAlb->rgba8.empty()) return 0.12f;
+    const float u = uv.x - std::floor(uv.x);
+    const float v = uv.y - std::floor(uv.y);
+    const uint32_t px = std::min(headAlb->width - 1u, static_cast<uint32_t>(u * headAlb->width));
+    const uint32_t py = std::min(headAlb->height - 1u, static_cast<uint32_t>(v * headAlb->height));
+    const size_t idx = (static_cast<size_t>(py) * headAlb->width + px) * 4u;
+    return (0.299f * headAlb->rgba8[idx] + 0.587f * headAlb->rgba8[idx + 1u] + 0.114f * headAlb->rgba8[idx + 2u]) / 255.0f;
+  };
+
+  // Measure head bounding box in rest-pose space (on business.glb: Z is Up [0.70..1.00], -Y is Face, +Y is Back)
+  glm::vec3 hMin(1e9f), hMax(-1e9f);
+  for (const auto& v : headPrim.vertices) {
+    hMin = glm::min(hMin, v.position);
+    hMax = glm::max(hMax, v.position);
+  }
+  const glm::vec3 hSize = hMax - hMin;
+  const bool zIsUp = (hSize.z >= hSize.y && hMax.z > 0.65f);
+  const float upMin = zIsUp ? hMin.z : hMin.y;
+  const float upMax = zIsUp ? hMax.z : hMax.y;
+  const float upSpan = std::max(0.05f, upMax - upMin);
+  const float headRadius = 0.5f * std::max(hSize.x, zIsUp ? hSize.y : hSize.z);
+
+  struct ScalpAnchor {
+    glm::vec3 pos;
+    glm::vec3 nrm;
+    glm::uvec4 joints;
+    glm::vec4 weights;
+  };
+  std::vector<ScalpAnchor> candidates;
+  const size_t triCnt = headPrim.indices.size() / 3u;
+  candidates.reserve(512);
+
+  for (size_t t = 0; t < triCnt; ++t) {
+    const uint32_t i0 = headPrim.indices[t * 3u + 0u];
+    const uint32_t i1 = headPrim.indices[t * 3u + 1u];
+    const uint32_t i2 = headPrim.indices[t * 3u + 2u];
+    if (i0 >= headPrim.vertices.size() || i1 >= headPrim.vertices.size() || i2 >= headPrim.vertices.size()) continue;
+    const auto& v0 = headPrim.vertices[i0];
+    const auto& v1 = headPrim.vertices[i1];
+    const auto& v2 = headPrim.vertices[i2];
+    const glm::vec3 cPos = (v0.position + v1.position + v2.position) / 3.0f;
+    glm::vec3 cNrm = v0.normal + v1.normal + v2.normal;
+    const float nl = glm::length(cNrm);
+    if (nl <= 1e-5f) continue;
+    cNrm /= nl;
+
+    const float upFrac = ((zIsUp ? cPos.z : cPos.y) - upMin) / upSpan;
+    const float backCoord = zIsUp ? cPos.y : -cPos.z; // + is back of skull, - is front face
+    // Keep upper cranium, side temples, and back nape; exclude forehead/brows/eyes/ears
+    const bool onTopCrown = (upFrac > 0.63f && backCoord > -0.088f);
+    const bool onBackOrSides = (upFrac > 0.34f && backCoord > -0.005f);
+    if (!onTopCrown && !onBackOrSides) continue;
+    if ((zIsUp ? cNrm.z : cNrm.y) < -0.35f) continue;
+
+    const glm::vec2 cUv = (v0.uv + v1.uv + v2.uv) / 3.0f;
+    if (sampleScalpLuma(cUv) > 0.24f) continue;
+
+    candidates.push_back({cPos, cNrm, v0.joints, v0.weights});
+  }
+  if (candidates.empty()) return;
+
+  // Synthesize 128x128 anisotropic dark-espresso hair strand RGBA + ORM texture
+  constexpr uint32_t kTexSz = 128u;
+  GltfTextureData hairAlb;
+  hairAlb.width = kTexSz;
+  hairAlb.height = kTexSz;
+  hairAlb.rgba8.resize(static_cast<size_t>(kTexSz) * kTexSz * 4u, 0u);
+
+  GltfTextureData hairOrm;
+  hairOrm.width = 1u;
+  hairOrm.height = 1u;
+  hairOrm.rgba8 = {245u, 198u, 0u, 255u}; // natural satin keratin sheen (roughness ~0.77, metallic 0)
+
+  for (uint32_t y = 0; y < kTexSz; ++y) {
+    const float v = static_cast<float>(y) / static_cast<float>(kTexSz - 1u); // 0 = root, 1 = tip
+    for (uint32_t x = 0; x < kTexSz; ++x) {
+      const float u = static_cast<float>(x) / static_cast<float>(kTexSz - 1u);
+      // Multi-fiber longitudinal strands + feathered edges & tapered tips
+      const float edgeFade = std::sin(std::clamp(u, 0.0f, 1.0f) * 3.14159265f);
+      const float strandWave = 0.5f + 0.5f * std::sin(u * 62.8318f + std::sin(v * 9.0f) * 0.6f);
+      const float fineFiber = 0.5f + 0.5f * std::sin(u * 138.2f);
+      const float tipTaper = 1.0f - std::pow(v, 2.2f) * 0.82f;
+      const float alpha01 = std::clamp(edgeFade * tipTaper * (0.62f + 0.38f * strandWave), 0.0f, 1.0f);
+
+      // Root-to-crown espresso melanin highlight
+      const float sheenBand = std::exp(-std::pow((v - 0.38f) * 3.4f, 2.0f)) * 0.35f;
+      const float shade = (0.55f + 0.45f * v) * (0.72f + 0.28f * fineFiber) + sheenBand;
+      const uint8_t r = static_cast<uint8_t>(clampByte(28.0f * shade));
+      const uint8_t g = static_cast<uint8_t>(clampByte(21.0f * shade));
+      const uint8_t b = static_cast<uint8_t>(clampByte(18.0f * shade));
+      const uint8_t a = static_cast<uint8_t>(clampByte(alpha01 * 255.0f));
+
+      const size_t pi = (static_cast<size_t>(y) * kTexSz + x) * 4u;
+      hairAlb.rgba8[pi + 0u] = r;
+      hairAlb.rgba8[pi + 1u] = g;
+      hairAlb.rgba8[pi + 2u] = b;
+      hairAlb.rgba8[pi + 3u] = a;
+    }
+  }
+
+  const int32_t albIdx = static_cast<int32_t>(bizModel.textures.size());
+  bizModel.textures.push_back(std::move(hairAlb));
+  const int32_t ormIdx = static_cast<int32_t>(bizModel.textures.size());
+  bizModel.textures.push_back(std::move(hairOrm));
+
+  GltfMaterialInfo hairMat{};
+  hairMat.name = "voss_volumetric_hair";
+  hairMat.baseColor = glm::vec4(1.0f);
+  hairMat.metallic = 0.0f;
+  hairMat.roughness = 0.78f;
+  hairMat.alphaCutoff = 0.30f;
+  hairMat.doubleSided = true;
+  hairMat.transparent = false;
+  hairMat.baseColorTexIndex = albIdx;
+  hairMat.metallicRoughnessTexIndex = ormIdx;
+  const int32_t hairMatIdx = static_cast<int32_t>(bizModel.materials.size());
+  bizModel.materials.push_back(std::move(hairMat));
+
+  // Build up to 240 curved 3-segment 3D hair ribbons across 2 volumetric loft layers
+  GltfPrimitive hairPrim{};
+  hairPrim.materialIndex = hairMatIdx;
+  hairPrim.nodeIndex = headPrim.nodeIndex;
+  hairPrim.hasSkin = true;
+
+  const size_t targetStrands = std::min<size_t>(240u, candidates.size());
+  const glm::vec3 worldUp = zIsUp ? glm::vec3(0.0f, 0.0f, 1.0f) : glm::vec3(0.0f, 1.0f, 0.0f);
+  const glm::vec3 sweepBack = zIsUp ? glm::vec3(0.0f, 1.0f, 0.0f) : glm::vec3(0.0f, 0.0f, -1.0f);
+
+  for (size_t si = 0; si < targetStrands; ++si) {
+    const size_t ci = (si * candidates.size()) / targetStrands;
+    const ScalpAnchor& sc = candidates[ci];
+    const float hash01 = std::fmod(static_cast<float>(si) * 0.6180339f, 1.0f);
+    const bool upperLayer = (si % 2u == 1u);
+
+    // Executive side-part flow: swept back (+back) with subtle right-part Comb flow and gravity droop
+    const float partPushX = (sc.pos.x > -0.035f) ? 0.28f : -0.32f;
+    glm::vec3 flowDir = sweepBack * 0.86f + glm::vec3(partPushX, 0.0f, 0.0f) - worldUp * 0.28f;
+    // Project onto tangent of skull + slight loft so strands layer cleanly over the cranium
+    flowDir = flowDir - glm::dot(flowDir, sc.nrm) * sc.nrm * 0.65f;
+    const float fl = glm::length(flowDir);
+    flowDir = (fl > 1e-5f) ? (flowDir / fl) : sweepBack;
+
+    glm::vec3 sideVec = glm::cross(sc.nrm, flowDir);
+    const float sl = glm::length(sideVec);
+    sideVec = (sl > 1e-5f) ? (sideVec / sl) : glm::vec3(1.0f, 0.0f, 0.0f);
+
+    const float strandLen = headRadius * (upperLayer ? (0.34f + 0.10f * hash01) : (0.25f + 0.08f * hash01));
+    const float halfWidth = headRadius * (upperLayer ? 0.088f : 0.098f);
+    const float rootLoft = headRadius * (upperLayer ? 0.028f : 0.010f);
+
+    constexpr int kSegs = 3;
+    const uint32_t baseV = static_cast<uint32_t>(hairPrim.vertices.size());
+    for (int k = 0; k <= kSegs; ++k) {
+      const float t = static_cast<float>(k) / static_cast<float>(kSegs);
+      const float arch = std::sin(t * 3.14159265f) * headRadius * (upperLayer ? 0.048f : 0.028f);
+      const float droop = t * t * headRadius * 0.085f;
+      const glm::vec3 center =
+        sc.pos +
+        sc.nrm * (rootLoft + arch) +
+        flowDir * (t * strandLen) -
+        worldUp * droop;
+      const float wScale = 1.0f - 0.58f * t * t;
+      const glm::vec3 ribNrm = glm::normalize(sc.nrm * (1.0f - 0.35f * t) + flowDir * (0.35f * t));
+
+      for (int s = 0; s < 2; ++s) {
+        GltfVertex hv{};
+        hv.position = center + sideVec * ((s == 0 ? -1.0f : 1.0f) * halfWidth * wScale);
+        hv.normal = ribNrm;
+        hv.uv = glm::vec2(static_cast<float>(s), t);
+        hv.color = glm::vec4(1.0f);
+        hv.joints = sc.joints;
+        hv.weights = sc.weights;
+        hairPrim.vertices.push_back(hv);
+      }
+    }
+    for (int k = 0; k < kSegs; ++k) {
+      const uint32_t r0 = baseV + static_cast<uint32_t>(k * 2);
+      const uint32_t r1 = r0 + 2u;
+      hairPrim.indices.insert(hairPrim.indices.end(), {
+        r0, r0 + 1u, r1 + 1u,
+        r0, r1 + 1u, r1,
+      });
+    }
+  }
+
+  if (!hairPrim.indices.empty()) {
+    bizModel.primitives.push_back(std::move(hairPrim));
+  }
 }
 
 void CharacterTailor::polishBaseBusinessman(GltfModel& bizModel) {
   polishCharacterModel(bizModel);
+  appendVolumetricHairCrown(bizModel);
 }
 
 void CharacterTailor::applyBusinessSuitTailoring(

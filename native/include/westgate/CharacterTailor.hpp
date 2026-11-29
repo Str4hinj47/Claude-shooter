@@ -70,7 +70,13 @@ class CharacterTailor {
   /** Generalized smooth normals + shoulder weights + skin/hair/opacity PBR setup for any humanoid GLB. */
   static void polishCharacterModel(GltfModel& model);
 
-  /** Apply upgradeCharacterNormals + smoothSuitShoulderWeights + material tuning to base business.glb. */
+  /** Seam-locked, boundary-locked Skinned Phong Tessellation (4x triangles, zero UV/socket seam splits). */
+  static void subdivideSkinnedCharacterMesh(GltfModel& model, float phongAlpha = 0.40f);
+
+  /** Generate 3D multi-layered curved anisotropic hair strands rigged to scalp skin joints on business.glb. */
+  static void appendVolumetricHairCrown(GltfModel& bizModel);
+
+  /** Apply upgradeCharacterNormals + smoothSuitShoulderWeights + Phong tessellation + 3D hair to business.glb. */
   static void polishBaseBusinessman(GltfModel& bizModel);
 
   /**

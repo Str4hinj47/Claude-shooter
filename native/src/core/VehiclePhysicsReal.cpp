@@ -403,6 +403,28 @@ std::array<RealVehicleSpec, kVehicleModelCount> buildCatalogSpecs() {
     s.brakeTorqueFront = 8800.0f; s.brakeTorqueRear = 7600.0f; s.dragAreaCdA = 2.40f;
   }
 
+  // 20: Skyhawk Single-Engine Prop Plane
+  {
+    auto& s = t[static_cast<size_t>(VehicleModelKind::PropPlane)];
+    s.id = "prop_plane"; s.displayName = "Westgate Skyhawk 172";
+    s.massKg = 1120.0f; s.yawInertia = 1850.0f; s.wheelbase = 2.40f; s.cgToFront = 1.05f; s.cgToRear = 1.35f;
+    s.cgHeight = 0.72f; s.chassisHalfWidth = 1.40f; s.chassisHalfHeight = 0.85f; s.chassisHalfLength = 3.80f;
+    s.idleRpm = 900.0f; s.peakTorqueNm = 420.0f; s.peakTorqueRpm = 2400.0f;
+    s.peakPowerKw = 180.0f; s.peakPowerRpm = 2700.0f; s.redlineRpm = 2900.0f;
+    s.numGears = 1; s.gearRatios = {1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+  }
+
+  // 21: Sovereign Executive Twin-Turbofan Jet
+  {
+    auto& s = t[static_cast<size_t>(VehicleModelKind::ExecutiveJet)];
+    s.id = "exec_jet"; s.displayName = "Sovereign G650 Jet";
+    s.massKg = 6400.0f; s.yawInertia = 12400.0f; s.wheelbase = 5.40f; s.cgToFront = 2.60f; s.cgToRear = 2.80f;
+    s.cgHeight = 1.15f; s.chassisHalfWidth = 1.90f; s.chassisHalfHeight = 1.45f; s.chassisHalfLength = 6.80f;
+    s.idleRpm = 1800.0f; s.peakTorqueNm = 2200.0f; s.peakTorqueRpm = 6500.0f;
+    s.peakPowerKw = 1450.0f; s.peakPowerRpm = 8800.0f; s.redlineRpm = 9500.0f;
+    s.numGears = 1; s.gearRatios = {1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+  }
+
   return t;
 }
 

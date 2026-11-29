@@ -173,6 +173,9 @@ add_library(westgate_core STATIC
   src/core/GameSession.cpp
   src/core/GameSessionCampaign.cpp
   src/core/GameSessionWorld.cpp
+  src/core/GameSessionGym.cpp
+  src/core/GameSessionSandbox.cpp
+  src/core/GameSessionEmpire.cpp
   src/render/WeaponSystem3D.cpp
 )
 

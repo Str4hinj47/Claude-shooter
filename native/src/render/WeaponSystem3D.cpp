@@ -1351,6 +1351,15 @@ void WeaponSystem3D::appendAssembledWeapon(
   pushPart(accId, {0.0f, 0.0f, 0.0f}, {1.0f, 1.0f, 1.0f}, accCol, accRough, accMetal);
   pushPart(hwId, {0.0f, 0.0f, 0.0f}, {1.0f, 1.0f, 1.0f}, hwCol, hwRough, hwMetal);
 
+  // Custom Laser-Engraved Receiver Serial Plate (visible in 1st-person viewmodel & Gunsmith Studio)
+  if (!w.serialTag.empty()) {
+    const glm::vec3 plateCol = (w.bodyFinish == WeaponFinishKind::Gold)
+      ? glm::vec3(0.14f, 0.14f, 0.16f)
+      : glm::vec3(0.86f, 0.74f, 0.42f);
+    const glm::vec3 plateLocal(isPistol ? -0.0145f : -0.0205f, isPistol ? 0.036f : 0.044f, (isPistol ? 0.035f : 0.055f) + slideKickZ);
+    pushPart(WeaponMeshPartId::Optic_Lens, plateLocal, glm::vec3(0.06f, 0.30f, 1.35f), plateCol, 0.22f, 0.94f);
+  }
+
   // Modular Magazine(s): renders both the tumbling gravity-dropped spent mag AND the fresh mag locked in Julian's left hand!
   if (ms.hasBoxMag || w.mag == WeaponMagKind::Drum) {
     const bool useDrumMesh = (w.mag == WeaponMagKind::Drum && !isPistol);

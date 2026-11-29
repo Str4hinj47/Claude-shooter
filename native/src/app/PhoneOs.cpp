@@ -712,12 +712,12 @@ void updateAndDrawPhoneOs(
         ImGui::SetCursorScreenPos({bodyX, bodyY});
         ImGui::BeginChild("##BlackNetBody", {bodyW, bodyH}, false);
 
-        const char* subTabs[3] = {"Dossiers", "Fixer Hits", "Races & Pit"};
-        for (int ti = 0; ti < 3; ++ti) {
+        const char* subTabs[4] = {"Ops", "Hits", "Pit", "Heists"};
+        for (int ti = 0; ti < 4; ++ti) {
           if (ti > 0) ImGui::SameLine();
           const bool sel = (phone.blackNetSubTab == ti);
           if (sel) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.76f, 0.14f, 0.18f, 1.0f));
-          if (ImGui::Button(subTabs[ti], {(bodyW - 16.0f) / 3.0f, 25.0f})) {
+          if (ImGui::Button(subTabs[ti], {(bodyW - 24.0f) / 4.0f, 25.0f})) {
             phone.blackNetSubTab = ti;
           }
           if (sel) ImGui::PopStyleColor();
@@ -767,7 +767,7 @@ void updateAndDrawPhoneOs(
             ImGui::Separator();
             ImGui::PopID();
           }
-        } else {
+        } else if (phone.blackNetSubTab == 2) {
           ImGui::TextColored({1.0f, 0.78f, 0.28f, 1.0f}, "STREET RACES ($USD PRIZE):");
           for (size_t i = 0; i < session.races().size(); ++i) {
             const auto& r = session.races()[i];
@@ -804,6 +804,46 @@ void updateAndDrawPhoneOs(
               ImGui::SameLine();
               if (ImGui::SmallButton("Bet Blue $150")) session.startSpectatorBout(static_cast<int>(mi), 1, 150, false, world, audio);
             }
+            ImGui::PopID();
+          }
+        } else {
+          ImGui::TextColored({0.98f, 0.78f, 0.30f, 1.0f}, "MULTI-STAGE GRAND HEIST PLANNER");
+          if (session.activeHeist().active) {
+            ImGui::TextColored({0.42f, 0.96f, 0.62f, 1.0f}, "ACTIVE STAGE %d/3", session.activeHeist().stage + 1);
+            ImGui::TextWrapped("%s", session.activeHeist().directiveText.c_str());
+            if (ImGui::SmallButton("Abort Heist Stage")) session.abortActiveHeist();
+            ImGui::Separator();
+          }
+          const char* apLbls[3] = {"Vent", "Social", "Loud"};
+          ImGui::TextDisabled("Approach:");
+          for (int ai = 0; ai < 3; ++ai) {
+            ImGui::SameLine();
+            if (phone.heistApproachIdx == ai) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.76f, 0.22f, 0.22f, 1.0f));
+            if (ImGui::SmallButton(apLbls[ai])) phone.heistApproachIdx = ai;
+            if (phone.heistApproachIdx == ai) ImGui::PopStyleColor();
+          }
+          ImGui::SliderInt("Driver", &phone.heistDriverTier, 0, 2);
+          ImGui::SliderInt("Hacker", &phone.heistHackerTier, 0, 2);
+          ImGui::SliderInt("Gunman", &phone.heistGunmanTier, 0, 2);
+          ImGui::Separator();
+          for (size_t hi = 0; hi < session.heists().size(); ++hi) {
+            const auto& h = session.heists()[hi];
+            ImGui::PushID(static_cast<int>(5380 + hi));
+            ImGui::TextColored({0.96f, 0.98f, 1.0f, 1.0f}, "%s", h.title.c_str());
+            ImGui::TextDisabled("%s • Gross %s", h.district.c_str(), formatUsd(h.potentialTakeUsd).c_str());
+            ImGui::Text("Preps: [%s] [%s] • Runs: %d",
+                        h.prepDone[0] ? "OK" : "..", h.prepDone[1] ? "OK" : "..", h.completions);
+            const char* btnTxt = !h.prepDone[0] ? "Launch Prep 1" : (!h.prepDone[1] ? "Launch Prep 2" : "LAUNCH VAULT FINALE");
+            if (ImGui::SmallButton(btnTxt)) {
+              session.configureHeistPlan(
+                static_cast<int>(hi),
+                static_cast<HeistApproach>(phone.heistApproachIdx),
+                phone.heistDriverTier, phone.heistHackerTier, phone.heistGunmanTier
+              );
+              session.launchHeistStage(static_cast<int>(hi), player, world, audio);
+              ioPhoneOpen = false;
+            }
+            ImGui::Separator();
             ImGui::PopID();
           }
         }
@@ -969,29 +1009,79 @@ void updateAndDrawPhoneOs(
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.10f, 0.13f, 0.20f, 1.0f));
         ImGui::BeginChild("##DynastyBody", {bodyW, bodyH}, false);
 
-        ImGui::TextColored({0.06f, 0.56f, 0.34f, 1.0f}, "AVAILABLE FUNDS: %s", formatUsd(session.playerCash()).c_str());
-        ImGui::TextWrapped("Every Sky-Suite includes a private Walk-In Wardrobe & Armory Bench inside.");
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
+        if (ImGui::Button("Safehouses", {(bodyW - 10.0f) * 0.5f, 24.0f})) phone.dynastySubTab = 0;
+        ImGui::SameLine();
+        if (ImGui::Button("Empire Fronts", {(bodyW - 10.0f) * 0.5f, 24.0f})) phone.dynastySubTab = 1;
+        ImGui::PopStyleColor();
         ImGui::Separator();
 
-        for (size_t ai = 0; ai < session.apartments().size(); ++ai) {
-          const auto& apt = session.apartments()[ai];
-          ImGui::PushID(static_cast<int>(5600 + ai));
-          ImGui::TextColored(apt.owned ? ImVec4(0.06f, 0.58f, 0.36f, 1.0f) : ImVec4(0.12f, 0.16f, 0.24f, 1.0f),
-                             "%s %s", apt.name.c_str(), apt.owned ? "[OWNED]" : "");
-          ImGui::TextColored({0.42f, 0.48f, 0.58f, 1.0f}, "%s", apt.district.c_str());
-          ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
-          if (!apt.owned) {
-            char bLbl[64];
-            std::snprintf(bLbl, sizeof(bLbl), "Buy Deed (%s)", formatUsd(apt.price).c_str());
-            if (ImGui::SmallButton(bLbl)) session.buyApartment(static_cast<int>(ai), audio);
-            ImGui::SameLine();
+        ImGui::TextColored({0.06f, 0.56f, 0.34f, 1.0f}, "AVAILABLE FUNDS: %s", formatUsd(session.playerCash()).c_str());
+        if (phone.dynastySubTab == 0) {
+          ImGui::TextWrapped("Every Sky-Suite includes a private Walk-In Wardrobe & Armory Bench inside.");
+          ImGui::Separator();
+
+          for (size_t ai = 0; ai < session.apartments().size(); ++ai) {
+            const auto& apt = session.apartments()[ai];
+            ImGui::PushID(static_cast<int>(5600 + ai));
+            ImGui::TextColored(apt.owned ? ImVec4(0.06f, 0.58f, 0.36f, 1.0f) : ImVec4(0.12f, 0.16f, 0.24f, 1.0f),
+                               "%s %s", apt.name.c_str(), apt.owned ? "[OWNED]" : "");
+            ImGui::TextColored({0.42f, 0.48f, 0.58f, 1.0f}, "%s", apt.district.c_str());
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
+            if (!apt.owned) {
+              char bLbl[64];
+              std::snprintf(bLbl, sizeof(bLbl), "Buy Deed (%s)", formatUsd(apt.price).c_str());
+              if (ImGui::SmallButton(bLbl)) session.buyApartment(static_cast<int>(ai), audio);
+              ImGui::SameLine();
+            }
+            if (ImGui::SmallButton("GPSLobby")) {
+              session.setGpsWaypoint(apt.doorPos, apt.name);
+            }
+            ImGui::PopStyleColor();
+            ImGui::Separator();
+            ImGui::PopID();
           }
-          if (ImGui::SmallButton("GPSLobby")) {
-            session.setGpsWaypoint(apt.doorPos, apt.name);
+        } else {
+          ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
+          if (ImGui::Button("Collect All Empire Vaults", {-1.0f, 24.0f})) {
+            session.collectAllBusinessVaults(audio);
           }
           ImGui::PopStyleColor();
           ImGui::Separator();
-          ImGui::PopID();
+          for (size_t bi = 0; bi < session.businesses().size(); ++bi) {
+            const auto& b = session.businesses()[bi];
+            ImGui::PushID(static_cast<int>(5650 + bi));
+            ImGui::TextColored(b.owned ? ImVec4(0.06f, 0.58f, 0.36f, 1.0f) : ImVec4(0.12f, 0.16f, 0.24f, 1.0f),
+                               "%s [L%d]", b.name.c_str(), b.upgradeLevel);
+            ImGui::TextColored({0.42f, 0.48f, 0.58f, 1.0f}, "%s • +%s/cycle",
+                               b.category.c_str(), formatUsd(b.hourlyIncomeUsd).c_str());
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
+            if (!b.owned) {
+              char bLbl[64];
+              std::snprintf(bLbl, sizeof(bLbl), "Buy (%s)", formatUsd(b.purchasePriceUsd).c_str());
+              if (ImGui::SmallButton(bLbl)) session.buyBusinessProperty(static_cast<int>(bi), audio);
+            } else {
+              if (b.vaultBalanceUsd > 0) {
+                char cLbl[64];
+                std::snprintf(cLbl, sizeof(cLbl), "Vault %s", formatUsd(b.vaultBalanceUsd).c_str());
+                if (ImGui::SmallButton(cLbl)) session.collectBusinessVault(static_cast<int>(bi), audio);
+                ImGui::SameLine();
+              }
+              if (b.upgradeLevel < 3 && ImGui::SmallButton("Upgrade")) {
+                session.upgradeBusinessProperty(static_cast<int>(bi), audio);
+              }
+              ImGui::SameLine();
+              if (!session.contrabandRunActive() && ImGui::SmallButton("Contraband")) {
+                session.startContrabandRun(static_cast<int>(bi), player, world, audio);
+                ioPhoneOpen = false;
+              }
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton("GPS")) session.setGpsWaypoint(b.pos, b.name);
+            ImGui::PopStyleColor();
+            ImGui::Separator();
+            ImGui::PopID();
+          }
         }
         ImGui::EndChild();
         ImGui::PopStyleColor();
@@ -1019,20 +1109,51 @@ void updateAndDrawPhoneOs(
         dl->AddText(fTitle, 30.0f, {card0.x + 14.0f, card0.y + 32.0f}, IM_COL32(255, 255, 255, 255), balStr.c_str());
         dl->AddText(fMono, 11.5f, {card0.x + 14.0f, card1.y - 22.0f}, IM_COL32(167, 243, 208, 225), "VOSS, ELIAS   •••• 4918");
 
-        ImGui::SetCursorScreenPos({bodyX, card1.y + 12.0f});
-        ImGui::BeginChild("##FruitPayLedger", {bodyW, bodyH - 126.0f}, false);
-        ImGui::TextColored({0.58f, 0.86f, 1.0f, 1.0f}, "RECENT TRANSACTIONS");
+        ImGui::SetCursorScreenPos({bodyX, card1.y + 8.0f});
+        ImGui::BeginChild("##FruitPayLedger", {bodyW, bodyH - 122.0f}, false);
+        if (ImGui::Button("Ledger", {(bodyW - 10.0f) * 0.5f, 23.0f})) phone.fruitPaySubTab = 0;
+        ImGui::SameLine();
+        if (ImGui::Button("BAWSAQ Market", {(bodyW - 10.0f) * 0.5f, 23.0f})) phone.fruitPaySubTab = 1;
         ImGui::Separator();
-        for (size_t ti = 0; ti < session.bankTransactions().size(); ++ti) {
-          const auto& tx = session.bankTransactions()[ti];
-          const bool credit = tx.amountUsd >= 0;
-          ImGui::TextColored({0.88f, 0.92f, 0.98f, 1.0f}, "%s", tx.description.c_str());
-          ImGui::TextDisabled("%s", tx.timeLabel.c_str());
-          ImGui::SameLine(bodyW - 96.0f);
-          const std::string amt = (credit ? "+" : "") + formatUsd(tx.amountUsd);
-          ImGui::TextColored(credit ? ImVec4(0.32f, 0.96f, 0.58f, 1.0f) : ImVec4(1.0f, 0.48f, 0.48f, 1.0f),
-                             "%s", amt.c_str());
+
+        if (phone.fruitPaySubTab == 0) {
+          ImGui::TextColored({0.58f, 0.86f, 1.0f, 1.0f}, "RECENT TRANSACTIONS");
           ImGui::Separator();
+          for (size_t ti = 0; ti < session.bankTransactions().size(); ++ti) {
+            const auto& tx = session.bankTransactions()[ti];
+            const bool credit = tx.amountUsd >= 0;
+            ImGui::TextColored({0.88f, 0.92f, 0.98f, 1.0f}, "%s", tx.description.c_str());
+            ImGui::TextDisabled("%s", tx.timeLabel.c_str());
+            ImGui::SameLine(bodyW - 96.0f);
+            const std::string amt = (credit ? "+" : "") + formatUsd(tx.amountUsd);
+            ImGui::TextColored(credit ? ImVec4(0.32f, 0.96f, 0.58f, 1.0f) : ImVec4(1.0f, 0.48f, 0.48f, 1.0f),
+                               "%s", amt.c_str());
+            ImGui::Separator();
+          }
+        } else {
+          ImGui::TextColored({0.42f, 0.96f, 0.68f, 1.0f}, "PORTFOLIO: %s", formatUsd(session.totalPortfolioValueUsd()).c_str());
+          ImGui::Separator();
+          for (size_t si = 0; si < session.bawsaqStocks().size(); ++si) {
+            const auto& st = session.bawsaqStocks()[si];
+            const float chgPct = ((st.price - st.prevPrice) / std::max(1.0f, st.prevPrice)) * 100.0f;
+            ImGui::PushID(static_cast<int>(5720 + si));
+            ImGui::TextColored({0.94f, 0.97f, 1.0f, 1.0f}, "%s • $%.2f", st.ticker.c_str(), st.price);
+            ImGui::SameLine();
+            ImGui::TextColored(chgPct >= 0.0f ? ImVec4(0.32f, 0.96f, 0.58f, 1.0f) : ImVec4(1.0f, 0.45f, 0.45f, 1.0f),
+                               "(%+.1f%%)", chgPct);
+            ImGui::PlotLines("##Spark", st.history.data(), static_cast<int>(st.history.size()), 0, nullptr, st.minPrice, st.maxPrice, {bodyW - 8.0f, 28.0f});
+            ImGui::TextDisabled("Held: %d sh", st.sharesOwned);
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Buy 5")) session.buyBawsaqShares(static_cast<int>(si), 5, audio);
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Buy 25")) session.buyBawsaqShares(static_cast<int>(si), 25, audio);
+            if (st.sharesOwned > 0) {
+              ImGui::SameLine();
+              if (ImGui::SmallButton("Sell All")) session.sellBawsaqShares(static_cast<int>(si), st.sharesOwned, audio);
+            }
+            ImGui::Separator();
+            ImGui::PopID();
+          }
         }
         ImGui::EndChild();
       }

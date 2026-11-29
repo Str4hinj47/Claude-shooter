@@ -543,6 +543,58 @@ void AudioEngine::playThunderclap(float intensity) {
   pushGrain({0.0, 1.35, 78.0, 24.0, 0.38f * k, 0.82f,  0.12f, seed + 57u});
 }
 
+void AudioEngine::setCarRadioState(bool active, int stationIdx) {
+  radioActive_.store(active && stationIdx > 0, std::memory_order_relaxed);
+  radioStation_.store(std::clamp(stationIdx, 0, 4), std::memory_order_relaxed);
+}
+
+void AudioEngine::playRadioTuneSweep() {
+  const uint32_t seed = static_cast<uint32_t>(writeIdx_.load(std::memory_order_relaxed) * 2654435761u + 17u);
+  pushGrain({0.0, 0.095, 2240.0, 740.0, 0.14f, 0.82f, 0.0f, seed});
+  pushGrain({0.0, 0.038, 1280.0, 1560.0, 0.10f, 0.12f, 0.0f, seed + 23u});
+}
+
+void AudioEngine::playHeavyBagHit(const glm::vec3& worldPos, float strength) {
+  float att = 1.0f, pan = 0.0f;
+  computeSpatial(worldPos, 42.0f, att, pan);
+  if (att <= 0.01f) return;
+  const float s = std::clamp(strength, 0.25f, 1.35f) * att;
+  const uint32_t seed = static_cast<uint32_t>(writeIdx_.load(std::memory_order_relaxed) * 2246822519u + 41u);
+  // Deep stuffed-leather thump + crisp galvanized steel chain rattle
+  pushGrain({0.0, 0.14, 148.0, 44.0, 0.36f * s, 0.42f, pan, seed});
+  pushGrain({0.0, 0.055, 620.0, 210.0, 0.18f * s, 0.65f, pan, seed + 7u});
+  pushGrain({0.0, 0.19, 2680.0, 1890.0, 0.11f * s, 0.52f, pan, seed + 19u});
+}
+
+void AudioEngine::playPowerRepChime(bool sweetSpot) {
+  if (sweetSpot) {
+    pushGrain({0.0, 0.13, 1046.5, 1567.98, 0.19f, 0.02f, 0.0f, 0xA11CEu});
+    pushGrain({0.0, 0.20, 1567.98, 2093.0, 0.15f, 0.02f, 0.0f, 0xB22DFu});
+  } else {
+    pushGrain({0.0, 0.08, 587.33, 659.25, 0.13f, 0.08f, 0.0f, 0xC33E0u});
+  }
+}
+
+void AudioEngine::playParachuteDeploy() {
+  const uint32_t seed = static_cast<uint32_t>(writeIdx_.load(std::memory_order_relaxed) * 3266489917u + 61u);
+  pushGrain({0.0, 0.24, 520.0, 110.0, 0.34f, 0.78f, 0.0f, seed});
+  pushGrain({0.0, 0.55, 190.0, 65.0, 0.22f, 0.90f, 0.0f, seed + 37u});
+}
+
+void AudioEngine::playHydrantBurst(const glm::vec3& worldPos) {
+  float att = 1.0f, pan = 0.0f;
+  computeSpatial(worldPos, 85.0f, att, pan);
+  if (att <= 0.01f) return;
+  const uint32_t seed = static_cast<uint32_t>(writeIdx_.load(std::memory_order_relaxed) * 1597334677u + 83u);
+  pushGrain({0.0, 0.11, 940.0, 320.0, 0.28f * att, 0.35f, pan, seed});
+  pushGrain({0.0, 0.95, 420.0, 180.0, 0.26f * att, 0.92f, pan, seed + 29u});
+}
+
+void AudioEngine::playPhoneRingPulse() {
+  pushGrain({0.0, 0.09, 1174.66, 1396.91, 0.15f, 0.0f, 0.08f, 0x7171u});
+  pushGrain({0.0, 0.12, 1567.98, 1174.66, 0.13f, 0.0f, 0.08f, 0x7272u});
+}
+
 void AudioEngine::setMixVolumes(float master, float sfx, float voice, float music) {
   masterVolume_.store(std::clamp(master, 0.0f, 1.0f), std::memory_order_relaxed);
   sfxVolume_.store(std::clamp(sfx, 0.0f, 1.0f), std::memory_order_relaxed);
@@ -584,7 +636,14 @@ void AudioEngine::mixSamples(float* output, uint32_t frameCount) {
     baseHz = 13.5 + static_cast<double>(rpmNorm) * 5.5;
     harmRatioB = 2.0;
     harmRatioC = 26.0;
+  } else if (arch == 5) { // Fixed-wing Prop / Twin-Turbofan Jet whine + thrust roar
+    baseHz = 92.0 + static_cast<double>(rpmNorm) * 245.0;
+    harmRatioB = 2.02;
+    harmRatioC = 5.4;
   }
+
+  const bool radioOn = radioActive_.load(std::memory_order_relaxed);
+  const int radioSt = radioStation_.load(std::memory_order_relaxed);
 
   std::shared_ptr<const DecodedClip> voiceRef, commsRef, musicRef;
   size_t vCur = 0, cCur = 0, mCur = 0;
@@ -626,6 +685,59 @@ void AudioEngine::mixSamples(float* output, uint32_t frameCount) {
         right += musicRef->stereoSamples[mCur * 2 + 1] * mGain * duck * musicMul;
         ++mCur;
       }
+    }
+
+    // Procedural In-Car Stereo Radio Synthesizer (ducks smoothly during voiceovers/news)
+    if (radioOn && radioSt >= 1 && radioSt <= 4 && musicMul > 0.001f) {
+      const double bpm = (radioSt == 1) ? 110.0 : (radioSt == 2) ? 94.0 : (radioSt == 3) ? 128.0 : 82.0;
+      radioBeatClock_ += dt * (bpm / 60.0);
+      if (radioBeatClock_ >= 16.0) radioBeatClock_ -= 16.0;
+      const int barIdx = static_cast<int>(radioBeatClock_ / 4.0) & 3;
+      const double beatFrac = radioBeatClock_ - std::floor(radioBeatClock_);
+      const int step16 = static_cast<int>(radioBeatClock_ * 4.0) & 15;
+      const double step16Frac = (radioBeatClock_ * 4.0) - std::floor(radioBeatClock_ * 4.0);
+
+      static constexpr double kRootsSynth[4] = {55.0, 43.65, 65.41, 49.0}; // Am - F - C - G
+      static constexpr double kRootsFunk[4]  = {49.0, 58.27, 65.41, 55.0}; // Gm - Bb - C - Am
+      static constexpr double kRootsTech[4]  = {41.20, 41.20, 49.0, 46.25}; // E1 warehouse
+      const double rootHz = (radioSt == 1) ? kRootsSynth[barIdx]
+                          : (radioSt == 2) ? kRootsFunk[barIdx]
+                          : (radioSt == 3) ? kRootsTech[barIdx]
+                                           : 65.41;
+
+      const double octMul = (radioSt == 1 && (step16 & 1)) ? 2.0 : 1.0;
+      radioBassPhase_ += dt * rootHz * octMul;
+      if (radioBassPhase_ > 1.0) radioBassPhase_ -= std::floor(radioBassPhase_);
+
+      static constexpr double kArpSemis[8] = {1.0, 1.1892, 1.4983, 2.0, 1.4983, 1.3348, 1.1892, 1.4983};
+      const double leadHz = rootHz * 4.0 * kArpSemis[step16 & 7];
+      radioLeadPhase_ += dt * leadHz;
+      if (radioLeadPhase_ > 1.0) radioLeadPhase_ -= std::floor(radioLeadPhase_);
+      radioPadPhase_ += dt * (rootHz * 2.003);
+      if (radioPadPhase_ > 1.0) radioPadPhase_ -= std::floor(radioPadPhase_);
+
+      float rL = 0.0f, rR = 0.0f;
+      if (radioSt == 4) {
+        // CRUISER TALK 98.4: Warm late-night FM electric piano lounge chord bed
+        const float pad = static_cast<float>(std::sin(kTwoPi * radioPadPhase_) * 0.55 + std::sin(kTwoPi * radioLeadPhase_ * 0.5) * 0.35);
+        rL = pad * 0.045f;
+        rR = pad * 0.048f;
+      } else {
+        // Punchy four-on-the-floor / G-funk kick drum + bassline + stereo lead arp
+        const float kickEnv = static_cast<float>(std::exp(-beatFrac * 11.0));
+        const float kick = static_cast<float>(std::sin(kTwoPi * (54.0 + 95.0 * kickEnv) * beatFrac)) * kickEnv * 0.14f;
+        const float bassEnv = static_cast<float>(std::exp(-step16Frac * (radioSt == 3 ? 5.5 : 3.4)));
+        const float bassSaw = static_cast<float>(2.0 * radioBassPhase_ - 1.0);
+        const float bass = std::tanh(bassSaw * 1.8f) * bassEnv * 0.095f;
+        const float leadEnv = static_cast<float>(std::exp(-step16Frac * 4.2));
+        const float lead = static_cast<float>(std::sin(kTwoPi * radioLeadPhase_)) * leadEnv * (radioSt == 2 ? 0.065f : 0.052f);
+        const float pad = static_cast<float>(std::sin(kTwoPi * radioPadPhase_)) * 0.038f;
+        rL = kick + bass + lead * 0.85f + pad * 1.12f;
+        rR = kick + bass + lead * 1.15f + pad * 0.88f;
+      }
+      const float rDuck = voiceActiveThisFrame ? 0.25f : 1.0f;
+      left  += rL * musicMul * rDuck;
+      right += rR * musicMul * rDuck;
     }
 
     // Multi-harmonic Vehicle / Helicopter Engine Synthesis

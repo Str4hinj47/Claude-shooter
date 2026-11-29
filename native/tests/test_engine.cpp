@@ -2475,6 +2475,277 @@ int main() {
                 rainQuadCount, snowQuadCount, snowSky.snowCover, vmParts.size());
   }
 
+  // 30. Phase A: 13 PBR Gym/Parachute GLB Assets, Aircraft GLBs, Seam-Locked Skinned Tessellation & 3D Volumetric Hair
+  {
+    const std::filesystem::path pubDir = std::filesystem::path(WESTGATE_SOURCE_ROOT) / "public";
+    static const char* kNewGlbs[15] = {
+      "models/punching_bag.glb",
+      "models/gym_boxing_ring.glb",
+      "models/gym_power_rack.glb",
+      "models/gym_bench_press.glb",
+      "models/gym_dumbbell_hand.glb",
+      "models/gym_dumbbell_rack.glb",
+      "models/gym_barbell_heavy.glb",
+      "models/gym_kettlebell_set.glb",
+      "models/gym_cable_tower.glb",
+      "models/gym_treadmill.glb",
+      "models/gym_rower.glb",
+      "models/gym_reflex_station.glb",
+      "models/parachute_canopy.glb",
+      "models/plane.glb",
+      "models/jet.glb",
+    };
+    size_t totalLoadedTris = 0;
+    for (const char* rel : kNewGlbs) {
+      westgate::GltfModel mdl;
+      std::string gErr;
+      const bool isBag = (std::string(rel) == "models/punching_bag.glb");
+      WG_CHECK(westgate::GltfAssetLoader::loadGlb((pubDir / rel).string(), mdl, isBag, &gErr));
+      WG_CHECK(!mdl.primitives.empty());
+      size_t mTris = 0;
+      float minY = 1e9f, maxY = -1e9f, minX = 1e9f, maxX = -1e9f;
+      for (const auto& pr : mdl.primitives) {
+        mTris += pr.indices.size() / 3;
+        for (const auto& v : pr.vertices) {
+          minY = std::min(minY, v.position.y);
+          maxY = std::max(maxY, v.position.y);
+          minX = std::min(minX, v.position.x);
+          maxX = std::max(maxX, v.position.x);
+        }
+      }
+      WG_CHECK(mTris >= 24);
+      totalLoadedTris += mTris;
+      if (std::string(rel) == "models/punching_bag.glb") {
+        const float h = maxY - minY;
+        const float w = maxX - minX;
+        WG_CHECK(h > 1.75f && h < 2.10f && w > 0.45f && w < 0.70f);
+        WG_CHECK(mdl.textures.size() >= 3); // Albedo + Normal + ORM from Substance 4K maps
+      }
+    }
+
+    // Verify Julian Voss seam-locked PN-Phong tessellation + 3D volumetric hair crown on business.glb
+    westgate::GltfModel bizRaw, vossModel;
+    std::string bErr;
+    WG_CHECK(westgate::GltfAssetLoader::loadGlb((pubDir / "characters/business.glb").string(), bizRaw, true, &bErr));
+    size_t rawTris = 0;
+    for (const auto& pr : bizRaw.primitives) rawTris += pr.indices.size() / 3;
+    westgate::CharacterTailor::polishBaseBusinessman(bizRaw); // invokes subdivideSkinnedCharacterMesh + appendVolumetricHairCrown
+    size_t subTris = 0;
+    for (const auto& pr : bizRaw.primitives) {
+      subTris += pr.indices.size() / 3;
+      for (const auto& v : pr.vertices) {
+        const float wSum = v.weights.x + v.weights.y + v.weights.z + v.weights.w;
+        WG_CHECK(std::abs(wSum - 1.0f) < 2e-3f);
+      }
+    }
+    WG_CHECK(subTris >= rawTris * 3 + 400); // 4x Loop/Phong tessellation + 3D volumetric hair ribbons on m005_head
+
+    westgate::CharacterTailor::applyBusinessSuitTailoring(
+      bizRaw, vossModel, pubDir, westgate::CharacterTailor::suitPresets()[0].id
+    );
+    size_t vossTris = 0;
+    for (const auto& pr : vossModel.primitives) vossTris += pr.indices.size() / 3;
+    WG_CHECK(vossTris == subTris && !vossModel.textures.empty());
+
+    std::printf("[PASS] Phase A Assets & Tailor Suite: 15 PBR GLBs (%zu tris), Voss Subdiv+3DHair (%zu -> %zu tris)=OK\n",
+                totalLoadedTris, rawTris, vossTris);
+  }
+
+  // 31. Phase B: Ironworks Athletic Club (Safe Zone, 4 Pendulum Heavy Bags, 6 Stations across all 8 Stats, 3-Tier Sparring)
+  {
+    westgate::PlayerController pGym;
+    pGym.init(&physics, world.spawnPos, 0.0f);
+    westgate::GameSession sGym;
+    sGym.init(world, &pGym, &physics);
+    westgate::AudioEngine aud;
+
+    const glm::vec3 gCenter = sGym.gymFloorCenter();
+    WG_CHECK(std::abs(gCenter.x - (-250.0f)) < 1.0f && std::abs(gCenter.z - 20.0f) < 1.0f);
+    WG_CHECK(sGym.isInsideGymProtectedZone(gCenter));
+    sGym.reportCrime(westgate::CrimeKind::Assault, gCenter, world, &aud);
+    WG_CHECK(sGym.wantedStars() == 0); // Sanctioned Ironworks safe zone never triggers WPD!
+
+    // Verify 4 heavy punching bags & 2D spring-pendulum physics response
+    WG_CHECK(sGym.heavyBags().size() == 4);
+    const glm::vec3 bagPos = sGym.heavyBags()[0].ceilingPivot - glm::vec3(0.0f, 1.2f, 0.0f);
+    const float strBefore = sGym.bodyStatValue(westgate::BodyStatKind::Strength);
+    sGym.impulseHeavyBagsNear(bagPos - glm::vec3(0.0f, 0.0f, 1.0f), glm::vec3(0.0f, 0.0f, 1.0f), 2.5f, 420.0f, &aud);
+    westgate::GameInputFrame idleIn{};
+    for (int f = 0; f < 10; ++f) sGym.update(1.0f / 60.0f, idleIn, pGym, physics, world, &aud);
+    WG_CHECK(std::hypot(sGym.heavyBags()[0].thetaX, sGym.heavyBags()[0].thetaZ) > 0.02f);
+    WG_CHECK(sGym.bodyStatValue(westgate::BodyStatKind::Strength) >= strBefore);
+
+    // Verify 6 Power-Rep stations cover ALL 8 BodyStatKind attributes & sweet-spot rep grants XP
+    WG_CHECK(sGym.gymStations().size() == 6);
+    std::array<bool, westgate::kBodyStatCount> statCovered{};
+    for (const auto& st : sGym.gymStations()) {
+      statCovered[static_cast<size_t>(st.primaryStat)] = true;
+      statCovered[static_cast<size_t>(st.secondaryStat)] = true;
+    }
+    for (size_t bi = 0; bi < westgate::kBodyStatCount; ++bi) {
+      WG_CHECK(statCovered[bi]);
+    }
+    WG_CHECK(sGym.startGymStation(0, pGym, &aud) && sGym.gymWorkout().active);
+    // Step until cursor enters sweet spot and trigger Power Rep
+    for (int f = 0; f < 120; ++f) {
+      sGym.update(1.0f / 60.0f, idleIn, pGym, physics, world, &aud);
+      const auto& gw = sGym.gymWorkout();
+      if (std::abs(gw.cursor01 - gw.sweetCenter01) <= gw.sweetHalfWidth * 0.8f) {
+        WG_CHECK(sGym.triggerGymPowerRep(&aud));
+        break;
+      }
+    }
+    WG_CHECK(sGym.gymWorkout().repsCompleted >= 1 && sGym.gymWorkout().sweetStreak >= 1);
+    sGym.stopGymStation();
+    WG_CHECK(!sGym.gymWorkout().active);
+
+    // Verify 3-tier non-lethal Sparring Ring bout & dynamic GLB equipment instancing
+    const auto dynProps = sGym.gatherDynamicGlbProps(1.0f);
+    int bagGlbCnt = 0, ringGlbCnt = 0;
+    for (const auto& dp : dynProps) {
+      if (dp.kind == westgate::DynamicGlbPropKind::PunchingBag) ++bagGlbCnt;
+      if (dp.kind == westgate::DynamicGlbPropKind::GymBoxingRing) ++ringGlbCnt;
+    }
+    WG_CHECK(bagGlbCnt == 4 && ringGlbCnt == 1);
+    WG_CHECK(sGym.startGymSparring(2, pGym, world, &aud) && sGym.gymSparring().active && sGym.gymSparring().rewardUsd == 500);
+
+    std::printf("[PASS] Phase B Ironworks Gym Suite: SafeZone=OK, 4 PendulumBags=OK, 6 Stations (8/8 Stats)=OK, SparringRing=OK\n");
+  }
+
+  // 32. Phase C: Fixed-Wing Flight, Parachute Bailout, Car Radio [Z], 3-Star Chopper, Hydrants, CCTV, Serial Plate & Calls
+  {
+    westgate::PlayerController pSb;
+    pSb.init(&physics, world.spawnPos, 0.0f);
+    westgate::GameSession sSb;
+    sSb.init(world, &pSb, &physics);
+    westgate::AudioEngine aud;
+
+    // Verify PropPlane & ExecutiveJet specs + parked airport/seaport spawns
+    WG_CHECK(westgate::kVehicleModelCount == 22);
+    WG_CHECK(westgate::GameSession::vehicleSpec(westgate::VehicleModelKind::PropPlane).isFixedWing);
+    WG_CHECK(westgate::GameSession::vehicleSpec(westgate::VehicleModelKind::ExecutiveJet).isFixedWing);
+    sSb.grantVehicleOwnership(westgate::VehicleModelKind::ExecutiveJet);
+    const int jetSlot = sSb.spawnPersonalVehicle(westgate::VehicleModelKind::ExecutiveJet, 0, pSb, world, &aud, true);
+    WG_CHECK(jetSlot >= 0 && sSb.inVehicle());
+    const float runwayY = sSb.currentVehicle()->pos.y;
+
+    // Accelerate down runway & pitch up with [Space] to take off!
+    westgate::GameInputFrame flyIn{};
+    flyIn.moveInput.moveForward = 1.0f;
+    flyIn.moveInput.jump = true;
+    for (int f = 0; f < 180; ++f) {
+      sSb.update(1.0f / 30.0f, flyIn, pSb, physics, world, &aud);
+    }
+    WG_CHECK(sSb.currentVehicle()->speed > 30.0f && sSb.currentVehicle()->pos.y > runwayY + 20.0f);
+
+    // Cycle Car Radio [Z] inside cockpit
+    const auto st0 = sSb.radioStation();
+    westgate::GameInputFrame radIn{};
+    radIn.cycleRadioPressed = true;
+    sSb.update(1.0f / 60.0f, radIn, pSb, physics, world, &aud);
+    WG_CHECK(sSb.radioStation() != st0 && sSb.radioBannerTimer() > 0.0f);
+
+    // Bail out mid-air [G] -> freefall -> deploy steerable 9-cell parachute!
+    westgate::GameInputFrame bailIn{};
+    bailIn.interactPressed = true;
+    sSb.update(1.0f / 60.0f, bailIn, pSb, physics, world, &aud);
+    WG_CHECK(!sSb.inVehicle());
+    if (!sSb.parachute().deployed) {
+      WG_CHECK(sSb.deployParachute(&aud));
+    }
+    WG_CHECK(sSb.parachute().deployed);
+    westgate::GameInputFrame glideIn{};
+    glideIn.moveInput.moveRight = -1.0f; // Bank left
+    for (int f = 0; f < 15; ++f) sSb.update(1.0f / 60.0f, glideIn, pSb, physics, world, &aud);
+    bool hasCanopyGlb = false;
+    for (const auto& dp : sSb.gatherDynamicGlbProps(2.0f)) {
+      if (dp.kind == westgate::DynamicGlbPropKind::ParachuteCanopy) hasCanopyGlb = true;
+    }
+    WG_CHECK(hasCanopyGlb);
+    sSb.cutawayParachute();
+
+    // Custom Gunsmith Serial Plate sanitization + 3D viewmodel emission
+    sSb.setWeaponSerialTag(2, "voss-777!");
+    WG_CHECK(sSb.weapons()[2].serialTag == "VOSS-777");
+
+    // Incoming Story Phone Call + 3★ Police Helicopter spawn & shootdown
+    sSb.triggerIncomingPhoneCall("Mara Vance", "Handler", "Meet at the plaza.", "", &aud);
+    WG_CHECK(sSb.incomingCall().ringing);
+    sSb.answerIncomingPhoneCall(&aud);
+    WG_CHECK(sSb.incomingCall().connected && !sSb.incomingCall().ringing);
+
+    for (int c = 0; c < 4; ++c) sSb.reportCrime(westgate::CrimeKind::Robbery, world.spawnPos, world, &aud);
+    WG_CHECK(sSb.wantedStars() >= 3);
+    sSb.update(1.0f / 30.0f, westgate::GameInputFrame{}, pSb, physics, world, &aud);
+    WG_CHECK(sSb.policeChopper().active);
+
+    std::printf("[PASS] Phase C Sandbox Suite: JetTakeoff(alt=%.1fm)=OK, ParachuteCanopy=OK, CarRadio=OK, SerialTag(%s)=OK, 3StarChopper=OK\n",
+                runwayY + 20.0f, sSb.weapons()[2].serialTag.c_str());
+  }
+
+  // 33. Phase D: Multi-Stage Grand Heists, 5 Businesses + Contraband, Live BAWSAQ Stocks & EMS/Pursuit Micro-Events
+  {
+    westgate::PlayerController pEm;
+    pEm.init(&physics, world.spawnPos, 0.0f);
+    westgate::GameSession sEm;
+    sEm.init(world, &pEm, &physics);
+    westgate::AudioEngine aud;
+    sEm.grantCash(50000, "Empire Test Seed");
+
+    // 1. Buy & upgrade business, launch Contraband run & verify BAWSAQ stock trading
+    WG_CHECK(sEm.businesses().size() == 5 && sEm.bawsaqStocks().size() == 4);
+    WG_CHECK(sEm.buyBusinessProperty(0, &aud) && sEm.businesses()[0].owned);
+    WG_CHECK(sEm.upgradeBusinessProperty(0, &aud) && sEm.businesses()[0].upgradeLevel == 2);
+    WG_CHECK(sEm.buyBawsaqShares(0, 10, &aud) && sEm.totalPortfolioValueUsd() > 500);
+    WG_CHECK(sEm.sellBawsaqShares(0, 5, &aud) && sEm.bawsaqStocks()[0].sharesOwned == 5);
+    WG_CHECK(sEm.startContrabandRun(0, pEm, world, &aud) && sEm.contrabandRunActive());
+    // Complete Contraband delivery at dropoff
+    sEm.teleportTo(sEm.contrabandDropPos(), 0.0f, pEm);
+    sEm.update(1.0f / 30.0f, westgate::GameInputFrame{}, pEm, physics, world, &aud);
+    WG_CHECK(!sEm.contrabandRunActive());
+
+    // 2. Full Multi-Stage Grand Heist (Prep 1 -> Prep 2 -> Vault Crack -> Getaway Payout + Market Catalyst)
+    WG_CHECK(sEm.heists().size() == 3);
+    const float sovrBefore = sEm.bawsaqStocks()[0].price;
+    WG_CHECK(sEm.configureHeistPlan(0, westgate::HeistApproach::SilentVent, 2, 2, 1));
+    // Prep 1
+    WG_CHECK(sEm.launchHeistStage(0, pEm, world, &aud) && sEm.activeHeist().stage == 0);
+    sEm.teleportTo(sEm.activeHeist().objectivePos, 0.0f, pEm);
+    westgate::GameInputFrame actIn{};
+    actIn.actionPressed = true;
+    actIn.useHeld = true;
+    sEm.update(1.0f / 30.0f, actIn, pEm, physics, world, &aud);
+    WG_CHECK(sEm.heists()[0].prepDone[0]);
+    // Prep 2
+    WG_CHECK(sEm.launchHeistStage(0, pEm, world, &aud) && sEm.activeHeist().stage == 1);
+    sEm.teleportTo(sEm.activeHeist().objectivePos, 0.0f, pEm);
+    sEm.update(1.0f / 30.0f, actIn, pEm, physics, world, &aud);
+    WG_CHECK(sEm.heists()[0].prepDone[1]);
+    // Vault Finale -> Drill -> Getaway
+    WG_CHECK(sEm.launchHeistStage(0, pEm, world, &aud) && sEm.activeHeist().stage == 2);
+    sEm.teleportTo(sEm.activeHeist().objectivePos, 0.0f, pEm);
+    for (int f = 0; f < 90 && sEm.activeHeist().stage == 2; ++f) {
+      sEm.update(1.0f / 20.0f, actIn, pEm, physics, world, &aud);
+    }
+    WG_CHECK(sEm.activeHeist().stage == 3);
+    const int cashPreGetaway = sEm.playerCash();
+    sEm.teleportTo(sEm.activeHeist().objectivePos, 0.0f, pEm);
+    sEm.update(1.0f / 20.0f, westgate::GameInputFrame{}, pEm, physics, world, &aud);
+    WG_CHECK(!sEm.activeHeist().active && sEm.heists()[0].completions == 1);
+    WG_CHECK(sEm.playerCash() > cashPreGetaway + 15000);
+    WG_CHECK(sEm.bawsaqStocks()[0].price < sovrBefore); // SOVR crashed after Sovereign Reserve raid!
+
+    // 3. Ambient EMS Paramedic Rescue Micro-Event revives downed patient NPC!
+    WG_CHECK(sEm.spawnAmbientMicroEvent(westgate::MicroEventKind::EmsParamedicRescue, pEm.position(), world, &aud));
+    for (int f = 0; f < 160 && sEm.microEvent().active; ++f) {
+      sEm.update(0.05f, westgate::GameInputFrame{}, pEm, physics, world, &aud);
+    }
+    WG_CHECK(!sEm.microEvent().active && sEm.microEventsCompleted() >= 1);
+
+    std::printf("[PASS] Phase D Empire Suite: Heist3Stage(Net+$%d)=OK, 5Businesses+Contraband=OK, BAWSAQ=OK, EMSParamedicCPR=OK\n",
+                sEm.playerCash() - cashPreGetaway);
+  }
+
   std::printf("ALL WESTGATE NATIVE C++20 ENGINE TESTS PASSED.\n");
   return 0;
 }

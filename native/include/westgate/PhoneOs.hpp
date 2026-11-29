@@ -31,7 +31,14 @@ enum class PhoneAppId : uint8_t {
 struct PhoneOsState {
   PhoneAppId activeApp = PhoneAppId::Home;
   float slideProgress = 0.0f; // 0 = offscreen bottom, 1 = popped up on screen
-  int blackNetSubTab = 0;     // 0 = Campaign Ops, 1 = Fixer Hits, 2 = Races & Iron Pit
+  int blackNetSubTab = 0;     // 0 = Campaign Ops, 1 = Fixer Hits, 2 = Races & Pit, 3 = Grand Heists
+  int dynastySubTab = 0;      // 0 = Safehouses, 1 = Empire Businesses
+  int fruitPaySubTab = 0;     // 0 = Bank Ledger, 1 = BAWSAQ Stocks
+  int selectedHeistIdx = 0;
+  int heistApproachIdx = 0;
+  int heistDriverTier = 1;
+  int heistHackerTier = 1;
+  int heistGunmanTier = 1;
   int mapsFilter = 0;         // 0 = Armories & Boutiques, 1 = Garages & Marts, 2 = Apartments, 3 = Landmarks
   int selectedSmsIdx = 0;
   float camZoomFactor = 1.0f; // 1.0x or 2.0x viewfinder indicator

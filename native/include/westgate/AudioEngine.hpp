@@ -88,6 +88,17 @@ public:
   virtual void setWeatherAudioState(float rainIntensity01, float windIntensity01);
   virtual void playThunderclap(float intensity = 0.9f);
 
+  /** Car Radio Synthesizer (0=Off, 1=Westgate FM, 2=Bayshore 96.1, 3=Pulse 104.5, 4=Cruiser Talk 98.4). */
+  virtual void setCarRadioState(bool active, int stationIdx);
+  virtual void playRadioTuneSweep();
+
+  /** Gym heavy-bag leather thud + chain rattle, workout Power Rep chime, Parachute snap, Hydrant burst & Phone ring. */
+  virtual void playHeavyBagHit(const glm::vec3& worldPos, float strength = 0.85f);
+  virtual void playPowerRepChime(bool sweetSpot);
+  virtual void playParachuteDeploy();
+  virtual void playHydrantBurst(const glm::vec3& worldPos);
+  virtual void playPhoneRingPulse();
+
   /** Real-time AAA audio bus mixer & simulation pause mute. */
   void setMixVolumes(float master, float sfx, float voice, float music);
   void setPaused(bool paused) { paused_.store(paused, std::memory_order_relaxed); }
@@ -175,6 +186,13 @@ private:
   float musicGain_ = 0.24f;
   bool musicLoop_ = true;
   std::string activeMusicPath_;
+
+  std::atomic<bool> radioActive_{false};
+  std::atomic<int> radioStation_{0};
+  double radioBeatClock_ = 0.0;
+  double radioBassPhase_ = 0.0;
+  double radioLeadPhase_ = 0.0;
+  double radioPadPhase_ = 0.0;
 };
 
 } // namespace westgate

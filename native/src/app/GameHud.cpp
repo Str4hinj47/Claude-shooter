@@ -1030,6 +1030,12 @@ void drawWestgateHud(
       session.configureWeaponZones(slot, w.bodyFinish, w.accentFinish, w.hardwareFinish, sheenPct * 0.01f, w.reticleColorIdx);
     }
 
+    char serialBuf[16] = {};
+    std::snprintf(serialBuf, sizeof(serialBuf), "%s", w.serialTag.c_str());
+    if (ImGui::InputText("Serial Plate", serialBuf, sizeof(serialBuf))) {
+      session.setWeaponSerialTag(slot, serialBuf);
+    }
+
     ImGui::Spacing();
     ImGui::Separator();
     ImGui::TextColored({0.42f, 0.94f, 0.68f, 1.0f}, "6. BALLISTIC INTERNAL MACHINING ($USD)");
@@ -1481,6 +1487,129 @@ void drawWestgateHud(
         if (ImGui::SmallButton("Cutman +75HP ($50)")) session.buyCutmanHeal();
       } else {
         ImGui::Text("Bet Wins: %d | Net Profit: $%d", pit.betWins, pit.betProfit);
+      }
+      ImGui::End();
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 4B. Phase B-D Live Open-World Overlays (Cinematic, Radio, Phone Call, Gym, Parachute & Heist)
+  // -------------------------------------------------------------------------
+  {
+    ImFont* fMono = ui.fonts.mono ? ui.fonts.mono : ImGui::GetFont();
+    ImFont* fHead = ui.fonts.heading ? ui.fonts.heading : ImGui::GetFont();
+
+    // Cinematic Flyover Letterbox Bars & Chapter Card
+    if (session.cinematicCam().active) {
+      const float barH = 58.0f;
+      bgDraw->AddRectFilled({0.0f, 0.0f}, {disp.x, barH}, IM_COL32(2, 4, 8, 240));
+      bgDraw->AddRectFilled({0.0f, disp.y - barH}, disp, IM_COL32(2, 4, 8, 240));
+      bgDraw->AddText(fHead, fHead->LegacySize * 1.15f, {32.0f, disp.y - barH + 10.0f},
+                      IM_COL32(251, 191, 36, 255), session.cinematicCam().header.c_str());
+      bgDraw->AddText(fMono, fMono->LegacySize * 0.90f, {32.0f, disp.y - barH + 34.0f},
+                      IM_COL32(214, 228, 244, 235), session.cinematicCam().subtitle.c_str());
+    }
+
+    // Car Radio Station Banner ([Z] inside vehicles)
+    if (session.inVehicle() && session.radioBannerTimer() > 0.0f) {
+      const float alpha01 = std::min(1.0f, session.radioBannerTimer() * 1.2f);
+      const ImU32 bgCol = IM_COL32(8, 13, 22, static_cast<int>(218.0f * alpha01));
+      const ImU32 accCol = IM_COL32(56, 224, 255, static_cast<int>(250.0f * alpha01));
+      const ImVec2 r0(disp.x * 0.5f - 188.0f, 18.0f);
+      const ImVec2 r1(disp.x * 0.5f + 188.0f, 74.0f);
+      bgDraw->AddRectFilled(r0, r1, bgCol, 8.0f);
+      bgDraw->AddRect(r0, r1, accCol, 8.0f, 0, 1.4f);
+      const char* stName = GameSession::radioStationName(session.radioStation());
+      bgDraw->AddText(fHead, fHead->LegacySize * 0.92f, {r0.x + 14.0f, r0.y + 8.0f}, accCol, stName);
+      bgDraw->AddText(fMono, fMono->LegacySize * 0.78f, {r1.x - 74.0f, r0.y + 10.0f},
+                      IM_COL32(190, 210, 232, static_cast<int>(220.0f * alpha01)), "[Z] TUNE");
+      bgDraw->AddText(fMono, fMono->LegacySize * 0.80f, {r0.x + 14.0f, r0.y + 32.0f},
+                      IM_COL32(242, 246, 252, static_cast<int>(235.0f * alpha01)), session.radioNowPlaying().c_str());
+    }
+
+    // Incoming Encrypted Story / Handler Phone Call Card ([Enter] Answer | [Backspace] Decline)
+    if (session.incomingCall().ringing || session.incomingCall().connected) {
+      const auto& ic = session.incomingCall();
+      const ImVec2 c0(disp.x - 328.0f, disp.y - 238.0f);
+      const ImVec2 c1(disp.x - 20.0f,  disp.y - 142.0f);
+      bgDraw->AddRectFilled(c0, c1, IM_COL32(10, 16, 26, 236), 12.0f);
+      bgDraw->AddRect(c0, c1, ic.ringing ? IM_COL32(52, 211, 153, 245) : IM_COL32(56, 189, 248, 235), 12.0f, 0, 1.8f);
+      bgDraw->AddText(fMono, fMono->LegacySize * 0.78f, {c0.x + 14.0f, c0.y + 10.0f},
+                      ic.ringing ? IM_COL32(74, 222, 128, 255) : IM_COL32(56, 189, 248, 255),
+                      ic.ringing ? "INCOMING ENCRYPTED CALL..." : "VOICE LINE CONNECTED");
+      bgDraw->AddText(fHead, fHead->LegacySize * 0.96f, {c0.x + 14.0f, c0.y + 28.0f},
+                      IM_COL32(248, 250, 255, 255), ic.caller.c_str());
+      bgDraw->AddText(fMono, fMono->LegacySize * 0.76f, {c0.x + 14.0f, c0.y + 50.0f},
+                      IM_COL32(176, 196, 218, 235), ic.roleTitle.c_str());
+      bgDraw->AddText(fMono, fMono->LegacySize * 0.76f, {c0.x + 14.0f, c0.y + 72.0f},
+                      IM_COL32(251, 191, 36, 245),
+                      ic.ringing ? "[ENTER] Answer   •   [BACKSPACE] Ignore" : "[BACKSPACE] Hang Up");
+    }
+
+    // Ironworks Athletic Club Power-Rep Sweet-Spot Rhythm Gauge
+    if (session.gymWorkout().active && session.gymWorkout().stationIdx >= 0 &&
+        static_cast<size_t>(session.gymWorkout().stationIdx) < session.gymStations().size()) {
+      const auto& gw = session.gymWorkout();
+      const auto& st = session.gymStations()[static_cast<size_t>(gw.stationIdx)];
+      ImGui::SetNextWindowPos({disp.x * 0.5f - 220.0f, disp.y - 168.0f}, ImGuiCond_Always);
+      ImGui::SetNextWindowSize({440.0f, 94.0f}, ImGuiCond_Always);
+      ImGui::SetNextWindowBgAlpha(0.88f);
+      ImGui::Begin("##IronworksRepHud", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove);
+      ImGui::TextColored({0.98f, 0.78f, 0.28f, 1.0f}, "IRONWORKS // %s  (Reps %d • Streak %d)",
+                         st.name.c_str(), gw.repsCompleted, gw.sweetStreak);
+      const ImVec2 b0 = ImGui::GetCursorScreenPos();
+      const float bw = 412.0f, bh = 18.0f;
+      ImDrawList* wdl = ImGui::GetWindowDrawList();
+      wdl->AddRectFilled(b0, {b0.x + bw, b0.y + bh}, IM_COL32(18, 24, 34, 255), 4.0f);
+      const float swL = std::clamp(gw.sweetCenter01 - gw.sweetHalfWidth, 0.0f, 1.0f);
+      const float swR = std::clamp(gw.sweetCenter01 + gw.sweetHalfWidth, 0.0f, 1.0f);
+      wdl->AddRectFilled({b0.x + bw * swL, b0.y}, {b0.x + bw * swR, b0.y + bh}, IM_COL32(34, 197, 94, 175), 2.0f);
+      const float needleX = b0.x + bw * std::clamp(gw.cursor01, 0.0f, 1.0f);
+      wdl->AddRectFilled({needleX - 3.0f, b0.y - 2.0f}, {needleX + 3.0f, b0.y + bh + 2.0f}, IM_COL32(255, 244, 156, 255), 2.0f);
+      ImGui::Dummy({bw, bh + 4.0f});
+      ImGui::TextDisabled("[SPACE] Hit Green Sweet-Spot!   |   [G / ESC] Step Off Station");
+      ImGui::End();
+    }
+
+    // Ironworks Sparring Ring Bout Bar
+    if (session.gymSparring().active) {
+      const auto& sp = session.gymSparring();
+      ImGui::SetNextWindowPos({disp.x * 0.5f - 210.0f, 68.0f}, ImGuiCond_Always);
+      ImGui::SetNextWindowSize({420.0f, 76.0f}, ImGuiCond_Always);
+      ImGui::SetNextWindowBgAlpha(0.86f);
+      ImGui::Begin("##GymSparBar", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove);
+      ImGui::TextColored({0.38f, 0.92f, 1.0f, 1.0f}, "SPARRING TIER %d/3: %s ($%d Purse | %.0fs)",
+                         sp.tier, sp.opponentName.c_str(), sp.rewardUsd, sp.roundTimer);
+      float oppHpFrac = 1.0f;
+      for (const auto& n : session.npcs()) {
+        if (n.id == sp.opponentNpcId) { oppHpFrac = n.hp / std::max(1.0f, n.maxHp); break; }
+      }
+      ImGui::ProgressBar(oppHpFrac, {-1.0f, 15.0f});
+      ImGui::End();
+    }
+
+    // Parachute Freefall & Canopy Altimeter Readout
+    if (session.parachute().freefalling || session.parachute().deployed) {
+      char altBuf[96];
+      std::snprintf(altBuf, sizeof(altBuf), "%s  •  ALT %.0f m AGL",
+                    session.parachute().deployed ? "RAM-AIR CANOPY ACTIVE" : "FREEFALL — [SPACE] CHUTE",
+                    session.parachute().aglMeters);
+      bgDraw->AddRectFilled({disp.x * 0.5f - 154.0f, disp.y - 122.0f}, {disp.x * 0.5f + 154.0f, disp.y - 92.0f},
+                            IM_COL32(8, 14, 24, 218), 6.0f);
+      bgDraw->AddText(fMono, fMono->LegacySize * 0.88f, {disp.x * 0.5f - 140.0f, disp.y - 114.0f},
+                      IM_COL32(103, 232, 249, 255), altBuf);
+    }
+
+    // Active Grand Heist Banner & Vault Progress
+    if (session.activeHeist().active) {
+      const auto& ah = session.activeHeist();
+      ImGui::SetNextWindowPos({disp.x * 0.5f - 235.0f, 78.0f}, ImGuiCond_Always);
+      ImGui::SetNextWindowSize({470.0f, ah.stage == 2 ? 74.0f : 52.0f}, ImGuiCond_Always);
+      ImGui::SetNextWindowBgAlpha(0.86f);
+      ImGui::Begin("##ActiveHeistHud", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove);
+      ImGui::TextColored({0.98f, 0.36f, 0.40f, 1.0f}, "GRAND HEIST // %s", ah.directiveText.c_str());
+      if (ah.stage == 2) {
+        ImGui::ProgressBar(ah.vaultProgress01, {-1.0f, 14.0f}, "Vault Crack Progress");
       }
       ImGui::End();
     }

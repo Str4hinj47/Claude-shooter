@@ -1035,6 +1035,11 @@ int main(int argc, char** argv) {
               session.cycleWeather();
             } else if (sc == SDL_SCANCODE_SPACE) {
               jumpPressed = true;
+              gameInput.powerRepPressed = true;
+            } else if (sc == SDL_SCANCODE_RETURN || sc == SDL_SCANCODE_KP_ENTER) {
+              gameInput.answerPhonePressed = true;
+            } else if (sc == SDL_SCANCODE_BACKSPACE) {
+              gameInput.declinePhonePressed = true;
             } else if (sc == SDL_SCANCODE_G || sc == SDL_SCANCODE_F) {
               gameInput.interactPressed = true;
             } else if (sc == SDL_SCANCODE_B) {
@@ -1076,7 +1081,11 @@ int main(int argc, char** argv) {
                 session.toggleFirstPersonMode();
               }
             } else if (sc == SDL_SCANCODE_Z) {
-              gameInput.grapplePressed = true;
+              if (session.inVehicle()) {
+                gameInput.cycleRadioPressed = true;
+              } else {
+                gameInput.grapplePressed = true;
+              }
             } else if (sc == SDL_SCANCODE_U) {
               gameInput.takedownShootPressed = true;
             } else if (sc == SDL_SCANCODE_J) {

@@ -752,6 +752,22 @@ void drawWestgateFullMapModal(
       dl->AddCircle(ip, 8.5f, IM_COL32(251, 191, 36, 245), 16, 1.8f);
       dl->AddText(fMono, fMono->LegacySize * 0.76f, {ip.x - 3.5f, ip.y - 6.0f}, IM_COL32(254, 240, 138, 255), "P");
     }
+    // Ironworks Athletic Club (Midtown Open-Air Gym & Sparring Ring)
+    {
+      const glm::vec3 gc = session.gymFloorCenter();
+      const ImVec2 gp = worldToScreen(gc.x, gc.z);
+      dl->AddCircleFilled(gp, 9.0f, IM_COL32(136, 28, 24, 242), 18);
+      dl->AddCircle(gp, 9.0f, IM_COL32(251, 191, 36, 255), 18, 2.0f);
+      dl->AddText(fMono, fMono->LegacySize * 0.78f, {gp.x - 4.0f, gp.y - 6.0f}, IM_COL32(255, 244, 168, 255), "G");
+    }
+    // Empire Business Properties
+    for (const auto& b : session.businesses()) {
+      const ImVec2 bp = worldToScreen(b.pos.x, b.pos.z);
+      const ImU32 bc = b.owned ? IM_COL32(52, 211, 153, 250) : IM_COL32(56, 189, 248, 240);
+      dl->AddRectFilled({bp.x - 6.0f, bp.y - 6.0f}, {bp.x + 6.0f, bp.y + 6.0f}, IM_COL32(8, 14, 24, 235), 2.5f);
+      dl->AddRect({bp.x - 6.0f, bp.y - 6.0f}, {bp.x + 6.0f, bp.y + 6.0f}, bc, 2.5f, 0, 1.6f);
+      dl->AddText(fMono, fMono->LegacySize * 0.72f, {bp.x - 3.5f, bp.y - 5.5f}, bc, "$");
+    }
     for (size_t i = 0; i < session.speedTraps().size(); ++i) {
       const auto& st = session.speedTraps()[i];
       const ImVec2 sp = worldToScreen(st.pos.x, st.pos.z);
@@ -928,6 +944,20 @@ void drawWestgateFullMapModal(
   ImGui::Separator();
   ImGui::TextColored({0.78f, 0.88f, 1.0f, 1.0f}, "QUICK SECTOR FAST-TRAVEL");
   ImGui::BeginChild("##SectorQuickList", {0.0f, 0.0f}, false);
+  if (ImGui::Button("Ironworks Athletic Club (Gym)", {-1.0f, 25.0f})) {
+    const float gy = std::max(0.5f, world.heightfield.sampleHeight(-273.0f, 20.0f));
+    session.teleportTo({-273.0f, gy + 0.6f, 20.0f}, 90.0f, player);
+    ui.showFullMap = false;
+    ui.screen = AppScreen::InGame;
+    ui.requestEngageMouseCapture = true;
+  }
+  if (ImGui::Button("South Airport Jet Runway", {-1.0f, 25.0f})) {
+    const float ay = std::max(0.5f, world.heightfield.sampleHeight(-132.0f, 955.0f));
+    session.teleportTo({-132.0f, ay + 0.6f, 955.0f}, 90.0f, player);
+    ui.showFullMap = false;
+    ui.screen = AppScreen::InGame;
+    ui.requestEngageMouseCapture = true;
+  }
   for (size_t i = 0; i < world.teleports.size(); ++i) {
     const auto& tp = world.teleports[i];
     ImGui::PushID(static_cast<int>(9200 + i));

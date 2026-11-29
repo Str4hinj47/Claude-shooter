@@ -889,6 +889,10 @@ std::vector<DynamicGlbPropInstance> GameSession::gatherDynamicGlbProps(float ela
     out.push_back(inst);
   }
 
+  appendGymGlbProps(elapsedSec, out);
+  appendSandboxGlbProps(elapsedSec, out);
+  appendEmpireGlbProps(elapsedSec, out);
+
   return out;
 }
 

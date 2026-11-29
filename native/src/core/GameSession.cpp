@@ -98,6 +98,12 @@ const std::array<VehicleSpec, kVehicleModelCount> kVehicleSpecs = {{
   // 19: Kraz (-Z -> pi)
   {VehicleModelKind::Kraz, "kraz", "KrAZ-255 6x6 Heavy", "models/kraz.glb", "Heavy",
    kPi, 1.0f, 2.55f, 3.16f, 8.00f, 4.60f, 30.5f, 14.0f, 23.0f, 0.94f, 0.22f, 6, 680.0f, 3200.0f, 9.0f, 0.35f, 0.0048f, 0.0062f, 3200, true, false, false, false},
+  // 20: PropPlane (+Z, wingspan 11.6m, length 7.9m)
+  {VehicleModelKind::PropPlane, "prop_plane", "Westgate Skyhawk 172", "models/plane.glb", "Air",
+   0.0f, 1.0f, 3.20f, 2.73f, 7.92f, 2.40f, 64.0f, 24.0f, 18.0f, 1.0f, 0.20f, 1, 900.0f, 2900.0f, 7.5f, 0.30f, 0.003f, 0.004f, 4800, true, false, false, true, true},
+  // 21: ExecutiveJet (+Z, wingspan 9.8m, length 15.1m)
+  {VehicleModelKind::ExecutiveJet, "exec_jet", "Sovereign G650 Jet", "models/jet.glb", "Air",
+   0.0f, 1.0f, 3.80f, 5.39f, 15.06f, 5.40f, 92.0f, 34.0f, 22.0f, 1.0f, 0.20f, 1, 1800.0f, 9500.0f, 6.8f, 0.35f, 0.002f, 0.003f, 9800, true, false, false, true, true},
 }};
 
 struct CustomPaintPreset {
@@ -984,6 +990,10 @@ void GameSession::init(const WorldData& world, PlayerController* player, Physics
     {VehicleModelKind::Helicopter, 32.0f, -108.0f, 0.0f, {0.20f, 0.24f, 0.30f}},
     {VehicleModelKind::Helicopter, -104.0f, -966.0f, 2.8f, {0.15f, 0.44f, 0.90f}},
     {VehicleModelKind::Helicopter, 24.0f, 935.0f, 3.14f, {0.85f, 0.22f, 0.18f}},
+    // Flyable Fixed-Wing Aircraft (South Airport Runway & Seaport Cargo Strip)
+    {VehicleModelKind::ExecutiveJet, -120.0f, 960.0f, 1.57f, {0.95f, 0.96f, 0.98f}},
+    {VehicleModelKind::PropPlane,     -72.0f, 955.0f, 1.57f, {0.92f, 0.24f, 0.18f}},
+    {VehicleModelKind::PropPlane,     595.0f, 360.0f, 0.0f,  {0.18f, 0.56f, 0.94f}},
   };
   for (const auto& ps : parked) {
     const VehicleSpec& sp = vehicleSpec(ps.kind);
@@ -1314,6 +1324,9 @@ void GameSession::init(const WorldData& world, PlayerController* player, Physics
   vfx_.init(world.assetsRoot);
   initCampaignAndProgression(world);
   initLivingWorld(world);
+  initIronworksGym(world);
+  initOpenWorldSandbox(world);
+  initEmpireAndHeists(world);
   pushToast("Welcome to Westgate Bay! Press [P] to open Phone, [G] to Drive, [B] at Shops/Benches.", 5.0f);
 
   if (player) {
@@ -1787,6 +1800,10 @@ bool GameSession::buyArmorAndMedkit(AudioEngine* audio) {
 }
 
 void GameSession::reportCrime(CrimeKind kind, const glm::vec3& pos, const WorldData& world, AudioEngine* audio) {
+  if (glm::distance(glm::vec2(pos.x, pos.z), glm::vec2(world.fightPitPos.x, world.fightPitPos.z)) < 26.0f ||
+      isInsideGymProtectedZone(pos)) {
+    return;
+  }
   float addHeat = 0.0f;
   switch (kind) {
     case CrimeKind::Gunfire: addHeat = 0.55f; break;
@@ -2718,7 +2735,11 @@ void GameSession::fireActiveWeapon(PlayerController& player, PhysicsWorld& physi
   const glm::vec3 camPos = cameraPosition(player);
   const glm::vec3 camTgt = cameraTarget(player);
   const glm::vec3 aimDir = glm::normalize(camTgt - camPos);
-  const glm::vec3 muzzle = player.position() + glm::vec3(0.0f, 1.42f, 0.0f) + aimDir * 0.65f;
+  glm::vec3 muzzle = player.position() + glm::vec3(0.0f, 1.42f, 0.0f) + aimDir * 0.65f;
+  if (const auto* dv = currentVehicle()) {
+    const glm::vec3 leftDir(std::cos(dv->yawRad), 0.0f, -std::sin(dv->yawRad));
+    muzzle = dv->pos + glm::vec3(0.0f, 1.18f, 0.0f) + leftDir * 0.92f + aimDir * 0.55f;
+  }
   muzzleFlashPos_ = muzzle;
   const float calScale = w.suppressed ? 0.58f : ((w.id == "shotgun" || w.id == "sniper") ? 1.38f : 0.96f);
   vfx_.spawnMuzzleFlash(muzzle, aimDir, calScale);
@@ -2805,6 +2826,14 @@ void GameSession::fireActiveWeapon(PlayerController& player, PhysicsWorld& physi
       continue;
     }
     if (damageExplosivePropsOnRay(camPos, rayDir, std::max(bestT + 1.6f, 12.0f), w.damage * dmgAttachMul, world, &player, &physics, audio)) {
+      hitAnything = true;
+      continue;
+    }
+    if (damageHeavyBagsOnRay(camPos, rayDir, std::max(bestT + 1.6f, 12.0f), w.damage * dmgAttachMul, audio)) {
+      hitAnything = true;
+      continue;
+    }
+    if (damageSandboxTargetsOnRay(camPos, rayDir, std::max(bestT + 1.6f, 12.0f), w.damage * dmgAttachMul, world, &player, audio)) {
       hitAnything = true;
       continue;
     }
@@ -3112,9 +3141,24 @@ void GameSession::updateTrafficAndVehicles(float dt, const GameInputFrame& input
       v.vyLocal *= 0.25f;
       const glm::vec3 leftDir(std::cos(v.yawRad), 0.0f, -std::sin(v.yawRad));
       glm::vec3 exitPos = v.pos + leftDir * (vehicleSpec(v.kind).width * 0.58f + 0.95f);
-      exitPos.y = std::max(world.heightfield.sampleHeight(exitPos.x, exitPos.z), v.pos.y - 0.35f) + 0.5f;
-      player.teleport(exitPos, glm::degrees(v.yawRad));
-      activeVehicleIdx_ = -1;
+      const float groundExitY = world.heightfield.sampleHeight(exitPos.x, exitPos.z);
+      const float exitAgl = v.pos.y - std::max(0.0f, groundExitY);
+      if (v.isAircraft && exitAgl > 13.0f) {
+        exitPos.y = v.pos.y - 0.85f;
+        player.teleport(exitPos, glm::degrees(v.yawRad));
+        activeVehicleIdx_ = -1;
+        parachute_.aglMeters = exitAgl;
+        parachute_.freefalling = true;
+        if (exitAgl < 28.0f) {
+          deployParachute(audio);
+        } else {
+          pushToast("MID-AIR BAILOUT (" + std::to_string(static_cast<int>(exitAgl)) + "m AGL) - Press [SPACE] to Deploy Parachute!", 3.8f);
+        }
+      } else {
+        exitPos.y = std::max(groundExitY, v.pos.y - 0.35f) + 0.5f;
+        player.teleport(exitPos, glm::degrees(v.yawRad));
+        activeVehicleIdx_ = -1;
+      }
     } else {
       const glm::vec3 pPos0 = player.position();
       int bestIdx = -1;
@@ -3150,12 +3194,15 @@ void GameSession::updateTrafficAndVehicles(float dt, const GameInputFrame& input
           driveCamMode_ = 2;
         }
         const VehicleSpec& sp = vehicleSpec(v.kind);
-        if (v.isAircraft) {
-          pushToast(std::string(sp.displayName) + ": [WASD] Cyclic/Yaw | [Space] Climb | [C] Descend | [V] Cockpit | [G] Exit", 4.0f);
+        radioBannerTimer_ = 3.0f;
+        if (sp.isFixedWing) {
+          pushToast(std::string(sp.displayName) + ": [W/S] Throttle | [Space/C] Pitch Climb/Dive | [A/D] Bank | [Z] Radio | [G] Bail Out", 4.4f);
+        } else if (v.isAircraft) {
+          pushToast(std::string(sp.displayName) + ": [WASD] Cyclic/Yaw | [Space] Climb | [C] Descend | [Z] Radio | [G] Bail Out", 4.0f);
         } else if (v.isBoat) {
-          pushToast(std::string(sp.displayName) + ": [WASD] Throttle/Steer | [Space] Brake | [V] Helm Cam | [G] Exit", 3.5f);
+          pushToast(std::string(sp.displayName) + ": [WASD] Throttle/Steer | [Space] Brake | [RMB+LMB] Drive-By | [Z] Radio | [G] Exit", 3.5f);
         } else {
-          pushToast(std::string(sp.displayName) + ": [WASD] Drive | [Space] Handbrake | [H] Horn/Siren | [V] Cockpit | [G] Exit", 3.2f);
+          pushToast(std::string(sp.displayName) + ": [WASD] Drive | [Space] Handbrake | [RMB+LMB] Drive-By | [Z] Radio | [G] Exit", 3.4f);
         }
       }
     }
@@ -3281,6 +3328,66 @@ void GameSession::updateTrafficAndVehicles(float dt, const GameInputFrame& input
     }
 
     if (v.occupiedByPlayer) {
+      if (v.isAircraft && sp.isFixedWing) {
+        // Fixed-Wing Aerodynamics (Runway Acceleration, Stall/Takeoff Lift, Elevator Pitch & Banked Coordinated Turns)
+        const float throttle = input.moveInput.moveForward; // [W] thrust, [S] airbrake/reverse
+        const float aileron = -input.moveInput.moveRight;   // [A] +1 left bank, [D] -1 right bank
+        const float elevator = (input.moveInput.jump ? 1.0f : 0.0f) - (input.moveInput.crouch ? 1.0f : 0.0f); // [Space] pitch up, [C] dive
+        const float floorY = std::max(0.2f, sampleDriveSurfaceY(v.pos.x, v.pos.z, v.pos.y)) + 0.06f;
+        const bool onGround = (v.pos.y <= floorY + 0.28f);
+        v.airborne = !onGround;
+
+        if (throttle > 0.01f) {
+          v.speed = std::min(v.maxSpeed, v.speed + throttle * v.accel * clampedDt);
+        } else if (throttle < -0.01f) {
+          v.speed = std::max(onGround ? -8.0f : 16.0f, v.speed + throttle * sp.brakeDecel * clampedDt);
+        } else {
+          v.speed *= (1.0f - std::min(1.0f, (onGround ? 0.45f : 0.14f) * clampedDt));
+        }
+        v.vxLocal = v.speed;
+        v.rotorRpm01 = std::clamp(0.28f + std::max(0.0f, throttle) * 0.52f + (std::abs(v.speed) / v.maxSpeed) * 0.35f, 0.22f, 1.0f);
+        v.rpm = sp.idleRpm + (sp.redlineRpm - sp.idleRpm) * v.rotorRpm01;
+
+        // Aerodynamic wing lift engages smoothly between 15 m/s and 26 m/s
+        const float lift01 = std::clamp((v.speed - 15.0f) / 11.0f, 0.0f, 1.0f);
+        // Negative pitchRad rotates +Z nose UP around +X!
+        const float climbCmd = onGround ? std::max(0.0f, elevator) * lift01 : elevator;
+        const float targetPitch = -climbCmd * 0.38f;
+        const float targetRoll = onGround ? 0.0f : (-aileron * 0.58f);
+        v.pitchRad += (targetPitch - v.pitchRad) * std::min(1.0f, clampedDt * 4.2f);
+        v.rollRad += (targetRoll - v.rollRad) * std::min(1.0f, clampedDt * 4.8f);
+        v.suspPitch = v.pitchRad;
+        v.suspRoll = v.rollRad;
+
+        const float turnRate = onGround
+          ? (aileron * 0.95f * std::clamp(v.speed / 10.0f, -0.6f, 1.0f))
+          : (aileron * 1.12f * std::clamp(v.speed / 28.0f, 0.35f, 1.15f));
+        v.yawRate += (turnRate - v.yawRate) * std::min(1.0f, clampedDt * 5.0f);
+        v.yawRad = wrapAnglePi(v.yawRad + v.yawRate * clampedDt);
+
+        const float climbAngle = -v.pitchRad;
+        const float targetVert = (lift01 > 0.15f)
+          ? (std::sin(climbAngle) * v.speed * lift01 - (1.0f - lift01) * 7.5f)
+          : (onGround ? 0.0f : -9.8f);
+        v.verticalVel += (targetVert - v.verticalVel) * std::min(1.0f, clampedDt * 3.8f);
+
+        const glm::vec3 fwd(std::sin(v.yawRad), 0.0f, std::cos(v.yawRad));
+        v.pos += fwd * (v.speed * std::cos(climbAngle) * clampedDt);
+        v.pos.x = std::clamp(v.pos.x, world.worldMin + 20.0f, world.worldMax - 20.0f);
+        v.pos.z = std::clamp(v.pos.z, world.worldMin + 20.0f, world.worldMax - 20.0f);
+        v.pos.y = std::clamp(v.pos.y + v.verticalVel * clampedDt, floorY, 420.0f);
+        if (v.pos.y <= floorY + 0.03f && v.verticalVel < 0.0f) {
+          if (v.verticalVel < -14.5f) {
+            damageVehicle(vi, (-v.verticalVel - 12.0f) * 4.0f, world, &player, audio, false);
+          }
+          v.verticalVel = 0.0f;
+          v.pitchRad *= 0.25f;
+          v.rollRad *= 0.25f;
+        }
+        player.teleport(v.pos + glm::vec3(0.0f, 1.0f, 0.0f), glm::degrees(v.yawRad));
+        continue;
+      }
+
       if (v.isAircraft) {
         // 6-DOF Helicopter Flight Dynamics (Cyclic pitch/bank, Collective climb/sink, Pedals yaw)
         const float collective = (input.moveInput.jump ? 1.0f : 0.0f) - (input.moveInput.crouch ? 1.0f : 0.0f);
@@ -4554,13 +4661,20 @@ void GameSession::updateIronPit(float dt, const GameInputFrame& input, PlayerCon
           ironPit_.animTime = 0.0f;
         }
       } else {
-        // Melee hits on world NPCs
+        // Melee hits on Ironworks heavy punching bags + world NPCs
+        impulseHeavyBagsNear(pPos + glm::vec3(0.0f, 1.25f, 0.0f), player.forwardXZ(), 2.45f, dmg * 0.25f, audio);
         for (auto& npc : npcs_) {
           if (!npc.alive || glm::distance(pPos, npc.pos) >= 2.3f) continue;
           npc.hp -= dmg;
           npc.hitFlash = 1.0f;
           hitmarkerTimer_ = 0.16f;
           if (audio) audio->playImpact(0.9f);
+          if (gymSparring_.active && npc.id == gymSparring_.opponentNpcId) {
+            npc.hp = std::max(0.0f, npc.hp);
+            npc.animClip = "hit";
+            npc.animTime = 0.0f;
+            continue;
+          }
           reportCrime(npc.isPolice ? CrimeKind::CopHit : CrimeKind::Assault, npc.pos, world);
           if (npc.hp <= 0.0f) {
             npc.alive = false;
@@ -4974,7 +5088,8 @@ void GameSession::update(float dt, const GameInputFrame& input, PlayerController
         ? (veh->isAircraft ? std::max(0.25f, veh->rotorRpm01) : spdRatio)
         : std::clamp((veh->rpm - vsp.idleRpm) / std::max(500.0f, vsp.redlineRpm - vsp.idleRpm), 0.0f, 1.05f);
       int cylArchetype = 0; // I4
-      if (veh->isAircraft) cylArchetype = 4;
+      if (vsp.isFixedWing) cylArchetype = 5;
+      else if (veh->isAircraft) cylArchetype = 4;
       else if (veh->isBoat) cylArchetype = 3;
       else if (veh->kind == VehicleModelKind::Ferrari || veh->kind == VehicleModelKind::R8 || veh->kind == VehicleModelKind::Audi) cylArchetype = 2; // Exotic V10
       else if (veh->kind == VehicleModelKind::Mustang || veh->kind == VehicleModelKind::Challenger || veh->kind == VehicleModelKind::Offroad ||
@@ -5074,9 +5189,13 @@ void GameSession::update(float dt, const GameInputFrame& input, PlayerController
     }
   }
 
-  // Movement: on foot vs inside vehicle (freeze movement while at Open-World Gunsmith, Wardrobe, Garage or Bookie)
+  // Movement: on foot vs inside vehicle (freeze movement while at Open-World Gunsmith, Wardrobe, Garage, Bookie or Gym Station)
   if (!inVehicle()) {
-    PlayerInputState footMove = anyStudioModalOpen() ? PlayerInputState{} : input.moveInput;
+    PlayerInputState footMove = (anyStudioModalOpen() || gymWorkout_.active) ? PlayerInputState{} : input.moveInput;
+    if (gymWorkout_.active) {
+      footMove.lookDeltaX = input.moveInput.lookDeltaX;
+      footMove.lookDeltaY = input.moveInput.lookDeltaY;
+    }
     if (isCarryingBody()) {
       footMove.moveForward *= 0.78f;
       footMove.moveRight *= 0.78f;
@@ -5143,6 +5262,9 @@ void GameSession::update(float dt, const GameInputFrame& input, PlayerController
   updateActivitiesAndShops(dt, input, player, world, audio);
   updateCampaignAndSurveillance(dt, input, player, physics, world, audio);
   updateLivingWorld(dt, input, player, physics, world, audio);
+  updateIronworksGym(dt, input, player, world, audio);
+  updateOpenWorldSandbox(dt, input, player, physics, world, audio);
+  updateEmpireAndHeists(dt, input, player, physics, world, audio);
   vfx_.update(dt);
   takedownReady_ = !isCarryingBody() && (takedownCooldown_ <= 0.0f) && (findTakedownNpcIndex(player.position()) >= 0);
   if (isCarryingBody()) {
@@ -5155,6 +5277,11 @@ void GameSession::update(float dt, const GameInputFrame& input, PlayerController
 }
 
 glm::vec3 GameSession::cameraPosition(const PlayerController& player) const {
+  if (cinematicCam_.active) {
+    const float t = std::clamp(cinematicCam_.timer / std::max(0.1f, cinematicCam_.duration), 0.0f, 1.0f);
+    const float s = t * t * (3.0f - 2.0f * t);
+    return glm::mix(cinematicCam_.startPos, cinematicCam_.endPos, s);
+  }
   if (playerDead_) {
     const float orbitAng = player.yaw() + 0.35f + playerDeathTimer_ * 0.28f;
     const float pullDist = 2.9f + std::min(1.6f, playerDeathTimer_ * 0.45f);
@@ -5272,6 +5399,9 @@ glm::vec3 GameSession::cameraPosition(const PlayerController& player) const {
 }
 
 glm::vec3 GameSession::cameraTarget(const PlayerController& player) const {
+  if (cinematicCam_.active) {
+    return cinematicCam_.lookTarget;
+  }
   if (playerDead_) {
     return player.position() + glm::vec3(0.0f, 0.48f, 0.0f);
   }
@@ -5696,6 +5826,9 @@ std::vector<WorldMarkerBox> GameSession::gatherWorldMarkers(float elapsedSec) co
 
   appendCampaignMarkers(elapsedSec, out);
   appendLivingWorldMarkers(elapsedSec, out);
+  appendGymMarkers(elapsedSec, out);
+  appendSandboxMarkers(elapsedSec, out);
+  appendEmpireMarkers(elapsedSec, out);
   return out;
 }
 
@@ -5798,6 +5931,9 @@ std::vector<DynamicPointLight> GameSession::gatherDynamicLights(const WorldData&
 
   appendCampaignLights(elapsedSec, lights);
   appendLivingWorldLights(elapsedSec, lights);
+  appendGymLights(elapsedSec, lights);
+  appendSandboxLights(elapsedSec, lights);
+  appendEmpireLights(elapsedSec, lights);
   return lights;
 }
 

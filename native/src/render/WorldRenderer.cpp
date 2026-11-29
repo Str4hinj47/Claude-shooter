@@ -2263,11 +2263,24 @@ void WorldRenderer::buildPropAndVehicleBatches(WgpuContext& ctx, const WorldData
     uint32_t maxInst;
   };
   constexpr DynGlbSpec kDynSpecs[kDynamicGlbPropCount] = {
-    {"stash_bag.glb", 0.78f, 32},
-    {"medkit.glb",    0.62f, 32},
-    {"fuel_tank.glb", 1.05f, 48},
-    {"gas_can.glb",   0.48f, 48},
-    {"bird.glb",      0.85f, 32},
+    {"stash_bag.glb",          0.78f, 32},
+    {"medkit.glb",             0.62f, 32},
+    {"fuel_tank.glb",          1.05f, 48},
+    {"gas_can.glb",            0.48f, 48},
+    {"bird.glb",               0.85f, 32},
+    {"punching_bag.glb",       0.00f, 16},
+    {"gym_boxing_ring.glb",    0.00f,  4},
+    {"gym_power_rack.glb",     0.00f,  8},
+    {"gym_bench_press.glb",    0.00f,  8},
+    {"gym_dumbbell_hand.glb",  0.00f, 32},
+    {"gym_dumbbell_rack.glb",  0.00f,  8},
+    {"gym_barbell_heavy.glb",  0.00f, 12},
+    {"gym_kettlebell_set.glb", 0.00f,  8},
+    {"gym_cable_tower.glb",    0.00f,  8},
+    {"gym_treadmill.glb",      0.00f, 12},
+    {"gym_rower.glb",          0.00f, 12},
+    {"gym_reflex_station.glb", 0.00f,  8},
+    {"parachute_canopy.glb",   0.00f,  4},
   };
   for (size_t di = 0; di < kDynamicGlbPropCount; ++di) {
     std::vector<InstanceAttrib> cap(kDynSpecs[di].maxInst);
@@ -3464,10 +3477,13 @@ void WorldRenderer::render(
     if (!db.vbo || db.visibleStaging.size() >= db.maxInstances) continue;
     const float d = glm::distance(dp.pos, camPos);
     if (d > 420.0f) continue;
-    const float rCull = 1.5f * dp.scale;
+    const float rCull = 4.2f * dp.scale;
     if (!frustum.intersectsAABB(AABB{dp.pos - glm::vec3(rCull), dp.pos + glm::vec3(rCull)})) continue;
-    const glm::quat q = glm::angleAxis(dp.yawRad, glm::vec3(0.0f, 1.0f, 0.0f)) *
-                        glm::angleAxis(dp.pitchRad, glm::vec3(1.0f, 0.0f, 0.0f));
+    const glm::quat q = dp.useQuat
+      ? dp.rot
+      : (glm::angleAxis(dp.yawRad, glm::vec3(0.0f, 1.0f, 0.0f)) *
+         glm::angleAxis(dp.pitchRad, glm::vec3(1.0f, 0.0f, 0.0f)) *
+         glm::angleAxis(dp.rollRad, glm::vec3(0.0f, 0.0f, 1.0f)));
     const InstanceAttrib attr = makeInst(
       dp.pos.x, dp.pos.y, dp.pos.z,
       dp.scale, dp.scale, dp.scale,

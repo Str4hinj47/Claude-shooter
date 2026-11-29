@@ -53,9 +53,11 @@ enum class VehicleModelKind : uint8_t {
   Mercedes = 17,
   Offroad = 18,
   Kraz = 19,
+  PropPlane = 20,
+  ExecutiveJet = 21,
 };
 
-constexpr size_t kVehicleModelCount = 20;
+constexpr size_t kVehicleModelCount = 22;
 
 enum class TrafficSignalAspect : uint8_t {
   Green = 0,
@@ -98,6 +100,7 @@ struct VehicleSpec {
   bool hasEmergencyStrobe = false;
   bool isBoat = false;
   bool isAircraft = false;
+  bool isFixedWing = false;
 };
 
 enum class NpcModelKind : uint8_t {
@@ -253,6 +256,7 @@ struct WeaponSlotState {
   WeaponFinishKind hardwareFinish = WeaponFinishKind::Titanium;
   float surfaceSheen = 0.50f;
   uint8_t reticleColorIdx = 0;
+  std::string serialTag = "VOSS-001";
 };
 
 enum class CarPaintFinish : uint8_t {
@@ -741,6 +745,10 @@ struct GameInputFrame {
   bool takedownShootPressed = false; // U (double-leg takedown / guillotine choke)
   bool carryBodyPressed = false;  // J (pick up / drop / dispose dead body)
   bool useHeld = false;           // F or E held: scrub mission terminals / steal briefcases & diamonds
+  bool cycleRadioPressed = false; // Z when driving/piloting
+  bool powerRepPressed = false;   // Space / LMB during gym workout rep
+  bool answerPhonePressed = false;// Return/Enter to answer incoming call
+  bool declinePhonePressed = false;// Backspace to dismiss incoming call
   int selectWeaponSlot = -1;      // 0..5 or -1
 };
 
@@ -763,17 +771,266 @@ enum class DynamicGlbPropKind : uint8_t {
   FuelTank = 2,
   GasCan = 3,
   Bird = 4,
+  PunchingBag = 5,
+  GymBoxingRing = 6,
+  GymPowerRack = 7,
+  GymBenchPress = 8,
+  GymDumbbellHand = 9,
+  GymDumbbellRack = 10,
+  GymBarbellHeavy = 11,
+  GymKettlebellSet = 12,
+  GymCableTower = 13,
+  GymTreadmill = 14,
+  GymRower = 15,
+  GymReflexStation = 16,
+  ParachuteCanopy = 17,
 };
-constexpr size_t kDynamicGlbPropCount = 5;
+constexpr size_t kDynamicGlbPropCount = 18;
 
 struct DynamicGlbPropInstance {
   DynamicGlbPropKind kind = DynamicGlbPropKind::StashBag;
   glm::vec3 pos{0.0f};
   float yawRad = 0.0f;
   float pitchRad = 0.0f;
+  float rollRad = 0.0f;
   float scale = 1.0f;
   float emissive = 0.0f;
   glm::vec3 tint{1.0f};
+  bool useQuat = false;
+  glm::quat rot{1.0f, 0.0f, 0.0f, 0.0f};
+};
+
+// ---------------------------------------------------------------------------
+// Ironworks Athletic Club (Midtown City Gym at (-250, 20))
+// ---------------------------------------------------------------------------
+struct HeavyBagEntity {
+  glm::vec3 ceilingPivot{0.0f};
+  float bagLengthM = 1.92f;
+  float thetaX = 0.0f; // swing angle in X [rad]
+  float thetaZ = 0.0f; // swing angle in Z [rad]
+  float omegaX = 0.0f;
+  float omegaZ = 0.0f;
+  int hitCombo = 0;
+  float comboTimer = 0.0f;
+  float lastHitForceN = 0.0f;
+  float hitFlash = 0.0f;
+};
+
+enum class GymStationKind : uint8_t {
+  DumbbellRack = 0,  // Strength + Toughness (3D dumbbells in hands)
+  PowerRack = 1,     // Strength + Stamina (3D Olympic barbell squat/press)
+  Treadmill = 2,     // Speed + Stamina
+  Rower = 3,         // Lung + Toughness
+  AgilityLadder = 4, // Agility + Stealth
+  ReflexBoard = 5,   // Marksmanship + Agility
+};
+static constexpr size_t kGymStationCount = 6;
+
+struct GymStationSpec {
+  GymStationKind kind = GymStationKind::DumbbellRack;
+  std::string name;
+  glm::vec3 pos{0.0f};
+  float yawRad = 0.0f;
+  BodyStatKind primaryStat = BodyStatKind::Strength;
+  BodyStatKind secondaryStat = BodyStatKind::Stamina;
+};
+
+struct GymWorkoutState {
+  bool active = false;
+  int stationIdx = -1;
+  GymStationKind kind = GymStationKind::DumbbellRack;
+  float cursor01 = 0.15f;
+  float cursorDir = 1.0f;
+  float sweetCenter01 = 0.56f;
+  float sweetHalfWidth = 0.11f;
+  int repsCompleted = 0;
+  int sweetStreak = 0;
+  float repAnimProgress = 0.0f;
+  float feedbackTimer = 0.0f;
+  bool lastWasSweet = false;
+};
+
+struct GymSparringState {
+  bool active = false;
+  int tier = 1; // 1 = Rookie ($150), 2 = Contender ($500), 3 = Ironworks Champ ($1,500)
+  int opponentNpcId = -1;
+  std::string opponentName;
+  int rewardUsd = 150;
+  float roundTimer = 90.0f;
+  int boutsWon = 0;
+};
+
+// ---------------------------------------------------------------------------
+// Open-World GTA V Sandbox: Car Radio, Parachute, Police Chopper, Hydrants,
+// Cinematic Camera, CCTV, Hitman Sabotage & Ringing Phone Calls
+// ---------------------------------------------------------------------------
+enum class RadioStationId : uint8_t {
+  Off = 0,
+  WestgateFm = 1,
+  Bayshore96 = 2,
+  Pulse104 = 3,
+  CruiserTalk = 4,
+};
+static constexpr int kRadioStationCount = 5;
+
+struct ParachuteState {
+  bool freefalling = false;
+  bool deployed = false;
+  float aglMeters = 0.0f;
+  float canopyBankRad = 0.0f;
+  float canopyPitchRad = 0.0f;
+  float yawRad = 0.0f;
+  glm::vec3 harnessPos{0.0f};
+  float forwardSpeed = 14.5f;
+  float sinkRate = 4.6f;
+  int chutesDeployedCount = 0;
+};
+
+struct PoliceChopperState {
+  bool active = false;
+  int vehicleSlot = -1;
+  glm::vec3 pos{0.0f};
+  float yawRad = 0.0f;
+  float orbitPhase = 0.0f;
+  float hp = 260.0f;
+  float maxHp = 260.0f;
+  glm::vec3 searchlightGroundPos{0.0f};
+  float burstCooldown = 2.4f;
+  bool crashing = false;
+  float crashTimer = 0.0f;
+  int choppersShotDown = 0;
+};
+
+struct FireHydrantEntity {
+  glm::vec3 pos{0.0f};
+  bool intact = true;
+  float geyserTimer = 0.0f;
+  float respawnTimer = 0.0f;
+};
+
+struct CinematicCamState {
+  bool active = false;
+  float timer = 0.0f;
+  float duration = 3.2f;
+  glm::vec3 startPos{0.0f};
+  glm::vec3 endPos{0.0f};
+  glm::vec3 lookTarget{0.0f};
+  std::string header;
+  std::string subtitle;
+};
+
+struct CctvCameraNode {
+  glm::vec3 pos{0.0f};
+  float yawRad = 0.0f;
+  bool destroyed = false;
+};
+
+struct SabotageNode {
+  std::string id;
+  std::string label;
+  std::string actionHint;
+  glm::vec3 pos{0.0f};
+  bool rigged = false;
+  bool triggered = false;
+};
+
+struct IncomingPhoneCall {
+  bool ringing = false;
+  bool connected = false;
+  std::string caller;
+  std::string roleTitle;
+  std::string subtitleLine;
+  std::string voiceMp3;
+  float timer = 0.0f;
+  float ringBeepAccum = 0.0f;
+};
+
+// ---------------------------------------------------------------------------
+// Pillar #5: Multi-Stage Heists, Business Empire, BAWSAQ Market & Micro-Events
+// ---------------------------------------------------------------------------
+enum class HeistApproach : uint8_t {
+  SilentVent = 0,
+  SocialDisguise = 1,
+  LoudBreach = 2,
+};
+
+struct HeistDef {
+  std::string id;
+  std::string title;
+  std::string targetFacility;
+  std::string district;
+  glm::vec3 prepPosA{0.0f};
+  glm::vec3 prepPosB{0.0f};
+  glm::vec3 vaultPos{0.0f};
+  glm::vec3 getawayPos{0.0f};
+  std::string prepLabelA;
+  std::string prepLabelB;
+  int potentialTakeUsd = 25000;
+  std::array<bool, 2> prepDone{false, false};
+  int completions = 0;
+};
+
+struct ActiveHeistState {
+  bool active = false;
+  int heistIdx = 0;
+  int stage = 0; // 0 = Prep A, 1 = Prep B, 2 = Grand Finale (Infiltrate/Vault), 3 = Getaway Extraction
+  HeistApproach approach = HeistApproach::SilentVent;
+  int driverTier = 1; // 0=Rookie(6%), 1=Pro(10%), 2=Ace(14%)
+  int hackerTier = 1;
+  int gunmanTier = 1;
+  float vaultProgress01 = 0.0f;
+  int takeRemainingUsd = 25000;
+  bool alarmTripped = false;
+  std::string directiveText;
+  glm::vec3 objectivePos{0.0f};
+};
+
+struct BusinessProperty {
+  std::string id;
+  std::string name;
+  std::string category;
+  std::string district;
+  glm::vec3 pos{0.0f};
+  int purchasePriceUsd = 4500;
+  int hourlyIncomeUsd = 420;
+  int vaultBalanceUsd = 0;
+  int maxVaultUsd = 5000;
+  int upgradeLevel = 1;
+  bool owned = false;
+  std::string linkedTicker;
+};
+
+struct BawsaqStock {
+  std::string ticker;
+  std::string companyName;
+  std::string sector;
+  float price = 100.0f;
+  float prevPrice = 100.0f;
+  float minPrice = 20.0f;
+  float maxPrice = 420.0f;
+  int sharesOwned = 0;
+  float avgCostBasis = 0.0f;
+  std::array<float, 24> history{};
+};
+
+enum class MicroEventKind : uint8_t {
+  AiPolicePursuit = 0,
+  EmsParamedicRescue = 1,
+  ArmoredConvoy = 2,
+};
+
+struct AmbientMicroEvent {
+  bool active = false;
+  MicroEventKind kind = MicroEventKind::AiPolicePursuit;
+  std::string label;
+  glm::vec3 pos{0.0f};
+  int primaryVehicleId = -1;
+  int secondaryVehicleId = -1;
+  int medicNpcId = -1;
+  int patientNpcId = -1;
+  float timer = 0.0f;
+  bool rewardDropped = false;
+  glm::vec3 briefcasePos{0.0f};
 };
 
 struct ApartmentDef {
@@ -1275,6 +1532,86 @@ public:
   void reportCrime(CrimeKind kind, const glm::vec3& pos, const WorldData& world, AudioEngine* audio = nullptr);
   void damagePlayer(float amount, const WorldData& world, PlayerController& player, AudioEngine* audio);
 
+  // -------------------------------------------------------------------------
+  // Ironworks Athletic Club (City Gym at (-250, 20))
+  // -------------------------------------------------------------------------
+  static constexpr glm::vec3 kGymOrigin{-250.0f, 0.0f, 20.0f};
+  static constexpr float kGymProtectedRadius = 34.0f;
+  glm::vec3 gymFloorCenter() const { return gymOrigin_; }
+  bool isInsideGymProtectedZone(const glm::vec3& pos) const;
+  const std::vector<HeavyBagEntity>& heavyBags() const { return heavyBags_; }
+  const std::vector<GymStationSpec>& gymStations() const { return gymStations_; }
+  const GymWorkoutState& gymWorkout() const { return gymWorkout_; }
+  const GymSparringState& gymSparring() const { return gymSparring_; }
+  bool startGymStation(int stationIdx, PlayerController& player, AudioEngine* audio);
+  void stopGymStation();
+  bool triggerGymPowerRep(AudioEngine* audio);
+  bool startGymSparring(int tier, PlayerController& player, const WorldData& world, AudioEngine* audio);
+  void impulseHeavyBagsNear(const glm::vec3& origin, const glm::vec3& dir, float maxRange, float impulseN, AudioEngine* audio);
+
+  // -------------------------------------------------------------------------
+  // GTA V Open-World Sandbox: Car Radio, Parachute, Chopper, Hydrants,
+  // Engraved Serials, Mission Letters, CCTV, Sabotage & Ringing Phone Calls
+  // -------------------------------------------------------------------------
+  RadioStationId radioStation() const { return radioStation_; }
+  void setRadioStation(RadioStationId st, AudioEngine* audio = nullptr);
+  void cycleRadioStation(AudioEngine* audio = nullptr);
+  static const char* radioStationName(RadioStationId st);
+  static const char* radioStationGenre(RadioStationId st);
+  float radioBannerTimer() const { return radioBannerTimer_; }
+  const std::string& radioNowPlaying() const { return radioNowPlaying_; }
+
+  const ParachuteState& parachute() const { return parachute_; }
+  bool deployParachute(AudioEngine* audio = nullptr);
+  void cutawayParachute();
+
+  const PoliceChopperState& policeChopper() const { return policeChopper_; }
+  const std::vector<FireHydrantEntity>& fireHydrants() const { return fireHydrants_; }
+  void setWeaponSerialTag(int slotIdx, const std::string& serialTag);
+
+  const CinematicCamState& cinematicCam() const { return cinematicCam_; }
+  void startCinematicFlyover(const glm::vec3& fromPos, const glm::vec3& toPos, const glm::vec3& lookTarget, const std::string& header, const std::string& subtitle, float duration = 3.2f);
+  const std::vector<CctvCameraNode>& cctvCameras() const { return cctvCameras_; }
+  const std::vector<SabotageNode>& sabotageNodes() const { return sabotageNodes_; }
+  int cctvDisabledCount() const { return cctvDisabledCount_; }
+  int sabotagesCompletedCount() const { return sabotagesCompletedCount_; }
+
+  const IncomingPhoneCall& incomingCall() const { return incomingCall_; }
+  void triggerIncomingPhoneCall(const std::string& caller, const std::string& roleTitle, const std::string& subtitleLine, const std::string& voiceMp3, AudioEngine* audio);
+  void answerIncomingPhoneCall(AudioEngine* audio);
+  void declineIncomingPhoneCall(AudioEngine* audio);
+
+  // -------------------------------------------------------------------------
+  // Pillar #5: Multi-Stage Heists, Business Empire, BAWSAQ Market & Micro-Events
+  // -------------------------------------------------------------------------
+  const std::vector<HeistDef>& heists() const { return heists_; }
+  const ActiveHeistState& activeHeist() const { return activeHeist_; }
+  bool configureHeistPlan(int heistIdx, HeistApproach approach, int driverTier, int hackerTier, int gunmanTier);
+  bool launchHeistStage(int heistIdx, PlayerController& player, const WorldData& world, AudioEngine* audio);
+  void abortActiveHeist();
+  static const char* heistApproachName(HeistApproach ap);
+
+  const std::vector<BusinessProperty>& businesses() const { return businesses_; }
+  bool buyBusinessProperty(int bizIdx, AudioEngine* audio);
+  bool upgradeBusinessProperty(int bizIdx, AudioEngine* audio);
+  int collectBusinessVault(int bizIdx, AudioEngine* audio);
+  int collectAllBusinessVaults(AudioEngine* audio);
+  bool startContrabandRun(int bizIdx, PlayerController& player, const WorldData& world, AudioEngine* audio);
+  bool contrabandRunActive() const { return contrabandActive_; }
+  int contrabandBizIdx() const { return contrabandBizIdx_; }
+  glm::vec3 contrabandDropPos() const { return contrabandDropPos_; }
+  float contrabandTimer() const { return contrabandTimer_; }
+
+  const std::vector<BawsaqStock>& bawsaqStocks() const { return bawsaqStocks_; }
+  bool buyBawsaqShares(int stockIdx, int shares, AudioEngine* audio);
+  bool sellBawsaqShares(int stockIdx, int shares, AudioEngine* audio);
+  void applyMarketCatalyst(const std::string& ticker, float pctDelta);
+  int totalPortfolioValueUsd() const;
+
+  const AmbientMicroEvent& microEvent() const { return microEvent_; }
+  bool spawnAmbientMicroEvent(MicroEventKind kind, const glm::vec3& nearPos, const WorldData& world, AudioEngine* audio);
+  int microEventsCompleted() const { return microEventsCompleted_; }
+
 private:
   void spawnSparks(const glm::vec3& pos, const glm::vec3& normal, const glm::vec3& color, int count);
   void pushToast(const std::string& msg, float duration = 3.5f);
@@ -1504,6 +1841,67 @@ private:
   mutable glm::vec2 cachedGpsToXZ_{1e9f, 1e9f};
   mutable std::vector<glm::vec2> cachedGpsRouteXZ_;
   mutable float cachedGpsDistM_ = 0.0f;
+
+  // Ironworks Athletic Club (GameSessionGym.cpp)
+  void initIronworksGym(const WorldData& world);
+  void updateIronworksGym(float dt, const GameInputFrame& input, PlayerController& player, const WorldData& world, AudioEngine* audio);
+  bool damageHeavyBagsOnRay(const glm::vec3& rayOrig, const glm::vec3& rayDir, float maxDist, float dmg, AudioEngine* audio);
+  void appendGymMarkers(float elapsedSec, std::vector<WorldMarkerBox>& out) const;
+  void appendGymLights(float elapsedSec, std::vector<DynamicPointLight>& out) const;
+  void appendGymGlbProps(float elapsedSec, std::vector<DynamicGlbPropInstance>& out) const;
+
+  glm::vec3 gymOrigin_{-250.0f, 1.0f, 20.0f};
+  std::vector<HeavyBagEntity> heavyBags_;
+  std::vector<GymStationSpec> gymStations_;
+  GymWorkoutState gymWorkout_;
+  GymSparringState gymSparring_;
+  std::vector<int> gymMemberNpcIds_;
+
+  // Open-World GTA V Sandbox (GameSessionSandbox.cpp)
+  void initOpenWorldSandbox(const WorldData& world);
+  void updateOpenWorldSandbox(float dt, const GameInputFrame& input, PlayerController& player, PhysicsWorld& physics, const WorldData& world, AudioEngine* audio);
+  bool damageSandboxTargetsOnRay(const glm::vec3& rayOrig, const glm::vec3& rayDir, float maxDist, float dmg, const WorldData& world, PlayerController* player, AudioEngine* audio);
+  void appendSandboxMarkers(float elapsedSec, std::vector<WorldMarkerBox>& out) const;
+  void appendSandboxLights(float elapsedSec, std::vector<DynamicPointLight>& out) const;
+  void appendSandboxGlbProps(float elapsedSec, std::vector<DynamicGlbPropInstance>& out) const;
+
+  RadioStationId radioStation_ = RadioStationId::WestgateFm;
+  float radioBannerTimer_ = 0.0f;
+  float radioBulletinCooldown_ = 22.0f;
+  std::string radioNowPlaying_ = "NIGHT DRIVE OVER DEL SOL";
+  ParachuteState parachute_;
+  PoliceChopperState policeChopper_;
+  std::vector<FireHydrantEntity> fireHydrants_;
+  CinematicCamState cinematicCam_;
+  std::vector<CctvCameraNode> cctvCameras_;
+  std::vector<SabotageNode> sabotageNodes_;
+  int cctvDisabledCount_ = 0;
+  int sabotagesCompletedCount_ = 0;
+  IncomingPhoneCall incomingCall_;
+  float missionHaloCooldown_ = 0.0f;
+  int lastAutoPromptChapter_ = -1;
+
+  // Pillar #5: Multi-Stage Heists, Business Empire, BAWSAQ & Micro-Events (GameSessionEmpire.cpp)
+  void initEmpireAndHeists(const WorldData& world);
+  void updateEmpireAndHeists(float dt, const GameInputFrame& input, PlayerController& player, PhysicsWorld& physics, const WorldData& world, AudioEngine* audio);
+  void appendEmpireMarkers(float elapsedSec, std::vector<WorldMarkerBox>& out) const;
+  void appendEmpireLights(float elapsedSec, std::vector<DynamicPointLight>& out) const;
+  void appendEmpireGlbProps(float elapsedSec, std::vector<DynamicGlbPropInstance>& out) const;
+
+  std::vector<HeistDef> heists_;
+  ActiveHeistState activeHeist_;
+  std::vector<BusinessProperty> businesses_;
+  float businessIncomeAccumSec_ = 0.0f;
+  bool contrabandActive_ = false;
+  int contrabandBizIdx_ = -1;
+  int contrabandVehicleId_ = -1;
+  glm::vec3 contrabandDropPos_{0.0f};
+  float contrabandTimer_ = 0.0f;
+  std::vector<BawsaqStock> bawsaqStocks_;
+  float stockTickAccumSec_ = 0.0f;
+  AmbientMicroEvent microEvent_;
+  float microEventCooldown_ = 34.0f;
+  int microEventsCompleted_ = 0;
 };
 
 } // namespace westgate
