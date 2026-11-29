@@ -2746,6 +2746,103 @@ int main() {
                 sEm.playerCash() - cashPreGetaway);
   }
 
+  // -------------------------------------------------------------------------
+  // 34. Comprehensive Hitbox Integrity (Solid Cars, Props, Gym) & Low-Tilt Driving
+  // -------------------------------------------------------------------------
+  {
+    westgate::PlayerController pHb;
+    pHb.init(&physics, world.spawnPos, world.spawnYawDeg);
+    westgate::GameSession sHb;
+    sHb.init(world, &pHb, &physics);
+    westgate::AudioEngine audHb;
+
+    // 1. Find parked Mustang near spawn (`world.spawnPos + (7.0, 0, 5.5)`) and verify raycast hits its solid Jolt hull!
+    int parkedIdx = -1;
+    for (size_t vi = 0; vi < sHb.vehicles().size(); ++vi) {
+      if (!sHb.vehicles()[vi].isAmbientTraffic && sHb.vehicles()[vi].kind == westgate::VehicleModelKind::Mustang) {
+        parkedIdx = static_cast<int>(vi);
+        break;
+      }
+    }
+    WG_CHECK(parkedIdx >= 0);
+    const auto& parkedCar = sHb.vehicles()[static_cast<size_t>(parkedIdx)];
+    const glm::vec3 sideDir(std::cos(parkedCar.yawRad), 0.0f, -std::sin(parkedCar.yawRad));
+    const glm::vec3 startOutside = parkedCar.pos + sideDir * 3.4f;
+    const auto carRay = physics.raycast(startOutside + glm::vec3(0.0f, 0.55f, 0.0f), -sideDir, 5.0f);
+    WG_CHECK(carRay.hit && carRay.distance > 1.5f && carRay.distance < 3.2f);
+
+    // 2. Sprint straight AT the parked Mustang for 90 frames (would travel ~8m if ghosting) -> MUST stop outside door hitbox!
+    const float aimAtCarDeg = glm::degrees(std::atan2(-sideDir.x, -sideDir.z));
+    pHb.teleport(glm::vec3(startOutside.x, parkedCar.pos.y + 0.05f, startOutside.z), aimAtCarDeg);
+    for (int f = 0; f < 90; ++f) {
+      westgate::GameInputFrame walkIn{};
+      walkIn.moveInput.moveForward = 1.0f;
+      walkIn.moveInput.sprint = true;
+      sHb.update(1.0f / 60.0f, walkIn, pHb, physics, world, &audHb);
+      physics.step(1.0f / 60.0f);
+    }
+    const float finalSideDist = glm::length(glm::vec2(pHb.position().x - parkedCar.pos.x, pHb.position().z - parkedCar.pos.z));
+    WG_CHECK(finalSideDist > 0.95f); // Blocked solidly outside the 0.93m half-width door!
+
+    // 3. Jump up onto the Mustang's hood & verify CharacterVirtual stands elevated on top of the car!
+    const glm::vec3 fwdCar(std::sin(parkedCar.yawRad), 0.0f, std::cos(parkedCar.yawRad));
+    const glm::vec3 hoodFront = parkedCar.pos + fwdCar * 3.1f;
+    pHb.teleport(glm::vec3(hoodFront.x, parkedCar.pos.y, hoodFront.z), glm::degrees(std::atan2(-fwdCar.x, -fwdCar.z)));
+    bool triggeredHoodJump = false;
+    for (int f = 0; f < 75; ++f) {
+      westgate::GameInputFrame climbIn{};
+      climbIn.moveInput.moveForward = 1.0f;
+      if (!triggeredHoodJump && f >= 8 && pHb.grounded()) {
+        climbIn.moveInput.jump = true;
+        triggeredHoodJump = true;
+      }
+      sHb.update(1.0f / 60.0f, climbIn, pHb, physics, world, &audHb);
+      physics.step(1.0f / 60.0f);
+    }
+    WG_CHECK(triggeredHoodJump && pHb.position().y > parkedCar.pos.y + 0.58f);
+
+    // 4. Verify Midtown Ironworks Gym Competition Boxing Ring canvas deck & Power Rack solid colliders + Destructible Fuel Tank!
+    const float gymY = std::max(0.25f, world.heightfield.sampleHeight(-250.0f, 20.0f));
+    const auto ringDeckHit = physics.raycastStatic(glm::vec3(-250.0f + 7.4f, gymY + 2.0f, 20.0f + 7.6f), glm::vec3(0.0f, -1.0f, 0.0f), 4.0f);
+    WG_CHECK(ringDeckHit.hit && ringDeckHit.position.y > gymY + 0.55f && ringDeckHit.position.y < gymY + 0.85f);
+    const auto rackHit = physics.raycastStatic(glm::vec3(-250.0f - 5.2f, gymY + 1.1f, 20.0f + 6.5f), glm::vec3(0.0f, 0.0f, 1.0f), 4.0f);
+    WG_CHECK(rackHit.hit && rackHit.distance < 2.2f);
+
+    WG_CHECK(!sHb.explosiveProps().empty());
+    const glm::vec3 ftPos = sHb.explosiveProps()[0].pos;
+    const auto tankPreHit = physics.raycastStatic(ftPos + glm::vec3(0.0f, 0.65f, -2.2f), glm::vec3(0.0f, 0.0f, 1.0f), 3.0f);
+    WG_CHECK(tankPreHit.hit);
+    sHb.detonateExplosiveProp(0, world, nullptr, &physics, &audHb);
+    sHb.update(1.0f / 60.0f, westgate::GameInputFrame{}, pHb, physics, world, &audHb);
+    const auto tankPostHit = physics.raycastStatic(ftPos + glm::vec3(0.0f, 0.65f, -2.2f), glm::vec3(0.0f, 0.0f, 1.0f), 2.0f);
+    WG_CHECK(!tankPostHit.hit);
+
+    // 5. Planted Low-Tilt Driving: launch Golf R at WOT & carve hard high-speed S-turns -> suspRoll & suspPitch stay tight!
+    const int drvSlot = sHb.spawnPersonalVehicle(westgate::VehicleModelKind::Golf, 0, pHb, world, &audHb, true);
+    WG_CHECK(drvSlot >= 0 && sHb.inVehicle());
+    float peakSuspRoll = 0.0f;
+    float peakSuspPitch = 0.0f;
+    for (int f = 0; f < 180; ++f) {
+      westgate::GameInputFrame drvIn{};
+      drvIn.moveInput.moveForward = (f < 150) ? 1.0f : -1.0f;
+      if (f >= 60 && f < 105) drvIn.moveInput.moveRight = -1.0f;
+      else if (f >= 105 && f < 150) drvIn.moveInput.moveRight = 1.0f;
+      sHb.update(1.0f / 60.0f, drvIn, pHb, physics, world, &audHb);
+      physics.step(1.0f / 60.0f);
+      const auto* cv = sHb.currentVehicle();
+      WG_CHECK(cv != nullptr);
+      peakSuspRoll = std::max(peakSuspRoll, std::abs(cv->suspRoll));
+      peakSuspPitch = std::max(peakSuspPitch, std::abs(cv->suspPitch));
+      WG_CHECK(std::abs(cv->rollRad) <= 0.16f && std::abs(cv->pitchRad) <= 0.28f);
+    }
+    WG_CHECK(peakSuspRoll > 0.002f && peakSuspRoll <= 0.049f);
+    WG_CHECK(peakSuspPitch > 0.001f && peakSuspPitch <= 0.037f);
+
+    std::printf("[PASS] Hitboxes & Planted Suspension: CarSolid(dist=%.2fm)=OK, ClimbHood(y=+%.2fm)=OK, GymRing(y=+%.2fm)=OK, MaxSuspRoll=%.2f deg, MaxSuspPitch=%.2f deg\n",
+                finalSideDist, pHb.position().y - parkedCar.pos.y, ringDeckHit.position.y - gymY,
+                glm::degrees(peakSuspRoll), glm::degrees(peakSuspPitch));
+  }
+
   std::printf("ALL WESTGATE NATIVE C++20 ENGINE TESTS PASSED.\n");
   return 0;
 }

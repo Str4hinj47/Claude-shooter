@@ -299,6 +299,8 @@ struct VehicleEntity {
   float suspPitchVel = 0.0f;
   float suspRoll = 0.0f;
   float suspRollVel = 0.0f;
+  float smoothSlopePitch = 0.0f;
+  float smoothSlopeRoll = 0.0f;
   std::array<float, 4> wheelSuspOffsets{0.0f, 0.0f, 0.0f, 0.0f}; // FL, FR, RL, RR
   float rpm = 850.0f;
   int gear = 1;            // -1 = R, 0 = N, 1..8
@@ -1622,6 +1624,8 @@ private:
   bool trySilentTakedown(PlayerController& player, const WorldData& world, AudioEngine* audio);
   void updateTrafficAndVehicles(float dt, const GameInputFrame& input, PlayerController& player, PhysicsWorld& physics, const WorldData& world, AudioEngine* audio);
   void updateNpcsAndPolice(float dt, PlayerController& player, PhysicsWorld& physics, const WorldData& world, AudioEngine* audio);
+  void resolveCharacterAndVehicleSeparation(float dt, PlayerController& player, PhysicsWorld& physics, const WorldData& world, AudioEngine* audio);
+  void syncPhysicsColliders(PhysicsWorld& physics) const;
   void updateIronPit(float dt, const GameInputFrame& input, PlayerController& player, const WorldData& world, AudioEngine* audio);
   void updateSpectatorBout(float dt, const WorldData& world, AudioEngine* audio);
   void updateActivitiesAndShops(float dt, const GameInputFrame& input, PlayerController& player, const WorldData& world, AudioEngine* audio);

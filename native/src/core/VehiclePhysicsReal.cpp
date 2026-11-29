@@ -801,10 +801,10 @@ void stepRealVehiclePhysics(
   state.tcsActive = anyTcs;
   state.escActive = anyEsc;
 
-  // Smooth visual chassis squat/dive & cornering roll from filtered accelerations
-  const float targetPitch = std::clamp(state.axFiltered * 0.0052f, -0.065f, 0.065f);
-  const float targetRoll = std::clamp(-state.ayFiltered * 0.0068f, -0.095f, 0.095f);
-  const float bodyBlend = std::min(1.0f, 11.0f * frameDt);
+  // Smooth, planted visual chassis squat/dive & cornering roll from filtered accelerations (~1.5 deg pitch, ~2.2 deg roll max)
+  const float targetPitch = std::clamp(state.axFiltered * 0.0020f, -0.028f, 0.028f);
+  const float targetRoll = std::clamp(-state.ayFiltered * 0.0026f, -0.038f, 0.038f);
+  const float bodyBlend = std::min(1.0f, 10.0f * frameDt);
   state.bodyPitchRad += (targetPitch - state.bodyPitchRad) * bodyBlend;
   state.bodyRollRad += (targetRoll - state.bodyRollRad) * bodyBlend;
 }

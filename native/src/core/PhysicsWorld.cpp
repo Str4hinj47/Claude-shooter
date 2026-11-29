@@ -41,7 +41,8 @@ namespace {
 namespace Layers {
 static constexpr JPH::ObjectLayer NON_MOVING = 0;
 static constexpr JPH::ObjectLayer MOVING = 1;
-static constexpr JPH::ObjectLayer NUM_LAYERS = 2;
+static constexpr JPH::ObjectLayer VEHICLE = 2;
+static constexpr JPH::ObjectLayer NUM_LAYERS = 3;
 } // namespace Layers
 
 namespace BroadPhaseLayers {
@@ -55,6 +56,7 @@ class BPLayerInterfaceImpl final : public JPH::BroadPhaseLayerInterface {
   BPLayerInterfaceImpl() {
     mObjectToBroadPhase[Layers::NON_MOVING] = BroadPhaseLayers::NON_MOVING;
     mObjectToBroadPhase[Layers::MOVING] = BroadPhaseLayers::MOVING;
+    mObjectToBroadPhase[Layers::VEHICLE] = BroadPhaseLayers::MOVING;
   }
 
   uint32_t GetNumBroadPhaseLayers() const override { return BroadPhaseLayers::NUM_LAYERS; }
@@ -80,16 +82,22 @@ class BPLayerInterfaceImpl final : public JPH::BroadPhaseLayerInterface {
 class ObjectVsBroadPhaseLayerFilterImpl final : public JPH::ObjectVsBroadPhaseLayerFilter {
  public:
   bool ShouldCollide(JPH::ObjectLayer inLayer1, JPH::BroadPhaseLayer inLayer2) const override {
-    if (inLayer1 == Layers::NON_MOVING) return inLayer2 == BroadPhaseLayers::MOVING;
-    return true;
+    if (inLayer1 == Layers::MOVING) return true;
+    return inLayer2 == BroadPhaseLayers::MOVING;
   }
 };
 
 class ObjectLayerPairFilterImpl final : public JPH::ObjectLayerPairFilter {
  public:
   bool ShouldCollide(JPH::ObjectLayer inObject1, JPH::ObjectLayer inObject2) const override {
-    if (inObject1 == Layers::NON_MOVING) return inObject2 == Layers::MOVING;
-    return true;
+    return (inObject1 == Layers::MOVING || inObject2 == Layers::MOVING);
+  }
+};
+
+class NonVehicleObjectLayerFilter final : public JPH::ObjectLayerFilter {
+ public:
+  bool ShouldCollide(JPH::ObjectLayer inLayer) const override {
+    return inLayer != Layers::VEHICLE;
   }
 };
 
@@ -143,6 +151,17 @@ void releaseJoltIfLast() {
   }
 }
 
+struct VehicleBodyEntry {
+  JPH::BodyID id;
+  uint8_t shapeClass = 255;
+  bool inWorld = false;
+};
+
+struct DestructibleBodyEntry {
+  JPH::BodyID id;
+  bool inWorld = false;
+};
+
 } // namespace
 
 struct PhysicsWorld::Impl {
@@ -155,6 +174,9 @@ struct PhysicsWorld::Impl {
   JPH::Ref<JPH::CharacterVirtual> character;
   std::vector<DynamicBodyEntry> dynamicBodies;
   std::vector<DynamicBodyEntry> transientDebris;
+  std::unordered_map<uint8_t, JPH::ShapeRefC> vehicleShapeCache;
+  std::unordered_map<uint32_t, VehicleBodyEntry> vehicleBodies;
+  std::unordered_map<uint32_t, DestructibleBodyEntry> destructibleBodies;
   Heightfield terrainCopy;
   float worldMin = -900.0f;
   float worldMax = 900.0f;
@@ -481,35 +503,65 @@ bool PhysicsWorld::initFromWorld(const WorldData& world, std::string* err) {
     }
   }
 
-  // 3. Static prop colliders (trees, dumpsters, benches & trashcans)
+  // 3. Static prop colliders matching WorldRenderer (trees, dumpsters, benches, trashcans, rocks, signs, poles, hydrants)
   std::vector<std::tuple<DynamicPropKind, glm::vec3, glm::vec3, glm::vec3, float>> streetDynamics;
   {
-    JPH::ShapeRefC trunkShape = JPH::CylinderShapeSettings(2.1f, 0.35f).Create().Get();
-    JPH::ShapeRefC dumpsterShape = JPH::BoxShapeSettings(JPH::Vec3(0.84f, 0.68f, 0.58f)).Create().Get();
-    JPH::ShapeRefC benchShape = JPH::BoxShapeSettings(JPH::Vec3(0.82f, 0.44f, 0.30f)).Create().Get();
-    JPH::ShapeRefC trashcanShape = JPH::CylinderShapeSettings(0.48f, 0.28f).Create().Get();
+    JPH::ShapeRefC trunkShape = JPH::CylinderShapeSettings(2.15f, 0.30f).Create().Get();
+    // Exact measured GLB bounds from WorldRenderer protoGlbMap:
+    // dumpster_bin.glb = (1.23, 1.85, 1.23), park_bench.glb = (1.65, 0.78, 0.60),
+    // trash_bin.glb = (0.58, 1.05, 0.76), rock.glb = (0.86, 1.55, 0.82), sign_stop.glb = pole (2.35m)
+    JPH::ShapeRefC dumpsterShape = JPH::BoxShapeSettings(JPH::Vec3(0.61f, 0.92f, 0.61f)).Create().Get();
+    JPH::ShapeRefC benchShape = JPH::BoxShapeSettings(JPH::Vec3(0.82f, 0.39f, 0.30f)).Create().Get();
+    JPH::ShapeRefC trashcanShape = JPH::BoxShapeSettings(JPH::Vec3(0.29f, 0.52f, 0.38f)).Create().Get();
+    JPH::ShapeRefC rockShape = JPH::BoxShapeSettings(JPH::Vec3(0.41f, 0.68f, 0.40f)).Create().Get();
+    JPH::ShapeRefC stopSignShape = JPH::CylinderShapeSettings(1.15f, 0.09f).Create().Get();
+    JPH::ShapeRefC streetlightShape = JPH::CylinderShapeSettings(2.85f, 0.16f).Create().Get();
+    JPH::ShapeRefC trafficLightShape = JPH::CylinderShapeSettings(2.85f, 0.18f).Create().Get();
+    JPH::ShapeRefC hydrantShape = JPH::CylinderShapeSettings(0.42f, 0.24f).Create().Get();
 
     for (const auto& p : world.props) {
-      JPH::ShapeRefC shape;
+      JPH::ShapeRefC baseShape;
       float yOff = 0.0f;
       if (p.proto == "palm_tree" || p.proto == "oak_tree" || p.proto == "pine_tree") {
-        shape = trunkShape;
-        yOff = 2.1f;
+        baseShape = trunkShape;
+        yOff = 2.15f;
       } else if (p.proto == "dumpster") {
-        shape = dumpsterShape;
-        yOff = 0.68f;
+        baseShape = dumpsterShape;
+        yOff = 0.92f;
       } else if (p.proto == "park_bench") {
-        shape = benchShape;
-        yOff = 0.44f;
+        baseShape = benchShape;
+        yOff = 0.39f;
       } else if (p.proto == "trashcan") {
-        shape = trashcanShape;
-        yOff = 0.48f;
+        baseShape = trashcanShape;
+        yOff = 0.52f;
+      } else if (p.proto == "rock") {
+        baseShape = rockShape;
+        yOff = 0.68f;
+      } else if (p.proto == "stop_sign") {
+        baseShape = stopSignShape;
+        yOff = 1.15f;
+      } else if (p.proto == "streetlight") {
+        baseShape = streetlightShape;
+        yOff = 2.85f;
+      } else if (p.proto == "traffic_light") {
+        baseShape = trafficLightShape;
+        yOff = 2.85f;
+      } else if (p.proto == "hydrant") {
+        baseShape = hydrantShape;
+        yOff = 0.42f;
       }
-      if (!shape) continue;
+      if (!baseShape) continue;
+
+      const float s = std::clamp(std::isfinite(p.scale) && p.scale > 0.05f ? p.scale : 1.0f, 0.35f, 3.5f);
+      JPH::ShapeRefC finalShape = baseShape;
+      if (std::abs(s - 1.0f) > 0.03f) {
+        JPH::ShapeSettings::ShapeResult sr = JPH::ScaledShapeSettings(baseShape, JPH::Vec3(s, s, s)).Create();
+        if (sr.IsValid()) finalShape = sr.Get();
+      }
       const JPH::Quat rot = JPH::Quat::sRotation(JPH::Vec3::sAxisY(), p.ry);
       JPH::BodyCreationSettings bcs(
-        shape,
-        JPH::RVec3(p.pos.x, p.pos.y + yOff, p.pos.z),
+        finalShape,
+        JPH::RVec3(p.pos.x, p.pos.y + yOff * s, p.pos.z),
         rot,
         JPH::EMotionType::Static,
         Layers::NON_MOVING
@@ -642,6 +694,89 @@ bool PhysicsWorld::initFromWorld(const WorldData& world, std::string* err) {
     }
   }
 
+  // 4b. Midtown Ironworks Athletic Club Pavilion, Competition Boxing Ring & 13 Gym Stations ((-250, gy, 20))
+  if (world.worldMin <= -265.0f && world.worldMax >= 40.0f) {
+    const float gx = -250.0f;
+    const float gz = 20.0f;
+    const float gy = std::max(0.25f, world.heightfield.sampleHeight(gx, gz));
+    const glm::vec3 o(gx, gy, gz);
+
+    auto addGymBox = [&](const glm::vec3& center, const glm::vec3& halfExt, float yawRad = 0.0f) {
+      const float convexR = std::min({0.02f, halfExt.x * 0.3f, halfExt.y * 0.3f, halfExt.z * 0.3f});
+      JPH::ShapeSettings::ShapeResult res = JPH::BoxShapeSettings(JPH::Vec3(halfExt.x, halfExt.y, halfExt.z), convexR).Create();
+      if (!res.IsValid()) return;
+      bodyInterface.CreateAndAddBody(
+        JPH::BodyCreationSettings(
+          res.Get(),
+          JPH::RVec3(center.x, center.y, center.z),
+          JPH::Quat::sRotation(JPH::Vec3::sAxisY(), yawRad),
+          JPH::EMotionType::Static,
+          Layers::NON_MOVING
+        ),
+        JPH::EActivation::DontActivate
+      );
+      ++staticBodyCount_;
+    };
+
+    // 6 Structural Steel Columns + Overhead Skylight Canopy + Heavy-Bag Steel Rig Uprights/Beam
+    constexpr float kColX[3] = {-12.8f, 0.0f, 12.8f};
+    constexpr float kColZ[2] = {-11.8f, 11.8f};
+    for (float cx : kColX) {
+      for (float cz : kColZ) {
+        addGymBox(o + glm::vec3(cx, 2.25f, cz), {0.20f, 2.25f, 0.20f});
+      }
+    }
+    addGymBox(o + glm::vec3(0.0f, 4.58f, 0.0f), {13.4f, 0.14f, 12.4f});
+    addGymBox(o + glm::vec3(-4.58f, 3.28f, -8.2f), {4.70f, 0.09f, 0.12f});
+    addGymBox(o + glm::vec3(-9.2f,  1.64f, -8.2f), {0.11f, 1.64f, 0.11f});
+    addGymBox(o + glm::vec3( 0.05f, 1.64f, -8.2f), {0.11f, 1.64f, 0.11f});
+
+    // 4 Hanging Heavy Punching Bags (punching_bag.glb: r=0.28m, hanging from y+3.22 down to y+1.30)
+    JPH::ShapeRefC bagCyl = JPH::CylinderShapeSettings(0.88f, 0.28f).Create().Get();
+    for (int bi = 0; bi < 4; ++bi) {
+      const float bx = o.x - 8.4f + static_cast<float>(bi) * 2.55f;
+      bodyInterface.CreateAndAddBody(
+        JPH::BodyCreationSettings(bagCyl, JPH::RVec3(bx, gy + 2.18f, o.z - 8.2f), JPH::Quat::sIdentity(), JPH::EMotionType::Static, Layers::NON_MOVING),
+        JPH::EActivation::DontActivate
+      );
+      ++staticBodyCount_;
+    }
+
+    // Competition Boxing Ring (gym_boxing_ring.glb at o + (7.4, 0, 7.6), canvas deck 5.68x0.68x5.68 + walk-up steps + 4 corner posts)
+    const glm::vec3 ringPos = o + glm::vec3(7.4f, 0.0f, 7.6f);
+    addGymBox(ringPos + glm::vec3(0.0f, 0.34f, 0.0f), {2.84f, 0.34f, 2.84f});
+    for (float sideZ : {-1.0f, 1.0f}) {
+      addGymBox(ringPos + glm::vec3(0.0f, 0.12f, sideZ * 3.45f), {0.82f, 0.12f, 0.34f});
+      addGymBox(ringPos + glm::vec3(0.0f, 0.24f, sideZ * 3.08f), {0.82f, 0.24f, 0.28f});
+    }
+    for (float px : {-2.70f, 2.70f}) {
+      for (float pz : {-2.70f, 2.70f}) {
+        addGymBox(ringPos + glm::vec3(px, 1.44f, pz), {0.13f, 0.76f, 0.13f});
+      }
+    }
+
+    // 13 Gym Equipment Stations matching exact GLB bounds & yaws in GameSessionGym.cpp
+    struct GymEquipBox { glm::vec3 offset; glm::vec3 halfExt; float yaw; };
+    constexpr GymEquipBox kEquip[] = {
+      {{-5.2f, 1.19f,  8.8f}, {1.16f, 1.19f, 0.92f},  3.1416f}, // GymPowerRack #1
+      {{-1.4f, 1.19f,  8.8f}, {1.16f, 1.19f, 0.92f},  3.1416f}, // GymPowerRack #2
+      {{-9.2f, 0.58f,  8.6f}, {1.05f, 0.58f, 0.66f},  3.1416f}, // GymBenchPress #1
+      {{-9.2f, 0.58f,  5.4f}, {1.05f, 0.58f, 0.66f},  1.5708f}, // GymBenchPress #2
+      {{-11.2f,0.46f,  2.4f}, {1.15f, 0.46f, 0.28f},  1.5708f}, // GymDumbbellRack #1
+      {{-11.2f,0.46f, -1.4f}, {1.15f, 0.46f, 0.28f},  1.5708f}, // GymDumbbellRack #2
+      {{-11.0f,0.20f, -4.8f}, {0.82f, 0.20f, 0.26f},  1.5708f}, // GymKettlebellSet
+      {{-4.2f, 1.14f, -2.5f}, {1.46f, 1.14f, 0.40f},  0.0f},    // GymCableTower
+      {{ 3.2f, 0.75f, -8.4f}, {0.45f, 0.75f, 1.00f},  0.0f},    // GymTreadmill #1
+      {{ 5.6f, 0.75f, -8.4f}, {0.45f, 0.75f, 1.00f},  0.0f},    // GymTreadmill #2
+      {{ 8.6f, 0.55f, -8.2f}, {0.31f, 0.55f, 1.20f},  0.0f},    // GymRower #1
+      {{10.6f, 0.55f, -8.2f}, {0.31f, 0.55f, 1.20f},  0.0f},    // GymRower #2
+      {{11.6f, 1.00f,  1.8f}, {0.82f, 1.00f, 0.36f}, -1.5708f}, // GymReflexStation
+    };
+    for (const auto& eq : kEquip) {
+      addGymBox(o + eq.offset, eq.halfExt, eq.yaw);
+    }
+  }
+
   // 5. Dynamic Jolt Rigid Bodies (smashable wooden crates, steel barrels & cones)
   {
     auto addDynamic = [&](DynamicPropKind kind, const glm::vec3& pos, const glm::vec3& halfExt, const glm::vec3& color, float mass) {
@@ -727,6 +862,9 @@ bool PhysicsWorld::initFromWorld(const WorldData& world, std::string* err) {
 void PhysicsWorld::shutdown() {
   impl_->transientDebris.clear();
   impl_->dynamicBodies.clear();
+  impl_->vehicleBodies.clear();
+  impl_->vehicleShapeCache.clear();
+  impl_->destructibleBodies.clear();
   impl_->character = nullptr;
   impl_->physicsSystem.reset();
   impl_->jobSystem.reset();
@@ -734,6 +872,137 @@ void PhysicsWorld::shutdown() {
   impl_->initialized = false;
   staticBodyCount_ = 0;
   dynamicBodyCount_ = 0;
+}
+
+void PhysicsWorld::syncVehicles(const std::vector<KinematicVehicleColliderDesc>& vehicles) {
+  if (!impl_->initialized || !impl_->physicsSystem) return;
+  JPH::BodyInterface& bi = impl_->physicsSystem->GetBodyInterface();
+
+  auto getOrBuildVehShape = [&](const KinematicVehicleColliderDesc& d) -> JPH::ShapeRefC {
+    auto it = impl_->vehicleShapeCache.find(d.shapeClass);
+    if (it != impl_->vehicleShapeCache.end()) return it->second;
+
+    JPH::StaticCompoundShapeSettings comp;
+    const glm::vec3 h0 = glm::max(d.hullHalfExtents, glm::vec3(0.25f, 0.18f, 0.40f));
+    const float cr0 = std::min({0.025f, h0.x * 0.25f, h0.y * 0.25f, h0.z * 0.25f});
+    JPH::ShapeSettings::ShapeResult r0 = JPH::BoxShapeSettings(JPH::Vec3(h0.x, h0.y, h0.z), cr0).Create();
+    if (!r0.IsValid()) return nullptr;
+    comp.AddShape(JPH::Vec3(d.hullOffset.x, d.hullOffset.y, d.hullOffset.z), JPH::Quat::sIdentity(), r0.Get());
+
+    if (d.hasUpperBox) {
+      const glm::vec3 h1 = glm::max(d.upperHalfExtents, glm::vec3(0.20f, 0.12f, 0.25f));
+      const float cr1 = std::min({0.02f, h1.x * 0.25f, h1.y * 0.25f, h1.z * 0.25f});
+      JPH::ShapeSettings::ShapeResult r1 = JPH::BoxShapeSettings(JPH::Vec3(h1.x, h1.y, h1.z), cr1).Create();
+      if (r1.IsValid()) {
+        comp.AddShape(JPH::Vec3(d.upperOffset.x, d.upperOffset.y, d.upperOffset.z), JPH::Quat::sIdentity(), r1.Get());
+      }
+    }
+
+    JPH::ShapeSettings::ShapeResult compRes = comp.Create();
+    if (!compRes.IsValid()) return nullptr;
+    impl_->vehicleShapeCache[d.shapeClass] = compRes.Get();
+    return compRes.Get();
+  };
+
+  // Mark seen vehicle IDs so despawned traffic/pursuit vehicles are cleanly destroyed
+  std::vector<uint32_t> toErase;
+  for (auto& [vid, entry] : impl_->vehicleBodies) {
+    bool found = false;
+    for (const auto& d : vehicles) {
+      if (d.id == vid) {
+        found = true;
+        break;
+      }
+    }
+    if (!found) {
+      if (!entry.id.IsInvalid()) {
+        if (entry.inWorld) bi.RemoveBody(entry.id);
+        bi.DestroyBody(entry.id);
+      }
+      toErase.push_back(vid);
+    }
+  }
+  for (uint32_t vid : toErase) impl_->vehicleBodies.erase(vid);
+
+  for (const auto& d : vehicles) {
+    if (!isFiniteVec3(d.position)) continue;
+    const glm::quat qn = glm::length(d.rotation) > 1e-4f ? glm::normalize(d.rotation) : glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+    const JPH::Quat jRot(qn.x, qn.y, qn.z, qn.w);
+    const JPH::RVec3 jPos(d.position.x, d.position.y, d.position.z);
+
+    auto it = impl_->vehicleBodies.find(d.id);
+    if (it == impl_->vehicleBodies.end()) {
+      JPH::ShapeRefC shape = getOrBuildVehShape(d);
+      if (!shape) continue;
+      JPH::BodyCreationSettings bcs(shape, jPos, jRot, JPH::EMotionType::Kinematic, Layers::VEHICLE);
+      bcs.mFriction = 0.55f;
+      bcs.mRestitution = 0.08f;
+      const JPH::BodyID bid = bi.CreateBody(bcs)->GetID();
+      if (bid.IsInvalid()) continue;
+      bool added = false;
+      if (d.active) {
+        bi.AddBody(bid, JPH::EActivation::DontActivate);
+        added = true;
+      }
+      impl_->vehicleBodies[d.id] = VehicleBodyEntry{bid, d.shapeClass, added};
+    } else {
+      VehicleBodyEntry& entry = it->second;
+      if (entry.shapeClass != d.shapeClass) {
+        JPH::ShapeRefC shape = getOrBuildVehShape(d);
+        if (shape) {
+          bi.SetShape(entry.id, shape, false, JPH::EActivation::DontActivate);
+          entry.shapeClass = d.shapeClass;
+        }
+      }
+      if (d.active && !entry.inWorld) {
+        bi.SetPositionAndRotation(entry.id, jPos, jRot, JPH::EActivation::DontActivate);
+        bi.AddBody(entry.id, JPH::EActivation::DontActivate);
+        entry.inWorld = true;
+      } else if (!d.active && entry.inWorld) {
+        bi.RemoveBody(entry.id);
+        entry.inWorld = false;
+      } else if (d.active && entry.inWorld) {
+        bi.SetPositionAndRotationWhenChanged(entry.id, jPos, jRot, JPH::EActivation::DontActivate);
+      }
+    }
+  }
+}
+
+void PhysicsWorld::syncDestructibleObstacles(const std::vector<DestructibleObstacleDesc>& obstacles) {
+  if (!impl_->initialized || !impl_->physicsSystem) return;
+  JPH::BodyInterface& bi = impl_->physicsSystem->GetBodyInterface();
+
+  for (const auto& d : obstacles) {
+    if (!isFiniteVec3(d.position)) continue;
+    auto it = impl_->destructibleBodies.find(d.id);
+    if (it == impl_->destructibleBodies.end()) {
+      if (!d.active) continue;
+      const glm::vec3 he = glm::max(d.halfExtents, glm::vec3(0.10f, 0.12f, 0.10f));
+      JPH::ShapeSettings::ShapeResult sr = d.isCylinder
+        ? JPH::CylinderShapeSettings(he.y, he.x).Create()
+        : JPH::BoxShapeSettings(JPH::Vec3(he.x, he.y, he.z), std::min({0.02f, he.x * 0.3f, he.y * 0.3f, he.z * 0.3f})).Create();
+      if (!sr.IsValid()) continue;
+      const JPH::RVec3 jPos(d.position.x, d.position.y + he.y, d.position.z);
+      const JPH::Quat jRot = JPH::Quat::sRotation(JPH::Vec3::sAxisY(), d.yawRad);
+      const JPH::BodyID bid = bi.CreateAndAddBody(
+        JPH::BodyCreationSettings(sr.Get(), jPos, jRot, JPH::EMotionType::Static, Layers::NON_MOVING),
+        JPH::EActivation::DontActivate
+      );
+      if (!bid.IsInvalid()) {
+        impl_->destructibleBodies[d.id] = DestructibleBodyEntry{bid, true};
+        ++staticBodyCount_;
+      }
+    } else {
+      DestructibleBodyEntry& entry = it->second;
+      if (d.active && !entry.inWorld) {
+        bi.AddBody(entry.id, JPH::EActivation::DontActivate);
+        entry.inWorld = true;
+      } else if (!d.active && entry.inWorld) {
+        bi.RemoveBody(entry.id);
+        entry.inWorld = false;
+      }
+    }
+  }
 }
 
 void PhysicsWorld::spawnCharacter(const glm::vec3& pos) {
@@ -895,6 +1164,31 @@ RaycastHit PhysicsWorld::raycast(const glm::vec3& origin, const glm::vec3& direc
   );
   JPH::RayCastResult hitRes;
   if (impl_->physicsSystem->GetNarrowPhaseQuery().CastRay(ray, hitRes)) {
+    out.hit = true;
+    out.distance = hitRes.mFraction * maxDist;
+    out.position = origin + dir * out.distance;
+    const JPH::BodyLockRead lock(impl_->physicsSystem->GetBodyLockInterface(), hitRes.mBodyID);
+    if (lock.Succeeded()) {
+      const JPH::Vec3 n = lock.GetBody().GetWorldSpaceSurfaceNormal(hitRes.mSubShapeID2, ray.GetPointOnRay(hitRes.mFraction));
+      out.normal = glm::vec3(n.GetX(), n.GetY(), n.GetZ());
+    }
+  }
+  return out;
+}
+
+RaycastHit PhysicsWorld::raycastWorldNoVehicles(const glm::vec3& origin, const glm::vec3& direction, float maxDist) const {
+  RaycastHit out;
+  if (!impl_->initialized || !(maxDist > 1e-4f) || !isFiniteVec3(origin) || !isFiniteVec3(direction)) return out;
+  const float dLen = glm::length(direction);
+  if (dLen < 1e-5f) return out;
+  const glm::vec3 dir = direction / dLen;
+  const NonVehicleObjectLayerFilter nonVehFilter;
+  JPH::RRayCast ray(
+    JPH::RVec3(origin.x, origin.y, origin.z),
+    JPH::Vec3(dir.x * maxDist, dir.y * maxDist, dir.z * maxDist)
+  );
+  JPH::RayCastResult hitRes;
+  if (impl_->physicsSystem->GetNarrowPhaseQuery().CastRay(ray, hitRes, {}, nonVehFilter)) {
     out.hit = true;
     out.distance = hitRes.mFraction * maxDist;
     out.position = origin + dir * out.distance;
@@ -1110,6 +1404,7 @@ VehicleCollisionContact PhysicsWorld::collideVehicleBox(
   settings.mBackFaceMode = JPH::EBackFaceMode::CollideWithBackFaces;
 
   JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> collector;
+  const NonVehicleObjectLayerFilter nonVehFilter;
   impl_->physicsSystem->GetNarrowPhaseQuery().CollideShape(
     boxRes.Get(),
     JPH::Vec3::sReplicate(1.0f),
@@ -1118,7 +1413,7 @@ VehicleCollisionContact PhysicsWorld::collideVehicleBox(
     JPH::RVec3::sZero(),
     collector,
     impl_->physicsSystem->GetDefaultBroadPhaseLayerFilter(Layers::MOVING),
-    impl_->physicsSystem->GetDefaultLayerFilter(Layers::MOVING)
+    nonVehFilter
   );
 
   if (!collector.HadHit()) return out;

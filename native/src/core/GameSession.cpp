@@ -22,6 +22,148 @@ float raySphereHit(const glm::vec3& orig, const glm::vec3& dir, const glm::vec3&
   return t >= 0.0f ? t : -1.0f;
 }
 
+float rayCapsuleHit(const glm::vec3& orig, const glm::vec3& dir, const glm::vec3& a, const glm::vec3& b, float r) {
+  const glm::vec3 ba = b - a;
+  const glm::vec3 oa = orig - a;
+  const float baba = glm::dot(ba, ba);
+  if (baba < 1e-6f) return raySphereHit(orig, dir, a, r);
+  const float bard = glm::dot(ba, dir);
+  const float baoa = glm::dot(ba, oa);
+  const float rdoa = glm::dot(dir, oa);
+  const float oaoa = glm::dot(oa, oa);
+  const float A = baba - bard * bard;
+  const float B = baba * rdoa - baoa * bard;
+  const float C = baba * oaoa - baoa * baoa - r * r * baba;
+  if (std::abs(A) > 1e-6f) {
+    const float h = B * B - A * C;
+    if (h >= 0.0f) {
+      const float t = (-B - std::sqrt(h)) / A;
+      const float y = baoa + t * bard;
+      if (y > 0.0f && y < baba && t >= 0.0f) return t;
+    }
+  }
+  const float tA = raySphereHit(orig, dir, a, r);
+  const float tB = raySphereHit(orig, dir, b, r);
+  if (tA >= 0.0f && tB >= 0.0f) return std::min(tA, tB);
+  return (tA >= 0.0f) ? tA : tB;
+}
+
+float rayObbHit(
+  const glm::vec3& orig,
+  const glm::vec3& dir,
+  const glm::vec3& boxOrigin,
+  const glm::quat& boxRot,
+  const glm::vec3& localOffset,
+  const glm::vec3& halfExtents,
+  glm::vec3* outNormal = nullptr
+) {
+  const glm::quat qInv = glm::conjugate(boxRot);
+  const glm::vec3 ro = (qInv * (orig - boxOrigin)) - localOffset;
+  const glm::vec3 rd = qInv * dir;
+  float tMin = -1e30f;
+  float tMax = 1e30f;
+  glm::vec3 localN(0.0f, 1.0f, 0.0f);
+
+  for (int axis = 0; axis < 3; ++axis) {
+    const float o = ro[axis];
+    const float d = rd[axis];
+    const float h = halfExtents[axis];
+    if (std::abs(d) < 1e-6f) {
+      if (std::abs(o) > h) return -1.0f;
+    } else {
+      float t1 = (-h - o) / d;
+      float t2 = (h - o) / d;
+      float sign = -1.0f;
+      if (t1 > t2) {
+        std::swap(t1, t2);
+        sign = 1.0f;
+      }
+      if (t1 > tMin) {
+        tMin = t1;
+        localN = glm::vec3(0.0f);
+        localN[axis] = sign;
+      }
+      tMax = std::min(tMax, t2);
+      if (tMin > tMax) return -1.0f;
+    }
+  }
+  if (tMax < 0.0f) return -1.0f;
+  const float tHit = (tMin >= 0.0f) ? tMin : tMax;
+  if (outNormal) {
+    *outNormal = glm::normalize(boxRot * localN);
+  }
+  return tHit;
+}
+
+bool intersectObb2D(
+  const glm::vec2& c1, float yaw1, float hw1, float hl1,
+  const glm::vec2& c2, float yaw2, float hw2, float hl2,
+  glm::vec2& outNormal1From2,
+  float& outPenetration,
+  glm::vec2& outContactXZ
+) {
+  const glm::vec2 axes[4] = {
+    {std::cos(yaw1), -std::sin(yaw1)}, // left1
+    {std::sin(yaw1),  std::cos(yaw1)}, // fwd1
+    {std::cos(yaw2), -std::sin(yaw2)}, // left2
+    {std::sin(yaw2),  std::cos(yaw2)}, // fwd2
+  };
+  const glm::vec2 d = c1 - c2;
+  float minOverlap = 1e30f;
+  glm::vec2 bestAxis(0.0f, 1.0f);
+
+  for (int i = 0; i < 4; ++i) {
+    const glm::vec2 ax = axes[i];
+    const float proj1 = hw1 * std::abs(glm::dot(ax, axes[0])) + hl1 * std::abs(glm::dot(ax, axes[1]));
+    const float proj2 = hw2 * std::abs(glm::dot(ax, axes[2])) + hl2 * std::abs(glm::dot(ax, axes[3]));
+    const float dist = std::abs(glm::dot(d, ax));
+    const float overlap = (proj1 + proj2) - dist;
+    if (overlap <= 0.0f) return false;
+    if (overlap < minOverlap) {
+      minOverlap = overlap;
+      bestAxis = (glm::dot(d, ax) >= 0.0f) ? ax : -ax;
+    }
+  }
+  outNormal1From2 = bestAxis;
+  outPenetration = minOverlap;
+  outContactXZ = 0.5f * (c1 + c2) - bestAxis * (0.25f * minOverlap);
+  return true;
+}
+
+// Signed distance from point `p` to 2D OBB (< 0 means inside OBB); `outPushDir` points outward from OBB to `p`
+float signedDistPointToObb2D(
+  const glm::vec2& p,
+  const glm::vec2& c,
+  float yaw,
+  float hw,
+  float hl,
+  glm::vec2& outPushDir
+) {
+  const glm::vec2 left(std::cos(yaw), -std::sin(yaw));
+  const glm::vec2 fwd(std::sin(yaw), std::cos(yaw));
+  const glm::vec2 rel = p - c;
+  const float lx = glm::dot(rel, left);
+  const float lz = glm::dot(rel, fwd);
+  const float dx = std::abs(lx) - hw;
+  const float dz = std::abs(lz) - hl;
+
+  if (dx > 0.0f || dz > 0.0f) {
+    const float ox = std::max(dx, 0.0f) * (lx >= 0.0f ? 1.0f : -1.0f);
+    const float oz = std::max(dz, 0.0f) * (lz >= 0.0f ? 1.0f : -1.0f);
+    const glm::vec2 outVec = left * ox + fwd * oz;
+    const float len = glm::length(outVec);
+    outPushDir = (len > 1e-5f) ? (outVec / len) : fwd;
+    return len;
+  }
+  // Inside OBB: push out along nearest face
+  if (dx > dz) {
+    outPushDir = (lx >= 0.0f) ? left : -left;
+    return dx; // negative
+  }
+  outPushDir = (lz >= 0.0f) ? fwd : -fwd;
+  return dz; // negative
+}
+
 float wrapAnglePi(float a) {
   constexpr float kPi = 3.14159265359f;
   while (a > kPi) a -= 2.0f * kPi;
@@ -40,7 +182,7 @@ constexpr float kPi = 3.14159265359f;
 const std::array<VehicleSpec, kVehicleModelCount> kVehicleSpecs = {{
   // 0: PoliceCruiser (+Z)
   {VehicleModelKind::PoliceCruiser, "police_cruiser", "WSPD Interceptor V8", "models/police_cruiser.glb", "Emergency",
-   0.0f, 1.14f, 2.02f, 1.48f, 4.78f, 2.86f, 46.0f, 23.5f, 32.0f, 1.04f, 0.42f, 6, 820.0f, 6600.0f, 12.2f, 0.42f, 0.0038f, 0.0048f, 18500, false, true, false, false},
+   0.0f, 1.14f, 2.24f, 1.56f, 4.78f, 2.86f, 46.0f, 23.5f, 32.0f, 1.04f, 0.42f, 6, 820.0f, 6600.0f, 12.2f, 0.42f, 0.0038f, 0.0048f, 18500, false, true, false, false},
   // 1: Taxi (+Z)
   {VehicleModelKind::Taxi, "taxi", "Westgate Yellow Cab", "models/taxi.glb", "Sedan",
    0.0f, 1.0f, 1.88f, 1.44f, 4.48f, 2.74f, 36.0f, 18.0f, 27.0f, 0.96f, 0.32f, 6, 780.0f, 6200.0f, 11.2f, 0.36f, 0.0044f, 0.0056f, 7500, false, false, false, false},
@@ -76,7 +218,7 @@ const std::array<VehicleSpec, kVehicleModelCount> kVehicleSpecs = {{
    0.0f, 1.65f, 2.45f, 2.70f, 5.40f, 3.35f, 32.0f, 14.5f, 23.5f, 0.90f, 0.20f, 6, 740.0f, 4800.0f, 9.5f, 0.35f, 0.0052f, 0.0068f, 12000, false, false, false, false},
   // 12: Semi (-Z -> pi)
   {VehicleModelKind::Semi, "semi", "Peterbilt Hauler 6x4", "models/semi.glb", "Heavy",
-   kPi, 1.0f, 2.45f, 3.15f, 12.50f, 6.40f, 29.0f, 11.5f, 21.0f, 0.86f, 0.18f, 8, 650.0f, 2800.0f, 8.8f, 0.36f, 0.0045f, 0.0060f, 28000, false, false, false, false},
+   kPi, 1.0f, 1.98f, 2.87f, 15.20f, 6.40f, 29.0f, 11.5f, 21.0f, 0.86f, 0.18f, 8, 650.0f, 2800.0f, 8.8f, 0.36f, 0.0045f, 0.0060f, 28000, false, false, false, false},
   // 13: Audi (+Z)
   {VehicleModelKind::Audi, "audi", "RS7 Sportback Quattro", "models/audi.glb", "Supercar",
    0.0f, 1.0f, 2.11f, 1.49f, 4.99f, 2.93f, 49.0f, 27.5f, 33.5f, 1.10f, 0.34f, 8, 820.0f, 7100.0f, 13.4f, 0.43f, 0.0030f, 0.0040f, 3400, true, false, false, false},
@@ -125,6 +267,144 @@ const std::array<CustomPaintPreset, GameSession::kCustomPaintCount> kCustomPaint
   {"Stealth Olive",      {0.25f, 0.34f, 0.22f}},
   {"Sunset Copper",      {0.84f, 0.40f, 0.18f}},
 }};
+
+KinematicVehicleColliderDesc buildVehicleColliderDesc(const VehicleEntity& v, const VehicleSpec& sp) {
+  KinematicVehicleColliderDesc d{};
+  d.id = static_cast<uint32_t>(std::max(1, v.id));
+  d.shapeClass = static_cast<uint8_t>(v.kind);
+  d.active = !v.occupiedByPlayer;
+  d.position = v.pos + glm::vec3(0.0f, v.suspHeave, 0.0f);
+  d.rotation = glm::angleAxis(v.yawRad, glm::vec3(0.0f, 1.0f, 0.0f)) *
+               glm::angleAxis(v.pitchRad, glm::vec3(1.0f, 0.0f, 0.0f)) *
+               glm::angleAxis(v.rollRad, glm::vec3(0.0f, 0.0f, 1.0f));
+
+  if (v.kind == VehicleModelKind::Helicopter) {
+    // Fuselage + tail boom (excludes 8.70m spinning main rotor disc so players walk right up to cabin doors)
+    d.hullHalfExtents = glm::vec3(1.06f, 1.16f, 4.35f);
+    d.hullOffset = glm::vec3(0.0f, 1.28f, 0.20f);
+    d.hasUpperBox = false;
+  } else if (v.kind == VehicleModelKind::PropPlane) {
+    // Skyhawk 172 fuselage + high-wing crossbar (11.59m wingspan)
+    d.hullHalfExtents = glm::vec3(0.84f, 0.96f, 3.88f);
+    d.hullOffset = glm::vec3(0.0f, 1.14f, 0.0f);
+    d.hasUpperBox = true;
+    d.upperHalfExtents = glm::vec3(5.68f, 0.14f, 0.78f);
+    d.upperOffset = glm::vec3(0.0f, 2.02f, 0.32f);
+  } else if (v.kind == VehicleModelKind::ExecutiveJet) {
+    // Sovereign G650 fuselage + swept low wing (9.84m wingspan, 15.06m length)
+    d.hullHalfExtents = glm::vec3(1.18f, 1.38f, 7.35f);
+    d.hullOffset = glm::vec3(0.0f, 1.72f, 0.0f);
+    d.hasUpperBox = true;
+    d.upperHalfExtents = glm::vec3(4.85f, 0.18f, 1.65f);
+    d.upperOffset = glm::vec3(0.0f, 1.12f, -0.35f);
+  } else if (v.kind == VehicleModelKind::Ambulance || v.kind == VehicleModelKind::Firetruck ||
+             v.kind == VehicleModelKind::Delivery || v.kind == VehicleModelKind::Semi ||
+             v.kind == VehicleModelKind::Kraz) {
+    // Box vans & heavy trucks: lower bumper/wheel skirt + full-height cargo/cab box
+    d.hullHalfExtents = glm::vec3(sp.width * 0.49f, sp.height * 0.25f, sp.length * 0.49f);
+    d.hullOffset = glm::vec3(0.0f, sp.height * 0.29f, 0.0f);
+    d.hasUpperBox = true;
+    d.upperHalfExtents = glm::vec3(sp.width * 0.47f, sp.height * 0.28f, sp.length * 0.46f);
+    d.upperOffset = glm::vec3(0.0f, sp.height * 0.72f, -sp.length * 0.02f);
+  } else if (sp.isBoat) {
+    d.hullHalfExtents = glm::vec3(sp.width * 0.47f, sp.height * 0.34f, sp.length * 0.48f);
+    d.hullOffset = glm::vec3(0.0f, sp.height * 0.36f, 0.0f);
+    d.hasUpperBox = true;
+    d.upperHalfExtents = glm::vec3(sp.width * 0.38f, sp.height * 0.20f, sp.length * 0.22f);
+    d.upperOffset = glm::vec3(0.0f, sp.height * 0.74f, -sp.length * 0.05f);
+  } else {
+    // Sedans, Coupes, Muscle, Supercars, Hatchbacks & SUVs:
+    // Lower hull (hood/bumpers/doors/trunk) + recessed upper cabin greenhouse so players can jump onto hoods & roofs!
+    const float beltH = sp.height * 0.57f;
+    const float cabH = sp.height * 0.41f;
+    d.hullHalfExtents = glm::vec3(sp.width * 0.49f, beltH * 0.46f, sp.length * 0.49f);
+    d.hullOffset = glm::vec3(0.0f, beltH * 0.54f, 0.0f);
+    d.hasUpperBox = true;
+    d.upperHalfExtents = glm::vec3(sp.width * 0.42f, cabH * 0.50f, sp.length * 0.27f);
+    d.upperOffset = glm::vec3(0.0f, beltH + cabH * 0.48f, -sp.length * 0.04f);
+  }
+  return d;
+}
+
+float rayVehicleCompoundObb(
+  const glm::vec3& orig,
+  const glm::vec3& dir,
+  const VehicleEntity& v,
+  const VehicleSpec& sp,
+  glm::vec3* outNormal = nullptr
+) {
+  const KinematicVehicleColliderDesc d = buildVehicleColliderDesc(v, sp);
+  glm::vec3 n0(0.0f, 1.0f, 0.0f);
+  float bestT = rayObbHit(orig, dir, d.position, d.rotation, d.hullOffset, d.hullHalfExtents, &n0);
+  glm::vec3 bestN = n0;
+
+  if (d.hasUpperBox) {
+    glm::vec3 n1(0.0f, 1.0f, 0.0f);
+    const float t1 = rayObbHit(orig, dir, d.position, d.rotation, d.upperOffset, d.upperHalfExtents, &n1);
+    if (t1 >= 0.0f && (bestT < 0.0f || t1 < bestT)) {
+      bestT = t1;
+      bestN = n1;
+    }
+  }
+  if (bestT >= 0.0f && outNormal) *outNormal = bestN;
+  return bestT;
+}
+
+// Anatomical 3-zone human hitbox (2 = Head, 1 = Torso OBB, 0 = Pelvis/Legs Capsule)
+float rayCharacterAnatomicalHit(
+  const glm::vec3& orig,
+  const glm::vec3& dir,
+  const glm::vec3& footPos,
+  float yawRad,
+  float heightScale,
+  bool cowering,
+  int& outZone
+) {
+  const float s = std::clamp(heightScale, 0.85f, 1.18f);
+  // Cowering civilians hunch shoulders slightly (~8% dip), keeping cranium aligned with rendered animation
+  const float crouchK = cowering ? 0.92f : 1.0f;
+  const glm::quat qYaw = glm::angleAxis(yawRad, glm::vec3(0.0f, 1.0f, 0.0f));
+
+  // 1. Head capsule (anatomical cranium + jaw across 1.68m-1.81m character rigs)
+  const glm::vec3 headA = footPos + glm::vec3(0.0f, 1.46f * s * crouchK, 0.0f);
+  const glm::vec3 headB = footPos + glm::vec3(0.0f, 1.68f * s * crouchK, 0.0f);
+  const float tHead = rayCapsuleHit(orig, dir, headA, headB, 0.19f * s);
+
+  // 2. Oriented Torso OBB (chest/shoulders/ribs rotated by character facing yaw)
+  const float tTorso = rayObbHit(
+    orig, dir, footPos, qYaw,
+    glm::vec3(0.0f, 1.16f * s * crouchK, 0.0f),
+    glm::vec3(0.23f * s, 0.28f * s * crouchK, 0.16f * s)
+  );
+
+  // 3. Pelvis & Legs vertical capsule
+  const glm::vec3 legA = footPos + glm::vec3(0.0f, 0.14f * s, 0.0f);
+  const glm::vec3 legB = footPos + glm::vec3(0.0f, 0.86f * s * crouchK, 0.0f);
+  const float tLimb = rayCapsuleHit(orig, dir, legA, legB, 0.20f * s);
+
+  float bestT = 1e9f;
+  outZone = 1;
+  if (tHead > 0.35f) {
+    bestT = tHead;
+    outZone = 2;
+  }
+  if (tTorso > 0.35f && tTorso < bestT - 0.03f) {
+    bestT = tTorso;
+    outZone = 1;
+  }
+  if (tLimb > 0.35f && tLimb < bestT) {
+    bestT = tLimb;
+    outZone = 0;
+  }
+  return (bestT < 1e8f) ? bestT : -1.0f;
+}
+
+inline glm::vec2 vehicleFootprintHalfWL(const VehicleEntity& v, const VehicleSpec& sp) {
+  if (v.kind == VehicleModelKind::Helicopter) return glm::vec2(1.08f, 4.35f);
+  if (v.kind == VehicleModelKind::PropPlane)  return glm::vec2(0.88f, 3.88f);
+  if (v.kind == VehicleModelKind::ExecutiveJet) return glm::vec2(1.22f, 7.35f);
+  return glm::vec2(sp.width * 0.49f, sp.length * 0.49f);
+}
 
 } // namespace
 
@@ -1329,6 +1609,9 @@ void GameSession::init(const WorldData& world, PlayerController* player, Physics
   initEmpireAndHeists(world);
   pushToast("Welcome to Westgate Bay! Press [P] to open Phone, [G] to Drive, [B] at Shops/Benches.", 5.0f);
 
+  if (physics) {
+    syncPhysicsColliders(*physics);
+  }
   if (player) {
     player->teleport(world.spawnPos, world.spawnYawDeg);
   }
@@ -2762,31 +3045,25 @@ void GameSession::fireActiveWeapon(PlayerController& player, PhysicsWorld& physi
     const glm::vec3 rayDir = glm::normalize(aimDir + right * rx + up * ry);
 
     constexpr float kMaxRange = 180.0f;
-    const RaycastHit worldHit = physics.raycast(camPos, rayDir, kMaxRange);
+    const RaycastHit worldHit = physics.raycastWorldNoVehicles(camPos, rayDir, kMaxRange);
     float bestT = worldHit.hit ? worldHit.distance : kMaxRange;
+    const float propMaxT = std::min(kMaxRange, bestT + 0.95f);
 
     int hitNpcIdx = -1;
     int hitZone = 1; // 0 = limb, 1 = torso, 2 = head
     int hitVehIdx = -1;
+    glm::vec3 hitVehNormal = -rayDir;
     bool hitIronOpp = false;
 
     for (size_t ni = 0; ni < npcs_.size(); ++ni) {
       const auto& npc = npcs_[ni];
       if (!npc.alive || npc.role == EnemyRole::Ally) continue;
-      // Test anatomical Head (y+1.56, r=0.30, prioritized at neck overlap), Torso (y+1.02, r=0.38), and Limbs (y+0.48, r=0.36)
-      const float tHead = raySphereHit(camPos, rayDir, npc.pos + glm::vec3(0.0f, 1.56f, 0.0f), 0.30f);
-      const float tTorso = raySphereHit(camPos, rayDir, npc.pos + glm::vec3(0.0f, 1.02f, 0.0f), 0.38f);
-      const float tLimb = raySphereHit(camPos, rayDir, npc.pos + glm::vec3(0.0f, 0.48f, 0.0f), 0.36f);
-      float tBestNpc = 1e9f;
       int zone = 1;
-      if (tHead > 0.4f) {
-        tBestNpc = tHead;
-        zone = 2;
-      } else {
-        if (tTorso > 0.4f && tTorso < tBestNpc) { tBestNpc = tTorso; zone = 1; }
-        if (tLimb > 0.4f && tLimb < tBestNpc) { tBestNpc = tLimb; zone = 0; }
-      }
-      if (tBestNpc < bestT) {
+      const float tBestNpc = rayCharacterAnatomicalHit(
+        camPos, rayDir, npc.pos, npc.yawRad, npc.heightScale,
+        npc.activity == CivilianActivity::Cowering, zone
+      );
+      if (tBestNpc > 0.35f && tBestNpc < bestT) {
         bestT = tBestNpc;
         hitNpcIdx = static_cast<int>(ni);
         hitZone = zone;
@@ -2797,21 +3074,23 @@ void GameSession::fireActiveWeapon(PlayerController& player, PhysicsWorld& physi
 
     for (size_t vi = 0; vi < vehicles_.size(); ++vi) {
       const auto& veh = vehicles_[vi];
-      if (veh.destroyed || veh.occupiedByPlayer) continue;
+      if (veh.occupiedByPlayer) continue;
       const VehicleSpec& vsp = vehicleSpec(veh.kind);
-      const float hitRad = std::clamp(0.42f * std::max(vsp.width, vsp.length * 0.62f), 1.45f, 3.2f);
-      const float tV = raySphereHit(camPos, rayDir, veh.pos + glm::vec3(0.0f, vsp.height * 0.45f, 0.0f), hitRad);
-      if (tV > 0.8f && tV < bestT) {
+      glm::vec3 vNorm(0.0f, 1.0f, 0.0f);
+      const float tV = rayVehicleCompoundObb(camPos, rayDir, veh, vsp, &vNorm);
+      if (tV > 0.65f && tV < bestT) {
         bestT = tV;
         hitVehIdx = static_cast<int>(vi);
+        hitVehNormal = vNorm;
         hitNpcIdx = -1;
         hitIronOpp = false;
       }
     }
 
     if (!ironPit_.defeated) {
-      const float tPit = raySphereHit(camPos, rayDir, ironPit_.pos + glm::vec3(0.0f, 0.95f, 0.0f), 0.72f);
-      if (tPit > 0.5f && tPit < bestT) {
+      int pitZone = 1;
+      const float tPit = rayCharacterAnatomicalHit(camPos, rayDir, ironPit_.pos, ironPit_.yawRad, 1.03f, false, pitZone);
+      if (tPit > 0.45f && tPit < bestT) {
         bestT = tPit;
         hitNpcIdx = -1;
         hitVehIdx = -1;
@@ -2821,19 +3100,20 @@ void GameSession::fireActiveWeapon(PlayerController& player, PhysicsWorld& physi
 
     const glm::vec3 endPt = camPos + rayDir * bestT;
     vfx_.spawnBulletTracer(muzzle, endPt, w.suppressed ? glm::vec3(1.1f, 1.9f, 2.5f) : glm::vec3(3.6f, 2.7f, 0.85f));
-    if (damageMissionDestroyablesOnRay(camPos, rayDir, std::max(bestT + 1.6f, 12.0f), w.damage * dmgAttachMul, audio)) {
+    const float targetPropRange = std::min(propMaxT, bestT + 0.85f);
+    if (damageMissionDestroyablesOnRay(camPos, rayDir, targetPropRange, w.damage * dmgAttachMul, audio)) {
       hitAnything = true;
       continue;
     }
-    if (damageExplosivePropsOnRay(camPos, rayDir, std::max(bestT + 1.6f, 12.0f), w.damage * dmgAttachMul, world, &player, &physics, audio)) {
+    if (damageExplosivePropsOnRay(camPos, rayDir, targetPropRange, w.damage * dmgAttachMul, world, &player, &physics, audio)) {
       hitAnything = true;
       continue;
     }
-    if (damageHeavyBagsOnRay(camPos, rayDir, std::max(bestT + 1.6f, 12.0f), w.damage * dmgAttachMul, audio)) {
+    if (damageHeavyBagsOnRay(camPos, rayDir, targetPropRange, w.damage * dmgAttachMul, audio)) {
       hitAnything = true;
       continue;
     }
-    if (damageSandboxTargetsOnRay(camPos, rayDir, std::max(bestT + 1.6f, 12.0f), w.damage * dmgAttachMul, world, &player, audio)) {
+    if (damageSandboxTargetsOnRay(camPos, rayDir, targetPropRange, w.damage * dmgAttachMul, world, &player, audio)) {
       hitAnything = true;
       continue;
     }
@@ -2844,8 +3124,10 @@ void GameSession::fireActiveWeapon(PlayerController& player, PhysicsWorld& physi
 
     if (hitVehIdx >= 0) {
       hitAnything = true;
-      vfx_.spawnBulletImpact(endPt, -rayDir, true, false);
-      damageVehicle(static_cast<size_t>(hitVehIdx), w.damage * dmgAttachMul * 0.82f, world, &player, audio, true);
+      vfx_.spawnBulletImpact(endPt, hitVehNormal, true, false);
+      if (!vehicles_[static_cast<size_t>(hitVehIdx)].destroyed) {
+        damageVehicle(static_cast<size_t>(hitVehIdx), w.damage * dmgAttachMul * 0.82f, world, &player, audio, true);
+      }
     } else if (hitNpcIdx >= 0) {
       hitAnything = true;
       auto& npc = npcs_[static_cast<size_t>(hitNpcIdx)];
@@ -3139,8 +3421,15 @@ void GameSession::updateTrafficAndVehicles(float dt, const GameInputFrame& input
       v.speed *= 0.45f;
       v.vxLocal = v.speed;
       v.vyLocal *= 0.25f;
+      const VehicleSpec& exitSp = vehicleSpec(v.kind);
+      const float sideClear = vehicleFootprintHalfWL(v, exitSp).x + 0.88f;
       const glm::vec3 leftDir(std::cos(v.yawRad), 0.0f, -std::sin(v.yawRad));
-      glm::vec3 exitPos = v.pos + leftDir * (vehicleSpec(v.kind).width * 0.58f + 0.95f);
+      glm::vec3 doorSide = leftDir;
+      if (physics.raycastStatic(v.pos + glm::vec3(0.0f, 0.90f, 0.0f), leftDir, sideClear + 0.45f).hit &&
+          !physics.raycastStatic(v.pos + glm::vec3(0.0f, 0.90f, 0.0f), -leftDir, sideClear + 0.45f).hit) {
+        doorSide = -leftDir;
+      }
+      glm::vec3 exitPos = v.pos + doorSide * sideClear;
       const float groundExitY = world.heightfield.sampleHeight(exitPos.x, exitPos.z);
       const float exitAgl = v.pos.y - std::max(0.0f, groundExitY);
       if (v.isAircraft && exitAgl > 13.0f) {
@@ -3162,10 +3451,16 @@ void GameSession::updateTrafficAndVehicles(float dt, const GameInputFrame& input
     } else {
       const glm::vec3 pPos0 = player.position();
       int bestIdx = -1;
-      float bestDist = 5.2f;
+      float bestDist = 2.45f;
       for (size_t i = 0; i < vehicles_.size(); ++i) {
         if (vehicles_[i].isRacer || vehicles_[i].destroyed) continue;
-        const float d = glm::distance(pPos0, vehicles_[i].pos);
+        if (std::abs(pPos0.y - vehicles_[i].pos.y) > 3.4f) continue;
+        const VehicleSpec& candSp = vehicleSpec(vehicles_[i].kind);
+        const glm::vec2 hwl = vehicleFootprintHalfWL(vehicles_[i], candSp);
+        glm::vec2 dummyPush(0.0f);
+        const float d = std::max(0.0f, signedDistPointToObb2D(
+          {pPos0.x, pPos0.z}, {vehicles_[i].pos.x, vehicles_[i].pos.z}, vehicles_[i].yawRad, hwl.x, hwl.y, dummyPush
+        ));
         if (d < bestDist) {
           bestDist = d;
           bestIdx = static_cast<int>(i);
@@ -3213,8 +3508,10 @@ void GameSession::updateTrafficAndVehicles(float dt, const GameInputFrame& input
 
   auto sampleDriveSurfaceY = [&](float x, float z, float refY) -> float {
     float groundY = world.heightfield.sampleHeight(x, z);
-    const RaycastHit deckHit = physics.raycast(glm::vec3(x, refY + 2.8f, z), glm::vec3(0.0f, -1.0f, 0.0f), 16.0f);
-    if (deckHit.hit && deckHit.position.y > groundY + 0.30f && deckHit.position.y < refY + 2.5f) {
+    // Query ONLY static NON_MOVING road/bridge/ramp surfaces from wheel-arch height, rejecting vertical walls, props & crates!
+    const RaycastHit deckHit = physics.raycastStatic(glm::vec3(x, refY + 0.95f, z), glm::vec3(0.0f, -1.0f, 0.0f), 10.0f);
+    if (deckHit.hit && deckHit.normal.y >= 0.82f &&
+        deckHit.position.y > groundY + 0.12f && deckHit.position.y < refY + 0.68f) {
       groundY = deckHit.position.y;
     }
     return groundY;
@@ -3225,48 +3522,62 @@ void GameSession::updateTrafficAndVehicles(float dt, const GameInputFrame& input
     const float fz = std::cos(v.yawRad);
     const float lx = std::cos(v.yawRad);
     const float lz = -std::sin(v.yawRad);
-    const float hw = sp.width * 0.40f;
-    const float hl = sp.length * 0.34f;
+    const float hw = sp.width * 0.43f;
+    const float hl = sp.length * 0.38f;
     const auto hAt = [&](float x, float z) -> float {
       return detailedRay ? sampleDriveSurfaceY(x, z, v.pos.y) : world.heightfield.sampleHeight(x, z);
     };
-    const float hFL = hAt(v.pos.x + fx * hl + lx * hw, v.pos.z + fz * hl + lz * hw);
-    const float hFR = hAt(v.pos.x + fx * hl - lx * hw, v.pos.z + fz * hl - lz * hw);
-    const float hRL = hAt(v.pos.x - fx * hl + lx * hw, v.pos.z - fz * hl + lz * hw);
-    const float hRR = hAt(v.pos.x - fx * hl - lx * hw, v.pos.z - fz * hl - lz * hw);
+    const float hCenter = hAt(v.pos.x, v.pos.z);
+    const float rawFL = hAt(v.pos.x + fx * hl + lx * hw, v.pos.z + fz * hl + lz * hw);
+    const float rawFR = hAt(v.pos.x + fx * hl - lx * hw, v.pos.z + fz * hl - lz * hw);
+    const float rawRL = hAt(v.pos.x - fx * hl + lx * hw, v.pos.z - fz * hl + lz * hw);
+    const float rawRR = hAt(v.pos.x - fx * hl - lx * hw, v.pos.z - fz * hl - lz * hw);
+
+    // Clamp single-wheel sidewalk curb / terrain seam spikes relative to chassis center so one wheel never tilts the whole body!
+    const float hFL = std::clamp(rawFL, hCenter - 0.22f, hCenter + 0.22f);
+    const float hFR = std::clamp(rawFR, hCenter - 0.22f, hCenter + 0.22f);
+    const float hRL = std::clamp(rawRL, hCenter - 0.22f, hCenter + 0.22f);
+    const float hRR = std::clamp(rawRR, hCenter - 0.22f, hCenter + 0.22f);
+
     const float avgFront = 0.5f * (hFL + hFR);
     const float avgRear = 0.5f * (hRL + hRR);
     const float avgLeft = 0.5f * (hFL + hRL);
     const float avgRight = 0.5f * (hFR + hRR);
     const float avgGround = 0.25f * (hFL + hFR + hRL + hRR);
 
-    // +pitch tilts nose DOWN around +X_veh (since +Z_veh is forward and +X_veh is left: X x Z = -Y!)
-    const float slopePitch = std::clamp(-std::atan2(avgFront - avgRear, std::max(1.2f, 2.0f * hl)), -0.42f, 0.42f);
-    // +roll tilts LEFT side UP / RIGHT side DOWN around +Z_veh
-    const float slopeRoll = std::clamp(std::atan2(avgLeft - avgRight, std::max(0.9f, 2.0f * hw)), -0.38f, 0.38f);
+    // +pitch tilts nose DOWN around +X_veh; +roll tilts LEFT side UP / RIGHT side DOWN around +Z_veh
+    const float targetSlopePitch = std::clamp(-std::atan2(avgFront - avgRear, std::max(1.8f, 2.0f * hl)), -0.24f, 0.24f);
+    const float targetSlopeRoll = std::clamp(std::atan2(avgLeft - avgRight, std::max(1.3f, 2.0f * hw)), -0.095f, 0.095f);
+    const float slopeAlpha = std::min(1.0f, 10.5f * clampedDt);
+    v.smoothSlopePitch += (targetSlopePitch - v.smoothSlopePitch) * slopeAlpha;
+    v.smoothSlopeRoll += (targetSlopeRoll - v.smoothSlopeRoll) * slopeAlpha;
 
-    // Load-transfer target pitch (+lonAccel squats rear -> negative pitch; braking dives nose -> positive pitch)
-    const float targetDynPitch = std::clamp(-lonAccel * sp.pitchGain, -0.11f, 0.11f);
-    const float targetDynRoll = std::clamp(latAccel * sp.rollGain, -0.14f, 0.14f);
+    // Planted, realistic automotive body squat/dive (~1.6 deg max) & cornering roll (~2.2 deg max)
+    const float targetDynPitch = std::clamp(-lonAccel * (sp.pitchGain * 0.34f), -0.028f, 0.028f);
+    const float targetDynRoll = std::clamp(latAccel * (sp.rollGain * 0.32f), -0.038f, 0.038f);
 
-    const float omega = sp.suspOmega;
-    const float dampC = 2.0f * sp.suspZeta * omega;
+    const float omega = std::max(10.5f, sp.suspOmega);
+    const float effZeta = std::max(0.86f, sp.suspZeta * 2.15f); // Critically damped — zero boat-like rocking!
+    const float dampC = 2.0f * effZeta * omega;
     v.suspHeaveVel += (-omega * omega * v.suspHeave - dampC * v.suspHeaveVel) * clampedDt;
-    v.suspHeave = std::clamp(v.suspHeave + v.suspHeaveVel * clampedDt, -0.22f, 0.28f);
+    v.suspHeave = std::clamp(v.suspHeave + v.suspHeaveVel * clampedDt, -0.06f, 0.08f);
 
     v.suspPitchVel += (omega * omega * (targetDynPitch - v.suspPitch) - dampC * v.suspPitchVel) * clampedDt;
-    v.suspPitch = std::clamp(v.suspPitch + v.suspPitchVel * clampedDt, -0.22f, 0.22f);
+    v.suspPitch = std::clamp(v.suspPitch + v.suspPitchVel * clampedDt, -0.036f, 0.036f);
 
     v.suspRollVel += (omega * omega * (targetDynRoll - v.suspRoll) - dampC * v.suspRollVel) * clampedDt;
-    v.suspRoll = std::clamp(v.suspRoll + v.suspRollVel * clampedDt, -0.24f, 0.24f);
+    v.suspRoll = std::clamp(v.suspRoll + v.suspRollVel * clampedDt, -0.048f, 0.048f);
 
-    v.pitchRad = slopePitch + v.suspPitch;
-    v.rollRad = slopeRoll + v.suspRoll;
+    v.pitchRad = v.smoothSlopePitch + v.suspPitch;
+    v.rollRad = v.smoothSlopeRoll + v.suspRoll;
 
-    v.wheelSuspOffsets[0] = std::clamp(hFL - avgGround - v.suspHeave, -0.16f, 0.16f);
-    v.wheelSuspOffsets[1] = std::clamp(hFR - avgGround - v.suspHeave, -0.16f, 0.16f);
-    v.wheelSuspOffsets[2] = std::clamp(hRL - avgGround - v.suspHeave, -0.16f, 0.16f);
-    v.wheelSuspOffsets[3] = std::clamp(hRR - avgGround - v.suspHeave, -0.16f, 0.16f);
+    // Residual per-wheel travel relative to the ALREADY-tilted chassis plane (prevents double-counted wheel lift!)
+    const float pitchSin = std::sin(v.pitchRad);
+    const float rollSin = std::sin(v.rollRad);
+    v.wheelSuspOffsets[0] = std::clamp(rawFL - (avgGround - hl * pitchSin + hw * rollSin) - v.suspHeave, -0.10f, 0.10f);
+    v.wheelSuspOffsets[1] = std::clamp(rawFR - (avgGround - hl * pitchSin - hw * rollSin) - v.suspHeave, -0.10f, 0.10f);
+    v.wheelSuspOffsets[2] = std::clamp(rawRL - (avgGround + hl * pitchSin + hw * rollSin) - v.suspHeave, -0.10f, 0.10f);
+    v.wheelSuspOffsets[3] = std::clamp(rawRR - (avgGround + hl * pitchSin - hw * rollSin) - v.suspHeave, -0.10f, 0.10f);
     return avgGround;
   };
 
@@ -3658,23 +3969,33 @@ void GameSession::updateTrafficAndVehicles(float dt, const GameInputFrame& input
         physics.applyImpulseNear(v.pos + fwd * (sp.length * 0.40f), fwd * (v.speed * 1.6f), 2.9f);
       }
 
-      // Vehicle-to-vehicle 3D Crash Impulse & 5-Zone Deformation
+      // Vehicle-to-vehicle Exact 2D OBB (Separating Axis Theorem) Crash Impulse & 5-Zone Deformation
+      const glm::vec2 myHWL = vehicleFootprintHalfWL(v, sp);
       for (size_t oj = 0; oj < vehicles_.size(); ++oj) {
         if (oj == vi) continue;
         auto& other = vehicles_[oj];
-        if (other.isAircraft || other.isBoat) continue;
+        if (std::abs(v.pos.y - other.pos.y) >= 2.6f) continue;
         const VehicleSpec& osp = vehicleSpec(other.kind);
+        const glm::vec2 otherHWL = vehicleFootprintHalfWL(other, osp);
+        const float maxReach = (myHWL.x + myHWL.y) + (otherHWL.x + otherHWL.y);
         const glm::vec2 diff(v.pos.x - other.pos.x, v.pos.z - other.pos.z);
-        const float dist = glm::length(diff);
-        const float minSep = 0.46f * (sp.width + osp.width) + 0.82f;
-        if (dist > 0.05f && dist < minSep && std::abs(v.pos.y - other.pos.y) < 2.4f) {
-          const glm::vec2 n = diff / dist;
-          const float overlap = minSep - dist;
-          v.pos.x += n.x * overlap * 0.52f;
-          v.pos.z += n.y * overlap * 0.52f;
-          other.pos.x -= n.x * overlap * 0.48f;
-          other.pos.z -= n.y * overlap * 0.48f;
-          const glm::vec3 contactPt = 0.5f * (v.pos + other.pos) + glm::vec3(0.0f, 0.65f, 0.0f);
+        if (glm::dot(diff, diff) > maxReach * maxReach) continue;
+
+        glm::vec2 n(0.0f, 1.0f);
+        float overlap = 0.0f;
+        glm::vec2 contactXZ(0.5f * (v.pos.x + other.pos.x), 0.5f * (v.pos.z + other.pos.z));
+        if (intersectObb2D(
+              {v.pos.x, v.pos.z}, v.yawRad, myHWL.x, myHWL.y,
+              {other.pos.x, other.pos.z}, other.yawRad, otherHWL.x, otherHWL.y,
+              n, overlap, contactXZ)) {
+          const bool otherImmovable = other.isBoat || (other.isAircraft && other.speed < 1.0f);
+          const float myShare = otherImmovable ? 1.0f : 0.54f;
+          const float otherShare = otherImmovable ? 0.0f : 0.46f;
+          v.pos.x += n.x * overlap * myShare;
+          v.pos.z += n.y * overlap * myShare;
+          other.pos.x -= n.x * overlap * otherShare;
+          other.pos.z -= n.y * overlap * otherShare;
+          const glm::vec3 contactPt(contactXZ.x, 0.5f * (v.pos.y + other.pos.y) + 0.65f, contactXZ.y);
           const CrashImpactOutcome vCrash = applyVehicleCrashImpact(
             rSpec, v.realPhys, v.damage, v.pos + glm::vec3(0.0f, sp.height * 0.45f, 0.0f), v.yawRad,
             contactPt, glm::vec3(n.x, 0.0f, n.y), 0.22f, 0.30f
@@ -4627,7 +4948,20 @@ void GameSession::updateIronPit(float dt, const GameInputFrame& input, PlayerCon
     if (!playerAttackHitDone_ && playerAttackTimer_ >= clipDur * 0.36f) {
       playerAttackHitDone_ = true;
       const float dmg = (playerAttackClip_ == "uppercut" || playerAttackClip_ == "kick") ? 28.0f : 17.0f;
-      if (!ironPit_.defeated && glm::distance(pPos, ironPit_.pos) < 2.45f) {
+      const glm::vec3 fwd3 = player.forwardXZ();
+      const glm::vec2 fwdXZ = glm::length(glm::vec2(fwd3.x, fwd3.z)) > 1e-4f
+        ? glm::normalize(glm::vec2(fwd3.x, fwd3.z))
+        : glm::vec2(0.0f, 1.0f);
+      const auto inMeleeCone = [&](const glm::vec3& tgtPos, float maxReach) -> bool {
+        if (std::abs(tgtPos.y - pPos.y) > 1.45f) return false;
+        const glm::vec2 dXZ(tgtPos.x - pPos.x, tgtPos.z - pPos.z);
+        const float d = glm::length(dXZ);
+        if (d > maxReach) return false;
+        if (d < 0.45f) return true;
+        return glm::dot(dXZ / d, fwdXZ) >= 0.18f;
+      };
+
+      if (!ironPit_.defeated && inMeleeCone(ironPit_.pos, 2.35f)) {
         ironPit_.hp = std::max(0.0f, ironPit_.hp - dmg);
         ironPit_.hitFlash = 1.0f;
         hitmarkerTimer_ = 0.16f;
@@ -4661,10 +4995,21 @@ void GameSession::updateIronPit(float dt, const GameInputFrame& input, PlayerCon
           ironPit_.animTime = 0.0f;
         }
       } else {
-        // Melee hits on Ironworks heavy punching bags + world NPCs
-        impulseHeavyBagsNear(pPos + glm::vec3(0.0f, 1.25f, 0.0f), player.forwardXZ(), 2.45f, dmg * 0.25f, audio);
-        for (auto& npc : npcs_) {
-          if (!npc.alive || glm::distance(pPos, npc.pos) >= 2.3f) continue;
+        // Directional melee hits on Ironworks heavy punching bags + closest world NPC in forward punch cone
+        impulseHeavyBagsNear(pPos + glm::vec3(0.0f, 1.25f, 0.0f), fwd3, 2.35f, dmg * 0.25f, audio);
+        int bestNpc = -1;
+        float bestDist = 2.25f;
+        for (size_t ni = 0; ni < npcs_.size(); ++ni) {
+          const auto& cand = npcs_[ni];
+          if (!cand.alive || !inMeleeCone(cand.pos, bestDist)) continue;
+          const float d = glm::distance(glm::vec2(pPos.x, pPos.z), glm::vec2(cand.pos.x, cand.pos.z));
+          if (d < bestDist) {
+            bestDist = d;
+            bestNpc = static_cast<int>(ni);
+          }
+        }
+        if (bestNpc >= 0) {
+          auto& npc = npcs_[static_cast<size_t>(bestNpc)];
           npc.hp -= dmg;
           npc.hitFlash = 1.0f;
           hitmarkerTimer_ = 0.16f;
@@ -4673,16 +5018,15 @@ void GameSession::updateIronPit(float dt, const GameInputFrame& input, PlayerCon
             npc.hp = std::max(0.0f, npc.hp);
             npc.animClip = "hit";
             npc.animTime = 0.0f;
-            continue;
+          } else {
+            reportCrime(npc.isPolice ? CrimeKind::CopHit : CrimeKind::Assault, npc.pos, world);
+            if (npc.hp <= 0.0f) {
+              npc.alive = false;
+              npc.animClip = "knockdown";
+              npc.animTime = 0.0f;
+              playerCash_ += 55;
+            }
           }
-          reportCrime(npc.isPolice ? CrimeKind::CopHit : CrimeKind::Assault, npc.pos, world);
-          if (npc.hp <= 0.0f) {
-            npc.alive = false;
-            npc.animClip = "knockdown";
-            npc.animTime = 0.0f;
-            playerCash_ += 55;
-          }
-          break;
         }
       }
     }
@@ -4963,9 +5307,162 @@ void GameSession::updateActivitiesAndShops(float dt, const GameInputFrame& input
   }
 }
 
+void GameSession::syncPhysicsColliders(PhysicsWorld& physics) const {
+  std::vector<KinematicVehicleColliderDesc> vehDescs;
+  vehDescs.reserve(vehicles_.size());
+  for (const auto& v : vehicles_) {
+    const VehicleSpec& sp = vehicleSpec(v.kind);
+    vehDescs.push_back(buildVehicleColliderDesc(v, sp));
+  }
+  physics.syncVehicles(vehDescs);
+
+  std::vector<DestructibleObstacleDesc> obsDescs;
+  obsDescs.reserve(explosiveProps_.size() + fireHydrants_.size() + sabotageNodes_.size());
+  for (size_t i = 0; i < explosiveProps_.size(); ++i) {
+    const auto& ep = explosiveProps_[i];
+    DestructibleObstacleDesc d{};
+    d.id = 10000u + static_cast<uint32_t>(i);
+    d.active = !ep.exploded;
+    d.isCylinder = false;
+    d.position = ep.pos;
+    d.yawRad = ep.yawRad;
+    // Exact measured GLB bounds: fuel_tank.glb = (1.65, 2.21, 1.57), gas_can.glb = (0.55, 0.72, 0.18)
+    d.halfExtents = (ep.kind == DynamicGlbPropKind::FuelTank)
+      ? glm::vec3(0.80f, 1.08f, 0.76f)
+      : glm::vec3(0.27f, 0.36f, 0.14f);
+    obsDescs.push_back(d);
+  }
+  for (size_t i = 0; i < fireHydrants_.size(); ++i) {
+    const auto& fh = fireHydrants_[i];
+    DestructibleObstacleDesc d{};
+    d.id = 20000u + static_cast<uint32_t>(i);
+    d.active = fh.intact;
+    d.isCylinder = true;
+    d.position = fh.pos;
+    d.halfExtents = glm::vec3(0.25f, 0.39f, 0.25f);
+    obsDescs.push_back(d);
+  }
+  for (size_t i = 0; i < sabotageNodes_.size(); ++i) {
+    const auto& sb = sabotageNodes_[i];
+    DestructibleObstacleDesc d{};
+    d.id = 30000u + static_cast<uint32_t>(i);
+    d.active = !sb.triggered;
+    d.isCylinder = false;
+    d.position = sb.pos;
+    d.halfExtents = glm::vec3(0.42f, 0.85f, 0.42f);
+    obsDescs.push_back(d);
+  }
+  physics.syncDestructibleObstacles(obsDescs);
+}
+
+void GameSession::resolveCharacterAndVehicleSeparation(
+  float dt,
+  PlayerController& player,
+  PhysicsWorld& physics,
+  const WorldData& world,
+  AudioEngine* audio
+) {
+  (void)dt;
+  // 1. Keep walking/fleeing NPCs smoothly outside parked & moving vehicle OBBs (no ghosting through cars!)
+  const glm::vec3 pBase = player.position();
+  for (auto& npc : npcs_) {
+    if (!npc.alive || npc.id == carriedNpcId_) continue;
+    if (glm::distance(glm::vec2(npc.pos.x, npc.pos.z), glm::vec2(pBase.x, pBase.z)) > 85.0f) continue;
+    for (const auto& v : vehicles_) {
+      if (std::abs(npc.pos.y - v.pos.y) > 1.85f) continue;
+      const VehicleSpec& sp = vehicleSpec(v.kind);
+      const glm::vec2 hwl = vehicleFootprintHalfWL(v, sp);
+      glm::vec2 pushDir(0.0f, 1.0f);
+      const float sd = signedDistPointToObb2D({npc.pos.x, npc.pos.z}, {v.pos.x, v.pos.z}, v.yawRad, hwl.x, hwl.y, pushDir);
+      constexpr float kNpcRadius = 0.32f;
+      if (sd < kNpcRadius) {
+        const float pushAmt = kNpcRadius - sd;
+        npc.pos.x += pushDir.x * pushAmt;
+        npc.pos.z += pushDir.y * pushAmt;
+      }
+    }
+  }
+
+  // 2. On-foot Player capsule separation from living NPCs, Iron Pit fighter, and moving AI vehicle bumpers
+  if (inVehicle() || anyStudioModalOpen() || gymWorkout_.active || parachute_.freefalling || parachute_.deployed) {
+    return;
+  }
+  if (!physics.isCharacterGrounded()) return;
+
+  glm::vec3 pPos = player.position();
+  glm::vec2 totalPushXZ(0.0f);
+
+  // Moving AI vehicle -> pedestrian player bumper pushback (never triggers when standing ON a hood/roof!)
+  for (const auto& v : vehicles_) {
+    if (v.occupiedByPlayer) continue;
+    if (pPos.y > v.pos.y + 0.48f || pPos.y < v.pos.y - 1.4f) continue;
+    const VehicleSpec& sp = vehicleSpec(v.kind);
+    const glm::vec2 hwl = vehicleFootprintHalfWL(v, sp);
+    glm::vec2 pushDir(0.0f, 1.0f);
+    const float sd = signedDistPointToObb2D({pPos.x, pPos.z}, {v.pos.x, v.pos.z}, v.yawRad, hwl.x, hwl.y, pushDir);
+    constexpr float kPlayerRadius = 0.36f;
+    if (sd < kPlayerRadius) {
+      totalPushXZ += pushDir * (kPlayerRadius - sd + 0.04f);
+      if (std::abs(v.speed) > 4.5f && playerHitAnimTimer_ <= 0.0f) {
+        playerHitAnimTimer_ = 0.45f;
+        damagePlayer(std::min(24.0f, (std::abs(v.speed) - 3.5f) * 2.2f), world, player, audio);
+      }
+    }
+  }
+
+  // Player <-> Living NPC capsule separation
+  for (auto& npc : npcs_) {
+    if (!npc.alive || npc.id == carriedNpcId_) continue;
+    if (std::abs(npc.pos.y - pPos.y) > 1.45f) continue;
+    const glm::vec2 diff(pPos.x - npc.pos.x, pPos.z - npc.pos.z);
+    const float dSq = glm::dot(diff, diff);
+    constexpr float kMinCharSep = 0.66f;
+    if (dSq < kMinCharSep * kMinCharSep) {
+      const float d = std::sqrt(std::max(1e-6f, dSq));
+      const glm::vec2 dir = (d > 1e-3f) ? (diff / d) : glm::vec2(std::sin(player.yaw()), std::cos(player.yaw()));
+      const float overlap = kMinCharSep - d;
+      const bool movableNpc = (npc.walkSpeed > 0.05f || npc.isPolice || npc.isContractGuard);
+      const float playerShare = movableNpc ? 0.55f : 0.90f;
+      totalPushXZ += dir * (overlap * playerShare);
+      if (movableNpc) {
+        npc.pos.x -= dir.x * (overlap * (1.0f - playerShare));
+        npc.pos.z -= dir.y * (overlap * (1.0f - playerShare));
+      }
+    }
+  }
+
+  // Player <-> Active Iron Pit Fighter capsule separation
+  if (!ironPit_.defeated && std::abs(ironPit_.pos.y - pPos.y) < 1.45f) {
+    const glm::vec2 diff(pPos.x - ironPit_.pos.x, pPos.z - ironPit_.pos.z);
+    const float dSq = glm::dot(diff, diff);
+    constexpr float kMinPitSep = 0.70f;
+    if (dSq < kMinPitSep * kMinPitSep) {
+      const float d = std::sqrt(std::max(1e-6f, dSq));
+      const glm::vec2 dir = (d > 1e-3f) ? (diff / d) : glm::vec2(0.0f, -1.0f);
+      const float overlap = kMinPitSep - d;
+      totalPushXZ += dir * (overlap * 0.65f);
+      ironPit_.pos.x -= dir.x * (overlap * 0.35f);
+      ironPit_.pos.z -= dir.y * (overlap * 0.35f);
+    }
+  }
+
+  const float pushLen = glm::length(totalPushXZ);
+  if (pushLen > 0.002f) {
+    if (pushLen > 0.85f) totalPushXZ *= (0.85f / pushLen);
+    // Avoid pushing player into a static wall
+    const glm::vec3 pushDir3(totalPushXZ.x / std::max(1e-4f, glm::length(totalPushXZ)), 0.0f, totalPushXZ.y / std::max(1e-4f, glm::length(totalPushXZ)));
+    if (!physics.raycastStatic(pPos + glm::vec3(0.0f, 0.85f, 0.0f), pushDir3, glm::length(totalPushXZ) + 0.38f).hit) {
+      pPos.x += totalPushXZ.x;
+      pPos.z += totalPushXZ.y;
+      physics.setCharacterPosition(pPos);
+    }
+  }
+}
+
 void GameSession::update(float dt, const GameInputFrame& input, PlayerController& player, PhysicsWorld& physics, const WorldData& world, AudioEngine* audio) {
   physics_ = &physics;
   respawnFadeTimer_ = std::max(0.0f, respawnFadeTimer_ - dt);
+  syncPhysicsColliders(physics);
 
   // Dramatic Death Sequence (`K.I.A.` / `WASTED`): slow-motion world + low orbit camera until respawn/retry!
   if (playerDead_) {
@@ -5044,7 +5541,7 @@ void GameSession::update(float dt, const GameInputFrame& input, PlayerController
   // Feed world-space precipitation (Rain Streaks, Puddle Ripples, Swirling Snowflakes) with overhead roof shelter test
   {
     const glm::vec3 camRef = inVehicle() && currentVehicle() ? currentVehicle()->pos : player.position();
-    const RaycastHit roofCheck = physics.raycast(camRef + glm::vec3(0.0f, 1.85f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f), 14.0f);
+    const RaycastHit roofCheck = physics.raycastStatic(camRef + glm::vec3(0.0f, 1.85f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f), 14.0f);
     const bool sheltered = roofCheck.hit && roofCheck.distance < 12.5f;
     const float windX = (weatherPreset_ == WeatherPreset::Thunderstorm) ? 1.35f
                       : (weatherPreset_ == WeatherPreset::Snow) ? (0.65f + 0.35f * std::sin(animClock_ * 0.35f)) : 0.48f;
@@ -5265,6 +5762,8 @@ void GameSession::update(float dt, const GameInputFrame& input, PlayerController
   updateIronworksGym(dt, input, player, world, audio);
   updateOpenWorldSandbox(dt, input, player, physics, world, audio);
   updateEmpireAndHeists(dt, input, player, physics, world, audio);
+  resolveCharacterAndVehicleSeparation(dt, player, physics, world, audio);
+  syncPhysicsColliders(physics);
   vfx_.update(dt);
   takedownReady_ = !isCarryingBody() && (takedownCooldown_ <= 0.0f) && (findTakedownNpcIndex(player.position()) >= 0);
   if (isCarryingBody()) {

@@ -439,14 +439,30 @@ bool GameSession::damageExplosivePropsOnRay(
   for (size_t i = 0; i < explosiveProps_.size(); ++i) {
     const auto& ep = explosiveProps_[i];
     if (ep.exploded) continue;
-    const float hitR = (ep.kind == DynamicGlbPropKind::FuelTank) ? 0.78f : 0.48f;
-    const glm::vec3 center = ep.pos + glm::vec3(0.0f, hitR * 0.75f, 0.0f);
-    const glm::vec3 oc = rayOrig - center;
-    const float b = glm::dot(oc, rayDir);
-    const float c = glm::dot(oc, oc) - hitR * hitR;
-    const float disc = b * b - c;
-    if (disc < 0.0f) continue;
-    const float t = -b - std::sqrt(disc);
+    // Exact oriented 3D OBB matching fuel_tank.glb (1.65 x 2.21 x 1.57) and gas_can.glb (0.55 x 0.72 x 0.18)
+    const glm::vec3 halfExt = (ep.kind == DynamicGlbPropKind::FuelTank)
+      ? glm::vec3(0.83f, 1.11f, 0.79f)
+      : glm::vec3(0.29f, 0.37f, 0.15f);
+    const glm::quat qInv = glm::angleAxis(-ep.yawRad, glm::vec3(0.0f, 1.0f, 0.0f));
+    const glm::vec3 ro = qInv * (rayOrig - (ep.pos + glm::vec3(0.0f, halfExt.y, 0.0f)));
+    const glm::vec3 rd = qInv * rayDir;
+    float tMin = -1e30f;
+    float tMax = 1e30f;
+    bool hitBox = true;
+    for (int ax = 0; ax < 3; ++ax) {
+      if (std::abs(rd[ax]) < 1e-6f) {
+        if (std::abs(ro[ax]) > halfExt[ax]) { hitBox = false; break; }
+      } else {
+        float t1 = (-halfExt[ax] - ro[ax]) / rd[ax];
+        float t2 = ( halfExt[ax] - ro[ax]) / rd[ax];
+        if (t1 > t2) std::swap(t1, t2);
+        tMin = std::max(tMin, t1);
+        tMax = std::min(tMax, t2);
+        if (tMin > tMax) { hitBox = false; break; }
+      }
+    }
+    if (!hitBox || tMax < 0.0f) continue;
+    const float t = (tMin >= 0.0f) ? tMin : tMax;
     if (t > 0.1f && t < bestT) {
       bestT = t;
       bestIdx = static_cast<int>(i);

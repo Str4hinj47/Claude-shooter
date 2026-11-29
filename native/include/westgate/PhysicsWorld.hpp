@@ -46,6 +46,28 @@ struct VehicleCollisionContact {
   glm::vec3 contactNormal{0.0f, 0.0f, 1.0f}; // Outward normal pushing vehicle away from obstacle
 };
 
+struct KinematicVehicleColliderDesc {
+  uint32_t id = 0;
+  uint8_t shapeClass = 0; // VehicleModelKind or archetype key for cached compound shape
+  bool active = true;     // false when occupied by player or despawned
+  glm::vec3 position{0.0f};
+  glm::quat rotation{1.0f, 0.0f, 0.0f, 0.0f};
+  glm::vec3 hullHalfExtents{0.95f, 0.42f, 2.20f};
+  glm::vec3 hullOffset{0.0f, 0.48f, 0.0f};
+  bool hasUpperBox = false;
+  glm::vec3 upperHalfExtents{0.82f, 0.28f, 1.25f};
+  glm::vec3 upperOffset{0.0f, 1.12f, -0.10f};
+};
+
+struct DestructibleObstacleDesc {
+  uint32_t id = 0;
+  bool active = true;
+  bool isCylinder = false;
+  glm::vec3 position{0.0f};   // Base ground position (x, groundY, z)
+  float yawRad = 0.0f;
+  glm::vec3 halfExtents{0.4f, 0.6f, 0.4f}; // For cylinder: x = radius, y = halfHeight
+};
+
 /**
  * Native JoltPhysics v5.7.0 simulation world for Westgate Bay.
  * Hosts the 512x512 HeightFieldShape terrain, exact oriented architectural/GLB colliders,
@@ -64,6 +86,12 @@ class PhysicsWorld {
 
   void step(float dt);
 
+  /** Sync live compound 3D Jolt kinematic colliders for all world vehicles (cars, trucks, boats, aircraft). */
+  void syncVehicles(const std::vector<KinematicVehicleColliderDesc>& vehicles);
+
+  /** Sync destructible session obstacles (fuel tanks, gas cans, fire hydrants, sabotage cabinets). */
+  void syncDestructibleObstacles(const std::vector<DestructibleObstacleDesc>& obstacles);
+
   void spawnCharacter(const glm::vec3& pos);
   void setCharacterPosition(const glm::vec3& pos);
   void updateCharacter(float dt, const glm::vec3& desiredVelocity, bool jumpRequested);
@@ -73,6 +101,9 @@ class PhysicsWorld {
   bool isCharacterGrounded() const;
 
   RaycastHit raycast(const glm::vec3& origin, const glm::vec3& direction, float maxDist) const;
+
+  /** Raycast against world + dynamic bodies while excluding kinematic vehicle colliders (for exact OBB gunfire). */
+  RaycastHit raycastWorldNoVehicles(const glm::vec3& origin, const glm::vec3& direction, float maxDist) const;
 
   /** Raycast against static world architecture/terrain only (for camera occlusion & out-of-sight police spawning). */
   RaycastHit raycastStatic(const glm::vec3& origin, const glm::vec3& direction, float maxDist) const;

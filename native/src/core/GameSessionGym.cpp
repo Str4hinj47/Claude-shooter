@@ -126,17 +126,46 @@ bool GameSession::damageHeavyBagsOnRay(
 ) {
   bool hitAny = false;
   for (auto& bag : heavyBags_) {
-    const glm::vec3 bagBody = bag.ceilingPivot + glm::vec3(
-      std::sin(bag.thetaX) * bag.bagLengthM * 0.66f,
-      -bag.bagLengthM * 0.66f,
-      std::sin(bag.thetaZ) * bag.bagLengthM * 0.66f
-    );
-    const glm::vec3 oc = rayOrig - bagBody;
-    const float b = glm::dot(oc, rayDir);
-    const float c = glm::dot(oc, oc) - 0.36f * 0.36f;
-    const float disc = b * b - c;
-    if (disc < 0.0f) continue;
-    const float t = -b - std::sqrt(disc);
+    const glm::quat qSwing =
+      glm::angleAxis(bag.thetaZ, glm::vec3(1.0f, 0.0f, 0.0f)) *
+      glm::angleAxis(-bag.thetaX, glm::vec3(0.0f, 0.0f, 1.0f));
+    // Full swinging leather bag cylinder from top collar (0.34m below swivel) to bottom seam (1.88m below swivel)
+    const glm::vec3 segTop = bag.ceilingPivot - (qSwing * glm::vec3(0.0f, 0.34f, 0.0f));
+    const glm::vec3 segBot = bag.ceilingPivot - (qSwing * glm::vec3(0.0f, bag.bagLengthM - 0.08f, 0.0f));
+    const glm::vec3 bagBody = 0.5f * (segTop + segBot);
+
+    const glm::vec3 ba = segBot - segTop;
+    const glm::vec3 oa = rayOrig - segTop;
+    const float baba = glm::dot(ba, ba);
+    const float bard = glm::dot(ba, rayDir);
+    const float baoa = glm::dot(ba, oa);
+    const float rdoa = glm::dot(rayDir, oa);
+    const float oaoa = glm::dot(oa, oa);
+    constexpr float kBagR = 0.30f;
+    const float A = baba - bard * bard;
+    const float B = baba * rdoa - baoa * bard;
+    const float C = baba * oaoa - baoa * baoa - kBagR * kBagR * baba;
+    float t = -1.0f;
+    if (std::abs(A) > 1e-6f) {
+      const float h = B * B - A * C;
+      if (h >= 0.0f) {
+        const float tc = (-B - std::sqrt(h)) / A;
+        const float y = baoa + tc * bard;
+        if (y >= 0.0f && y <= baba && tc > 0.0f) t = tc;
+      }
+    }
+    if (t < 0.0f) {
+      for (const glm::vec3& cap : {segTop, segBot}) {
+        const glm::vec3 oc = rayOrig - cap;
+        const float b = glm::dot(oc, rayDir);
+        const float c = glm::dot(oc, oc) - kBagR * kBagR;
+        const float disc = b * b - c;
+        if (disc >= 0.0f) {
+          const float ts = -b - std::sqrt(disc);
+          if (ts > 0.0f && (t < 0.0f || ts < t)) t = ts;
+        }
+      }
+    }
     if (t > 0.25f && t < maxDist) {
       const float imp = 240.0f + dmg * 6.5f;
       bag.omegaX = std::clamp(bag.omegaX + rayDir.x * (imp / 280.0f), -6.0f, 6.0f);
