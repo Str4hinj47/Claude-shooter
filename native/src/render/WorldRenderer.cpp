@@ -2106,8 +2106,12 @@ bool WorldRenderer::loadVehicleAsset(
       if (hasTexture) matCol = glm::vec3(1.0f);
 
       const std::string& mn = mat.name;
-      if (startsWith(mn, "paint__")) {
-        metallic = 0.26f;
+      if (startsWith(mn, "paint__") || mn == "paint" || startsWith(mn, "Paint__")) {
+        // Car paint is a dielectric base under a clearcoat, not a metal. At 0.26 metallic the
+        // mirror-ish sky reflection covered the whole body and washed saturated colours out to
+        // pastel (the crimson Ferrari read as baby pink). Keep it dielectric and let the sharp
+        // Fresnel clearcoat supply the gloss.
+        metallic = 0.03f;
         roughness = 0.14f;
         encodedMetallic = 2.0f + metallic;
         if (!hasTexture) matCol = glm::vec3(1.0f);
