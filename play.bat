@@ -3,8 +3,8 @@ setlocal EnableExtensions EnableDelayedExpansion
 title VANGUARD: Blackout Protocol - Local Launcher
 
 set "REPO_URL=https://github.com/Str4hinj47/Claude-shooter.git"
-set "BRANCH=arena/68ed033e-claude-shooter"
-set "ZIP_URL=https://github.com/Str4hinj47/Claude-shooter/archive/refs/heads/arena/68ed033e-claude-shooter.zip"
+set "BRANCH=arena/d0196e1f-claude-shooter"
+set "ZIP_URL=https://github.com/Str4hinj47/Claude-shooter/archive/refs/heads/arena/d0196e1f-claude-shooter.zip"
 set "PORT=5173"
 set "SELF_DIR=%~dp0"
 if "%SELF_DIR:~-1%"=="\" set "SELF_DIR=%SELF_DIR:~0,-1%"
