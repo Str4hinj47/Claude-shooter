@@ -1987,7 +1987,7 @@ void WeaponSystem3D::appendAssembledWeapon(
 
   if (std::getenv("WESTGATE_WEAPON_DUMP")) {
     for (const auto& inst : outInstances) {
-      if (inst.scale.x > 0.02f || inst.scale.y > 0.06f) {
+      if (inst.scale.x > 0.02f || inst.scale.y > 0.06f || std::getenv("WESTGATE_WEAPON_DUMP_ALL")) {
         std::fprintf(stderr, "[wep] part=%d pos=(%.3f,%.3f,%.3f) scale=(%.3f,%.3f,%.3f)\n",
                      static_cast<int>(inst.part), inst.pos.x, inst.pos.y, inst.pos.z,
                      inst.scale.x, inst.scale.y, inst.scale.z);
