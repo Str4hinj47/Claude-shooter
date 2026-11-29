@@ -1173,6 +1173,19 @@ fn fsMain(in : VSOut) -> @location(0) vec4<f32> {
     albedo = vtxLin * texLin;
     metallic = clamp(metallic * mrTexSample.b, 0.0, 1.0);
     roughness = clamp(roughness * mrTexSample.g, 0.06, 0.98);
+    // Vehicles, aircraft and street props are almost all untextured GLB meshes with flat PBR
+    // factors, which is why they read as painted plastic up close. Add a distance-faded
+    // world-space micro-surface (paint flake, orange peel, brushed metal) on normal + roughness
+    // only, so it never tints the authored colour.
+    if (in.surfaceKind < 5.5) {
+      let camDist = length(in.worldPos - uFrame.camPos.xyz);
+      let detailFade = clamp(1.0 - (camDist - 8.0) / 52.0, 0.0, 1.0);
+      if (detailFade > 0.02) {
+        let micro = sampleWorldPbr(10, in.worldPos, N, dp1, dp2, 2.35, 0.55 * detailFade);
+        N = normalize(mix(N, micro.normal, detailFade * 0.85));
+        roughness = clamp(roughness + (micro.roughness - 0.5) * 0.16 * detailFade, 0.05, 0.98);
+      }
+    }
     if (in.emissiveBoost < -0.01) {
       emissive = emTexLin * (-in.emissiveBoost);
     } else {

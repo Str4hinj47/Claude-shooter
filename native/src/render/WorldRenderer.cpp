@@ -2830,7 +2830,7 @@ void WorldRenderer::addSkinnedMeshVariant(WgpuContext& ctx, const GltfModel& var
 
 void WorldRenderer::initWorldSurfaceTextures(WgpuContext& ctx, const std::string& assetsRoot) {
   constexpr uint32_t kSz = 512;
-  constexpr uint32_t kLayers = 10;
+  constexpr uint32_t kLayers = 11;
   constexpr uint32_t kMips = 10; // 512 -> 1
 
   auto makeArrayTex = [&](WGPUTexture& outTex, WGPUTextureView& outView) {
@@ -3189,6 +3189,21 @@ void WorldRenderer::initWorldSurfaceTextures(WgpuContext& ctx, const std::string
             ao = 0.68f + blades * 0.32f;
             rough = 0.86f - blades * 0.12f;
             bumpStrength = 2.6f;
+          } else if (layer == 10) {
+            // 10: Automotive Paint / Brushed Metal micro-surface for GLB props & vehicles.
+            // Almost every GLB in the game ships without UVs or textures, so these surfaces had
+            // no micro-detail at all and read as painted plastic. This layer only ever drives
+            // normal + roughness jitter (its albedo stays neutral) so it adds material life
+            // without tinting the model's authored colour.
+            const float flake = noisePeriodic(u, v, 256, 211u);
+            const float flake2 = noisePeriodic(u, v, 512, 223u);
+            const float peel = fbmPeriodic(u, v, 12, 227u);
+            const float brush = noisePeriodic(u * 0.15f, v * 4.0f, 128, 229u);
+            h = peel * 0.42f + flake * 0.36f + flake2 * 0.22f;
+            det = glm::vec3(0.5);
+            ao = 0.97f;
+            rough = 0.50f + (brush - 0.5f) * 0.10f + (flake - 0.5f) * 0.06f;
+            bumpStrength = 0.62f;
           } else {
             // 9: Wind-Rippled Del Sol Beach Sand
             const float ripple = 0.5f + 0.5f * std::sin((v * 14.0f + fbmPeriodic(u, v, 6, 149u) * 1.2f) * 6.2831853f);

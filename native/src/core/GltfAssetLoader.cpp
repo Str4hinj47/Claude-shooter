@@ -138,6 +138,15 @@ void extractPrimitive(
   std::vector<float> posBuf(posAcc->count * 3, 0.0f);
   cgltf_accessor_unpack_floats(posAcc, posBuf.data(), posBuf.size());
 
+  // Does this primitive's material sample a base colour texture? Only then is a projected UV
+  // worth generating (otherwise uv stays 0 and the surface uses its flat PBR factors).
+  bool genUV = false;
+  if (prim.material && prim.material->has_pbr_metallic_roughness &&
+      prim.material->pbr_metallic_roughness.base_color_texture.texture) {
+    genUV = true;
+  }
+  float genUVScale = 0.5f;
+
   std::vector<float> normBuf;
   if (normAcc && normAcc->count == posAcc->count) {
     normBuf.resize(posAcc->count * 3, 0.0f);
@@ -163,21 +172,47 @@ void extractPrimitive(
     cgltf_accessor_unpack_floats(wgtAcc, wgtBuf.data(), wgtBuf.size());
   }
 
+  if (genUV) {
+    glm::vec3 lo(std::numeric_limits<float>::max()), hi(-std::numeric_limits<float>::max());
+    for (cgltf_size vi = 0; vi < posAcc->count; ++vi) {
+      const glm::vec3 p(posBuf[vi * 3 + 0], posBuf[vi * 3 + 1], posBuf[vi * 3 + 2]);
+      lo = glm::min(lo, p);
+      hi = glm::max(hi, p);
+    }
+    const float extent = std::max(0.05f, std::max(hi.x - lo.x, std::max(hi.y - lo.y, hi.z - lo.z)));
+    genUVScale = 1.0f / extent;
+  }
+
   for (cgltf_size vi = 0; vi < posAcc->count; ++vi) {
     GltfVertex v;
     glm::vec3 p(posBuf[vi * 3 + 0], posBuf[vi * 3 + 1], posBuf[vi * 3 + 2]);
     if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) p = glm::vec3(0.0f);
+    const glm::vec3 rawLocalP = p;
 
     if (!isSkinned) {
       p = glm::vec3(worldMat * glm::vec4(p, 1.0f));
     }
     v.position = p;
 
+    glm::vec3 rawLocalN(0.0f, 1.0f, 0.0f);
     if (!normBuf.empty()) {
       glm::vec3 n(normBuf[vi * 3 + 0], normBuf[vi * 3 + 1], normBuf[vi * 3 + 2]);
+      rawLocalN = n;
       if (!isSkinned) n = normalMat * n;
       const float len = glm::length(n);
       v.normal = len > 1e-5f ? n / len : glm::vec3(0.0f, 1.0f, 0.0f);
+    }
+    // Almost none of the shipped GLBs carry TEXCOORD_0 (1845 of 1845 primitives lack it), so any
+    // material that *does* reference a texture - tyre sidewalls, number plates, photo decals -
+    // was sampling a single texel and rendering as a flat colour. Box-project a UV from the
+    // vertex position for exactly those primitives, normalised to the primitive bounds.
+    if (uvBuf.empty() && genUV) {
+      const glm::vec3 an = glm::abs(rawLocalN);
+      glm::vec2 gen;
+      if (an.y >= an.x && an.y >= an.z) gen = glm::vec2(rawLocalP.x, rawLocalP.z);
+      else if (an.x >= an.z) gen = glm::vec2(rawLocalP.z, rawLocalP.y);
+      else gen = glm::vec2(rawLocalP.x, rawLocalP.y);
+      v.uv = gen * genUVScale;
     }
     if (!uvBuf.empty()) {
       glm::vec2 uv(uvBuf[vi * 2 + 0], uvBuf[vi * 2 + 1]);
