@@ -389,6 +389,15 @@ if(WESTGATE_BUILD_DESKTOP)
       LINK_FLAGS "/ENTRY:mainCRTStartup"
     )
   endif()
+  # The launcher renders its key art through WebGPU, so it needs the runtime DLL beside it
+  # even when it is the only target that was built.
+  if(WIN32)
+    add_custom_command(TARGET WestgateLauncher POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${WGPU_DIR}/lib/wgpu_native.dll"
+        "$<TARGET_FILE_DIR:WestgateLauncher>/wgpu_native.dll"
+    )
+  endif()
 
   # Stage runtime DLL, WGSL shaders, TrueType fonts, world data, and compatibility binary beside WestgateBay
   if(WIN32)
