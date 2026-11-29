@@ -1002,66 +1002,7 @@ int main(int argc, char** argv) {
     ImGui::PopStyleVar();
     ImGui::Render();
 
-    // WebGPU Swapchain / Offscreen Render Pass
-    WGPUSurfaceTexture surfTex{};
-    WGPUTextureView backView = nullptr;
-    bool ownsBackView = false;
-    if (gpu.isOffscreen()) {
-      backView = gpu.offscreenView();
-    } else {
-      wgpuSurfaceGetCurrentTexture(gpu.surface(), &surfTex);
-      if (ImGui_ImplWGPU_IsSurfaceStatusError(surfTex.status) || ImGui_ImplWGPU_IsSurfaceStatusSubOptimal(surfTex.status)) {
-        if (surfTex.texture) {
-          wgpuTextureRelease(surfTex.texture);
-          surfTex.texture = nullptr;
-        }
-        gpu.reconfigureSurface();
-        wgpuSurfaceGetCurrentTexture(gpu.surface(), &surfTex);
-        if (ImGui_ImplWGPU_IsSurfaceStatusError(surfTex.status) || !surfTex.texture) {
-          if (surfTex.texture) wgpuTextureRelease(surfTex.texture);
-          continue;
-        }
-      }
-      WGPUTextureViewDescriptor tvd = WGPU_TEXTURE_VIEW_DESCRIPTOR_INIT;
-      tvd.format = gpu.surfaceFormat();
-      tvd.dimension = WGPUTextureViewDimension_2D;
-      tvd.mipLevelCount = 1;
-      tvd.arrayLayerCount = 1;
-      tvd.aspect = WGPUTextureAspect_All;
-      backView = wgpuTextureCreateView(surfTex.texture, &tvd);
-      ownsBackView = true;
-    }
-
-    WGPUCommandEncoderDescriptor encDesc = {};
-    WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(gpu.device(), &encDesc);
-
-    WGPURenderPassColorAttachment uiAtt = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
-    uiAtt.view = backView;
-    uiAtt.depthSlice = WGPU_DEPTH_SLICE_UNDEFINED;
-    uiAtt.loadOp = WGPULoadOp_Clear;
-    uiAtt.storeOp = WGPUStoreOp_Store;
-    uiAtt.clearValue = {0.027, 0.035, 0.055, 1.0};
-
-    WGPURenderPassDescriptor uiRp = {};
-    uiRp.colorAttachmentCount = 1;
-    uiRp.colorAttachments = &uiAtt;
-
-    WGPURenderPassEncoder uiPass = wgpuCommandEncoderBeginRenderPass(enc, &uiRp);
-    ImGui_ImplWGPU_RenderDrawData(ImGui::GetDrawData(), uiPass);
-    wgpuRenderPassEncoderEnd(uiPass);
-    wgpuRenderPassEncoderRelease(uiPass);
-
-    WGPUCommandBufferDescriptor cmdDesc = {};
-    WGPUCommandBuffer cmd = wgpuCommandEncoderFinish(enc, &cmdDesc);
-    wgpuQueueSubmit(gpu.queue(), 1, &cmd);
-    if (!gpu.isOffscreen() && gpu.surface()) {
-      wgpuSurfacePresent(gpu.surface());
-    }
-
-    wgpuCommandBufferRelease(cmd);
-    wgpuCommandEncoderRelease(enc);
-    if (ownsBackView && backView) wgpuTextureViewRelease(backView);
-    if (surfTex.texture) wgpuTextureRelease(surfTex.texture);
+    if (!gpu.renderUiOnly(ImGui::GetDrawData())) continue;
 
     if (headlessMode) {
       ++headlessStep;

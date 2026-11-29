@@ -55,6 +55,8 @@ void loadWestgateUiFonts(
   if (!outFonts.title)   outFonts.title   = outFonts.heading;
   if (!outFonts.mono)    outFonts.mono    = outFonts.body;
 
+  const auto symbols = findFont({assetsRoot / "fonts" / "AtlasSymbols.ttf"});
+  if (!symbols.empty()) outFonts.atlasSymbols = io.Fonts->AddFontFromFileTTF(symbols.c_str(), 20.f*s, &cfg);
   io.FontDefault = outFonts.body;
 }
 

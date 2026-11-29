@@ -237,8 +237,8 @@ function buildDelSolPier(chunk: CityChunk, groundY: number, heightSystem: WorldH
     addVisualBox(gondola, 0, -0.25, 0, 2.05, 0.22, 1.75, cabColor, 0);
   }
 
-  addLodBox(chunk, fx, deckY, z, 10, 32, 26, 0x38bdf8);
-  addLodBox(chunk, xMid, deckY - 0.5, z, deckW, 2.5, 16, 0x8b623f);
+  addLodBox(chunk, fx, deckY, z, 10, 32, 26, 0x38bdf8, 0, "scenery");
+  addLodBox(chunk, xMid, deckY - 0.5, z, deckW, 2.5, 16, 0x8b623f, 0, "scenery");
 }
 
 /** Lifeguard Tower & Beach Cabanas along the sand */

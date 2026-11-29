@@ -81,12 +81,9 @@ echo [Westgate Native Engine] Building Release...
 "!CMAKE_EXE!" --build build --config Release --parallel
 if errorlevel 1 exit /b 1
 
-echo [Westgate Native Engine] Running Core Engine Tests...
-if exist "build\Release\westgate_tests.exe" (
-  "build\Release\westgate_tests.exe"
-) else (
-  "build\westgate_tests.exe"
-)
+echo [Westgate Native Engine] Testing the core engine and city atlas...
+for %%I in ("!CMAKE_EXE!") do set "CTEST_EXE=%%~dpIctest.exe"
+"!CTEST_EXE!" --test-dir build -C Release --output-on-failure
 if errorlevel 1 exit /b 1
 
 echo [Westgate Native] Launching WestgateLauncher.exe...

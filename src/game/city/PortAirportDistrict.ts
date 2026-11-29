@@ -58,7 +58,7 @@ function buildSeaportTerminal(chunk: CityChunk, groundY: number): void {
       addVisualBox(chunk.nearGroup, cx + sx, groundY + 14.5, z + 26, 0.12, 6.8, 0.12, steelMat, 0);
     }
     addVisualBox(chunk.nearGroup, cx, groundY + 14.2, z + 26, 4.4, 0.45, 2.4, craneRed, 0);
-    addLodBox(chunk, cx, groundY, z + 10, 10, 28, 12, 0xc83a2b);
+    addLodBox(chunk, cx, groundY, z + 10, 10, 28, 12, 0xc83a2b, 0, "scenery");
   }
 
   // Stacked shipping containers with corner posts & top stiffening ribs
@@ -100,7 +100,7 @@ function buildSeaportTerminal(chunk: CityChunk, groundY: number): void {
     addSolidBox(chunk, x - 8 + c * 14, 6.6, 526, 11.5, 5.2, 10, containerMats[c % containerMats.length], 0, "metal");
     addSolidBox(chunk, x - 8 + c * 14, 11.8, 526, 11.5, 2.6, 7.2, containerMats[(c + 2) % containerMats.length], 0, "metal");
   }
-  addLodBox(chunk, x - 4, 0, 526, 74, 16, 18, 0x334155);
+  addLodBox(chunk, x - 4, 0, 526, 74, 16, 18, 0x334155, 0, "scenery");
   attachGlbToGroup(chunk.nearGroup, "cruise_ship.glb", x - 4, 0, 566, {
     axis: "z",
     targetMeters: 62,
@@ -155,7 +155,7 @@ function buildPowerPlant(chunk: CityChunk, groundY: number): void {
     band.position.set(x + 25, groundY + 36, sz);
     chunk.nearGroup.add(band);
 
-    addLodBox(chunk, x + 25, groundY, sz, 6, 40, 6, 0xdbe2ea);
+    addLodBox(chunk, x + 25, groundY, sz, 6, 40, 6, 0xdbe2ea, 0, "scenery");
   }
   addLodBox(chunk, x, groundY, z, 38, 16, 28, 0x7c828a);
 }

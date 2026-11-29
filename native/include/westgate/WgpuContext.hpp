@@ -7,6 +7,8 @@
 #include <webgpu/webgpu.h>
 #include <webgpu/wgpu.h>
 
+struct ImDrawData;
+
 namespace westgate {
 
 /**
@@ -18,6 +20,7 @@ class WgpuContext {
  public:
   bool init(SDL_Window* window, uint32_t width, uint32_t height, std::string* err = nullptr);
   bool initOffscreen(uint32_t width, uint32_t height, std::string* err = nullptr);
+  bool renderUiOnly(ImDrawData* drawData);
   bool saveOffscreenPng(const std::string& path, std::string* err = nullptr) const;
   void resize(uint32_t width, uint32_t height);
   void reconfigureSurface(bool forceRecreateDepth = false);

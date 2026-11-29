@@ -1866,6 +1866,9 @@ void GameSession::init(const WorldData& world, PlayerController* player, Physics
   pushPhoneMessage("Mara Vance", "New Message", "Do you have time today? Check Ch 01 dossier when your gear is set at 420 Crescent.", 0x10B981u);
 
   hasWaypoint_ = true;
+  pinLabel_.clear();
+  routedWorld_ = nullptr;
+  cachedRoute_ = {};
   waypointPos_ = world.fightPitPos;
   waypointLabel_ = "Iron Pit Arena (Tier 1)";
   physics_ = physics;
@@ -2690,14 +2693,13 @@ int GameSession::spawnPersonalVehicle(VehicleModelKind kind, int paintIdx, Playe
   activePersonalVehicleId_ = v.id;
 
   if (autoBoard && !inVehicle()) {
-    hasWaypoint_ = false;
     auto& spawned = vehicles_[static_cast<size_t>(slot)];
     spawned.occupiedByPlayer = true;
     if (spawned.isAircraft) spawned.rotorRpm01 = 0.65f;
     if (firstPersonMode_) driveCamMode_ = 2;
     activeVehicleIdx_ = slot;
     player.teleport(spawned.pos + glm::vec3(0.0f, 0.65f, 0.0f), glm::degrees(spawned.yawRad));
-  } else {
+  } else if (!hasMapPin() && !objectiveNavigation()) {
     setGpsWaypoint(v.pos, std::string("Valet: ") + sp.displayName);
   }
 
@@ -3010,198 +3012,64 @@ void GameSession::orbitShowcase(float dYawRad, float dPitchRad, float dZoom) {
   showcaseZoom_ = std::clamp(showcaseZoom_ + dZoom, 1.8f, 11.0f);
 }
 
-void GameSession::computeGpsRouteXZ(
-  const WorldData& world,
-  const glm::vec3& fromPos,
-  std::vector<glm::vec2>& outPoints,
-  float* outTotalDistM
-) const {
-  outPoints.clear();
-  if (outTotalDistM) *outTotalDistM = 0.0f;
+bool GameSession::objectiveNavigation() const {
+  return activeMission_.active || activeSurveillance_.active || activeContractIdx_ >= 0 || activeRaceIdx_ >= 0 ||
+         activeHeist_.active || contrabandActive_;
+}
 
-  // Determine active navigation target: Active Mission / Surveillance / Custom Waypoint
-  glm::vec2 destXZ(0.0f);
-  bool hasDest = false;
-  if (activeMission_.active) {
-    bool allCoreDone = true;
-    for (const auto& obj : activeMission_.objectives) {
-      if (!obj.isExtraction && !obj.completed()) { allCoreDone = false; break; }
-    }
-    const glm::vec3 tgt = allCoreDone ? activeMission_.extractionPos : activeMission_.siteOrigin;
-    destXZ = {tgt.x, tgt.z};
-    hasDest = true;
-  } else if (activeSurveillance_.active && activeSurveillance_.targetNpcId > 0) {
-    for (const auto& n : npcs_) {
-      if (n.id == activeSurveillance_.targetNpcId && n.alive) {
-        destXZ = {n.pos.x, n.pos.z};
-        hasDest = true;
-        break;
-      }
-    }
-  } else if (hasWaypoint_) {
-    destXZ = {waypointPos_.x, waypointPos_.z};
-    hasDest = true;
+void GameSession::placeMapPin(glm::vec3 pos, const std::string& label) {
+  if (!std::isfinite(pos.x) || !std::isfinite(pos.y) || !std::isfinite(pos.z)) return;
+  if (!objectiveNavigation()) clearGpsWaypoint();  // replace the old free-roam destination
+  pinPos_ = pos;
+  pinLabel_ = label.empty() ? "Dropped pin" : label;
+  routedWorld_ = nullptr;
+}
+
+void GameSession::clearMapPin() {
+  if (hasMapPin())
+    pinLabel_.clear();  // resume (never cancel) a live gameplay objective
+  else if (!objectiveNavigation())
+    clearGpsWaypoint();
+  routedWorld_ = nullptr;
+}
+
+const GpsRoute& GameSession::navigationRoute(const WorldData& world, glm::vec3 from) const {
+  if (!hasGpsWaypoint()) {
+    cachedRoute_ = {};
+    routedWorld_ = nullptr;
+    return cachedRoute_;
   }
-  if (!hasDest) return;
-
-  const glm::vec2 startXZ(fromPos.x, fromPos.z);
-  if (glm::distance(startXZ, cachedGpsFromXZ_) < 6.5f &&
-      glm::distance(destXZ, cachedGpsToXZ_) < 2.5f &&
-      !cachedGpsRouteXZ_.empty()) {
-    outPoints = cachedGpsRouteXZ_;
-    if (outTotalDistM) *outTotalDistM = cachedGpsDistM_;
-    return;
+  const glm::vec3 to = gpsWaypoint();
+  const auto* v = currentVehicle();
+  const bool direct =
+      (v && (v->isBoat || v->isAircraft)) || (to.y < .6f && world.heightfield.sampleHeight(to.x, to.z) < -.5f);
+  if (routedWorld_ != &world || routedDirect_ != direct || cachedRoute_.points.size() < 2 ||
+      glm::distance(from, routedFrom_) >= 4.f || glm::distance(to, routedTo_) >= 2.f) {
+    cachedRoute_ = direct ? GpsRoute::direct({from.x, from.z}, {to.x, to.z}) : world.roadGraph.route(from, to);
+    routedWorld_ = &world;
+    routedFrom_ = from;
+    routedTo_ = to;
+    routedDirect_ = direct;
+  } else if (cachedRoute_.points.front() != glm::vec2(from.x, from.z) ||
+             cachedRoute_.points.back() != glm::vec2(to.x, to.z)) {
+    // Keep both ends attached even between network solves.
+    auto& p = cachedRoute_.points;
+    cachedRoute_.distanceM -= glm::distance(p[0], p[1]);
+    p.front() = {from.x, from.z};
+    cachedRoute_.distanceM += glm::distance(p[0], p[1]);
+    auto& prev = p[p.size() - 2];
+    cachedRoute_.distanceM -= glm::distance(prev, p.back());
+    p.back() = {to.x, to.z};
+    cachedRoute_.distanceM = std::max(0.f, cachedRoute_.distanceM + glm::distance(prev, p.back()));
   }
+  return cachedRoute_;
+}
 
-  cachedGpsFromXZ_ = startXZ;
-  cachedGpsToXZ_ = destXZ;
-  cachedGpsRouteXZ_.clear();
-  cachedGpsDistM_ = glm::distance(startXZ, destXZ);
-
-  if (world.roads.empty() || cachedGpsDistM_ < 24.0f) {
-    cachedGpsRouteXZ_ = {startXZ, destXZ};
-    outPoints = cachedGpsRouteXZ_;
-    if (outTotalDistM) *outTotalDistM = cachedGpsDistM_;
-    return;
-  }
-
-  // Build coarse road-sample graph (every 4th sample + endpoints) for sub-0.2ms Dijkstra street routing
-  struct RNode {
-    glm::vec2 xz;
-    std::vector<std::pair<int, float>> adj;
-  };
-  std::vector<RNode> nodes;
-  nodes.reserve(world.roads.size() * 8);
-
-  std::vector<int> endpointNodes;
-  for (const auto& road : world.roads) {
-    if (road.samples.size() < 2) continue;
-    int prevIdx = -1;
-    int firstNode = -1;
-    auto pushRoadPt = [&](const glm::vec2& p) {
-      int curIdx = -1;
-      for (size_t ni = 0; ni < nodes.size(); ++ni) {
-        if (glm::distance(nodes[ni].xz, p) < 16.0f) {
-          curIdx = static_cast<int>(ni);
-          break;
-        }
-      }
-      if (curIdx < 0) {
-        curIdx = static_cast<int>(nodes.size());
-        nodes.push_back({p, {}});
-      }
-      if (firstNode < 0) firstNode = curIdx;
-      if (prevIdx >= 0 && prevIdx != curIdx) {
-        const float w = glm::distance(nodes[static_cast<size_t>(prevIdx)].xz, nodes[static_cast<size_t>(curIdx)].xz);
-        nodes[static_cast<size_t>(prevIdx)].adj.push_back({curIdx, w});
-        nodes[static_cast<size_t>(curIdx)].adj.push_back({prevIdx, w});
-      }
-      prevIdx = curIdx;
-    };
-
-    for (size_t si = 0; si + 1 < road.samples.size(); ++si) {
-      const glm::vec2 a(road.samples[si].pos.x, road.samples[si].pos.z);
-      const glm::vec2 b(road.samples[si + 1].pos.x, road.samples[si + 1].pos.z);
-      const float segLen = glm::distance(a, b);
-      const int steps = std::max(1, static_cast<int>(std::ceil(segLen / 24.0f)));
-      if (si == 0) pushRoadPt(a);
-      for (int st = 1; st <= steps; ++st) {
-        pushRoadPt(glm::mix(a, b, static_cast<float>(st) / static_cast<float>(steps)));
-      }
-    }
-    if (firstNode >= 0) endpointNodes.push_back(firstNode);
-    if (prevIdx >= 0 && prevIdx != firstNode) endpointNodes.push_back(prevIdx);
-  }
-
-  // Bridge nearby road intersections (< 38m) + connect bridge/plaza endpoints to nearest avenue node (< 140m)
-  for (size_t i = 0; i < nodes.size(); ++i) {
-    for (size_t j = i + 1; j < nodes.size(); ++j) {
-      const float d = glm::distance(nodes[i].xz, nodes[j].xz);
-      if (d < 38.0f) {
-        nodes[i].adj.push_back({static_cast<int>(j), d * 1.08f});
-        nodes[j].adj.push_back({static_cast<int>(i), d * 1.08f});
-      }
-    }
-  }
-  for (int ep : endpointNodes) {
-    int bestOther = -1;
-    float bestD = 145.0f;
-    for (size_t j = 0; j < nodes.size(); ++j) {
-      if (static_cast<int>(j) == ep) continue;
-      bool alreadyAdj = false;
-      for (const auto& [nb, _] : nodes[static_cast<size_t>(ep)].adj) {
-        if (nb == static_cast<int>(j)) { alreadyAdj = true; break; }
-      }
-      if (alreadyAdj) continue;
-      const float d = glm::distance(nodes[static_cast<size_t>(ep)].xz, nodes[j].xz);
-      if (d < bestD) { bestD = d; bestOther = static_cast<int>(j); }
-    }
-    if (bestOther >= 0) {
-      nodes[static_cast<size_t>(ep)].adj.push_back({bestOther, bestD * 1.32f});
-      nodes[static_cast<size_t>(bestOther)].adj.push_back({ep, bestD * 1.32f});
-    }
-  }
-
-  int sNode = -1, tNode = -1;
-  float bestSD = 1e9f, bestTD = 1e9f;
-  for (size_t i = 0; i < nodes.size(); ++i) {
-    const float ds = glm::distance(nodes[i].xz, startXZ);
-    if (ds < bestSD) { bestSD = ds; sNode = static_cast<int>(i); }
-    const float dt = glm::distance(nodes[i].xz, destXZ);
-    if (dt < bestTD) { bestTD = dt; tNode = static_cast<int>(i); }
-  }
-
-  if (sNode < 0 || tNode < 0 || bestSD > 420.0f || bestTD > 420.0f) {
-    cachedGpsRouteXZ_ = {startXZ, destXZ};
-    outPoints = cachedGpsRouteXZ_;
-    if (outTotalDistM) *outTotalDistM = cachedGpsDistM_;
-    return;
-  }
-
-  const size_t N = nodes.size();
-  std::vector<float> dist(N, 1e18f);
-  std::vector<int> parent(N, -1);
-  std::vector<uint8_t> vis(N, 0);
-  dist[static_cast<size_t>(sNode)] = 0.0f;
-
-  for (size_t iter = 0; iter < N; ++iter) {
-    int u = -1;
-    float best = 1e18f;
-    for (size_t i = 0; i < N; ++i) {
-      if (!vis[i] && dist[i] < best) { best = dist[i]; u = static_cast<int>(i); }
-    }
-    if (u < 0 || u == tNode) break;
-    vis[static_cast<size_t>(u)] = 1;
-    for (const auto& [v, w] : nodes[static_cast<size_t>(u)].adj) {
-      const float nd = best + w;
-      if (nd < dist[static_cast<size_t>(v)]) {
-        dist[static_cast<size_t>(v)] = nd;
-        parent[static_cast<size_t>(v)] = u;
-      }
-    }
-  }
-
-  if (parent[static_cast<size_t>(tNode)] < 0 && sNode != tNode) {
-    cachedGpsRouteXZ_ = {startXZ, destXZ};
-  } else {
-    std::vector<glm::vec2> rev;
-    for (int cur = tNode; cur >= 0; cur = parent[static_cast<size_t>(cur)]) {
-      rev.push_back(nodes[static_cast<size_t>(cur)].xz);
-      if (cur == sNode) break;
-    }
-    std::reverse(rev.begin(), rev.end());
-    cachedGpsRouteXZ_.push_back(startXZ);
-    for (const auto& pt : rev) cachedGpsRouteXZ_.push_back(pt);
-    cachedGpsRouteXZ_.push_back(destXZ);
-
-    float sum = 0.0f;
-    for (size_t i = 0; i + 1 < cachedGpsRouteXZ_.size(); ++i) {
-      sum += glm::distance(cachedGpsRouteXZ_[i], cachedGpsRouteXZ_[i + 1]);
-    }
-    cachedGpsDistM_ = sum;
-  }
-  outPoints = cachedGpsRouteXZ_;
-  if (outTotalDistM) *outTotalDistM = cachedGpsDistM_;
+void GameSession::computeGpsRouteXZ(const WorldData& world, const glm::vec3& from, std::vector<glm::vec2>& out,
+                                    float* distance) const {
+  const auto& route = navigationRoute(world, from);
+  out = route.points;
+  if (distance) *distance = route.distanceM;
 }
 
 void GameSession::damageVehicle(size_t vehIdx, float amount, const WorldData& world, PlayerController* player, AudioEngine* audio, bool fromPlayer) {
@@ -5959,12 +5827,15 @@ void GameSession::updateActivitiesAndShops(float dt, const GameInputFrame& input
     }
   }
 
-  // Clear custom GPS waypoint on arrival (when not tracking an active contract or street race)
-  if (hasWaypoint_ && activeRaceIdx_ < 0 && activeContractIdx_ < 0) {
-    if (glm::distance(glm::vec2(pPos.x, pPos.z), glm::vec2(waypointPos_.x, waypointPos_.z)) < 13.0f) {
-      hasWaypoint_ = false;
-    }
+  // Check elevation too: driving beneath an overpass is not arrival.
+  auto reached = [&](glm::vec3 p, float radius) {
+    return std::abs(pPos.y - p.y) < 4.f && std::hypot(pPos.x - p.x, pPos.z - p.z) < radius;
+  };
+  if (hasMapPin() && reached(pinPos_, 12.f)) {
+    pushToast("Arrived: " + pinLabel_, 3.f);
+    clearMapPin();
   }
+  if (hasWaypoint_ && !objectiveNavigation() && reached(waypointPos_, 13.f)) clearGpsWaypoint();
 
   // Vehicle entry prompt when on foot
   if (!inVehicle()) {
@@ -7001,9 +6872,10 @@ std::vector<WorldMarkerBox> GameSession::gatherWorldMarkers(float elapsedSec) co
   const float pulse = 0.5f + 0.5f * std::sin(elapsedSec * 4.5f);
 
   // GPS Waypoint vertical sky beacon
-  if (hasWaypoint_) {
-    out.push_back({{waypointPos_.x, waypointPos_.y + 18.0f, waypointPos_.z}, {0.7f, 36.0f, 0.7f}, elapsedSec * 1.5f, {0.22f, 0.85f, 1.0f}});
-    out.push_back({{waypointPos_.x, waypointPos_.y + 0.3f, waypointPos_.z}, {2.4f + pulse * 0.6f, 0.25f, 2.4f + pulse * 0.6f}, 0.0f, {0.22f, 0.90f, 1.0f}});
+  if (hasGpsWaypoint()) {
+    const auto dest = gpsWaypoint();
+    out.push_back({{dest.x, dest.y + 18.0f, dest.z}, {0.7f, 36.0f, 0.7f}, elapsedSec * 1.5f, {1.f, .34f, .12f}});
+    out.push_back({{dest.x, dest.y + 0.3f, dest.z}, {2.4f + pulse * 0.6f, 0.25f, 2.4f + pulse * 0.6f}, 0.0f, {1.f, .34f, .12f}});
   }
 
   // Live NEMA phases rendered onto the 3D mast-arm signal heads (all six stages)
@@ -7387,6 +7259,8 @@ bool GameSession::saveToFile(const std::string& path) const {
     j["playerSuit"] = static_cast<int>(playerSuit_);
     j["firstPersonMode"] = firstPersonMode_;
     j["storyStep"] = storyStep_;
+    if (hasMapPin()) j["mapPin"] = {{"x", pinPos_.x}, {"y", pinPos_.y}, {"z", pinPos_.z}, {"label", pinLabel_}};
+    else if (!hasGpsWaypoint()) j["mapPin"] = nullptr;  // do not resurrect the default pin on reload
     j["difficulty"] = static_cast<int>(difficulty_);
     j["epilogueChoice"] = static_cast<int>(epilogueChoice_);
 
@@ -7483,6 +7357,13 @@ bool GameSession::loadFromFile(const std::string& path) {
     nlohmann::json j;
     in >> j;
 
+    pinLabel_.clear();
+    routedWorld_ = nullptr;
+    if (auto it = j.find("mapPin"); it != j.end()) {
+      if (it->is_null()) clearMapPin();
+      else if (it->is_object() && it->contains("x") && it->contains("y") && it->contains("z"))
+        placeMapPin({it->at("x"), it->at("y"), it->at("z")}, it->value("label", "Dropped pin"));
+    }
     playerCash_ = j.value("cash", playerCash_);
     if (j.contains("ownedSuits") && j["ownedSuits"].is_array()) {
       for (size_t si = 0; si < ownedSuits_.size() && si < j["ownedSuits"].size(); ++si) {

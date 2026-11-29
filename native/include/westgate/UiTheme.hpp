@@ -9,6 +9,7 @@ struct UiFontSet {
   ImFont* body = nullptr;    // Anti-aliased UI Sans 15.5px
   ImFont* mono = nullptr;    // Tactical Monospace 14.5px
   ImFont* heading = nullptr; // Bold Section/Blade Header 21px
+  ImFont* atlasSymbols = nullptr; // Maki POI pictograms, independent of system fonts
   ImFont* title = nullptr;   // Large Display Title 38px
 };
 

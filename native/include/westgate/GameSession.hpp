@@ -1239,6 +1239,7 @@ public:
   void orbitShowcase(float dYawRad, float dPitchRad, float dZoom);
 
   bool anyStudioModalOpen() const { return gunsmithOpen_ || wardrobeOpen_ || garageOpen_ || bookieOpen_; }
+  const GpsRoute& navigationRoute(const WorldData& world, glm::vec3 from) const;
   void computeGpsRouteXZ(const WorldData& world, const glm::vec3& fromPos, std::vector<glm::vec2>& outPoints, float* outTotalDistM = nullptr) const;
 
   // Persistence
@@ -1497,9 +1498,13 @@ public:
   float activeRaceTime() const { return raceElapsed_; }
   int activeRacePlace() const { return racePlace_; }
 
-  bool hasGpsWaypoint() const { return hasWaypoint_; }
-  glm::vec3 gpsWaypoint() const { return waypointPos_; }
-  std::string gpsLabel() const { return waypointLabel_; }
+  bool hasMapPin() const { return !pinLabel_.empty(); }
+  bool hasGpsWaypoint() const { return hasMapPin() || hasWaypoint_; }
+  glm::vec3 gpsWaypoint() const { return hasMapPin() ? pinPos_ : waypointPos_; }
+  const std::string& gpsLabel() const { return hasMapPin() ? pinLabel_ : waypointLabel_; }
+  bool objectiveNavigation() const;
+  void placeMapPin(glm::vec3 pos, const std::string& label);
+  void clearMapPin();
   void setGpsWaypoint(const glm::vec3& pos, const std::string& label);
   void clearGpsWaypoint() { hasWaypoint_ = false; waypointLabel_.clear(); }
 
@@ -1565,7 +1570,7 @@ public:
   // -------------------------------------------------------------------------
   // Ironworks Athletic Club (City Gym at (-250, 20))
   // -------------------------------------------------------------------------
-  static constexpr glm::vec3 kGymOrigin{-250.0f, 0.0f, 20.0f};
+  static constexpr glm::vec3 kGymOrigin = IronworksPavilion::site;
   static constexpr float kGymProtectedRadius = 34.0f;
   glm::vec3 gymFloorCenter() const { return gymOrigin_; }
   bool isInsideGymProtectedZone(const glm::vec3& pos) const;
@@ -1741,6 +1746,8 @@ private:
   float muzzleFlashTimer_ = 0.0f;
   glm::vec3 muzzleFlashPos_{0.0f};
 
+  glm::vec3 pinPos_{};
+  std::string pinLabel_;
   bool hasWaypoint_ = true;
   glm::vec3 waypointPos_{722.0f, 2.8f, 115.0f};
   std::string waypointLabel_ = "Iron Pit Arena";
@@ -1880,10 +1887,10 @@ private:
   float showcasePitch_ = 0.16f;
   float showcaseZoom_ = 3.8f;
 
-  mutable glm::vec2 cachedGpsFromXZ_{1e9f, 1e9f};
-  mutable glm::vec2 cachedGpsToXZ_{1e9f, 1e9f};
-  mutable std::vector<glm::vec2> cachedGpsRouteXZ_;
-  mutable float cachedGpsDistM_ = 0.0f;
+  mutable glm::vec3 routedFrom_{}, routedTo_{};
+  mutable const WorldData* routedWorld_ = nullptr;
+  mutable bool routedDirect_ = false;
+  mutable GpsRoute cachedRoute_;
 
   // Ironworks Athletic Club (GameSessionGym.cpp)
   void initIronworksGym(const WorldData& world);

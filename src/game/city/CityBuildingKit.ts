@@ -409,6 +409,7 @@ export function addLodBox(
   d: number,
   colorHex: number,
   ry = 0,
+  atlasKind: "building" | "scenery" = "building",
 ): void {
   let mat = lodMatCache.get(colorHex);
   if (!mat) {
@@ -418,6 +419,7 @@ export function addLodBox(
   const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
   m.position.set(x, yBase + h * 0.5, z);
   m.rotation.y = ry;
+  m.userData.atlasBuilding = atlasKind === "building";
   chunk.lodGroup.add(m);
 }
 
