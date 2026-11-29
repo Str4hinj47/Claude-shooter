@@ -61,6 +61,13 @@ void applyLiveClientSettings(
 ) {
   gpu.setVsync(settings.vsync);
   renderer.setPostFxParams(settings.bloomIntensity, settings.ssaoStrength);
+  renderer.setAdvancedGraphicsParams(
+    settings.smaaEnabled,
+    settings.iblIntensity,
+    settings.shadowQuality,
+    settings.clusteredLightingEnabled,
+    settings.volumetricFogIntensity
+  );
   streamer.setRadii(335.0f * settings.drawDistanceScale, 1550.0f * settings.drawDistanceScale);
   session.setBaseFovDeg(settings.fieldOfViewDeg);
   if (!headlessMode) {
@@ -136,6 +143,8 @@ int main(int argc, char** argv) {
   bool cliNewGame = false;
   bool cliSkipMenu = false;
   bool cliDevMode = false;
+  bool cliShowProfiler = false;
+  std::string cliPresetOverride;
   std::string cliScreenOverride;
   int cliSettingsTab = -1;
 
@@ -160,6 +169,10 @@ int main(int argc, char** argv) {
       cliSkipMenu = true;
     } else if (arg == "--dev") {
       cliDevMode = true;
+    } else if (arg == "--show-profiler") {
+      cliShowProfiler = true;
+    } else if (arg == "--preset" && i + 1 < argc) {
+      cliPresetOverride = argv[++i];
     } else if (arg == "--screen" && i + 1 < argc) {
       cliScreenOverride = argv[++i];
     } else if (arg == "--settings-tab" && i + 1 < argc) {
@@ -499,6 +512,15 @@ int main(int argc, char** argv) {
 
   westgate::GameSettings settings;
   settings.loadFromFile(ui.settingsPath);
+  if (!cliPresetOverride.empty()) {
+    if (cliPresetOverride == "low") settings.applyGraphicsPreset(westgate::GraphicsPreset::Low);
+    else if (cliPresetOverride == "medium") settings.applyGraphicsPreset(westgate::GraphicsPreset::Medium);
+    else if (cliPresetOverride == "high") settings.applyGraphicsPreset(westgate::GraphicsPreset::High);
+    else if (cliPresetOverride == "ultra") settings.applyGraphicsPreset(westgate::GraphicsPreset::Ultra);
+  }
+  if (cliShowProfiler) {
+    settings.showPassProfiler = true;
+  }
 
   ui.saveFileExists = std::filesystem::exists(ui.savePath);
   if (!headlessMode) {
@@ -995,6 +1017,9 @@ int main(int argc, char** argv) {
             } else if (ui.screen == westgate::AppScreen::MainMenu) {
               ui.showSettings = true;
             }
+          } else if (sc == SDL_SCANCODE_F3) {
+            settings.showPassProfiler = !settings.showPassProfiler;
+            ui.requestApplySettings = true;
           } else if (sc == SDL_SCANCODE_F10 && ui.screen == westgate::AppScreen::InGame) {
             ui.mouseCaptured = !ui.mouseCaptured;
             SDL_SetWindowRelativeMouseMode(window, ui.mouseCaptured);

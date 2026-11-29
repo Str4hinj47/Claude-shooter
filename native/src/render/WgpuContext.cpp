@@ -138,11 +138,18 @@ bool WgpuContext::init(SDL_Window* window, uint32_t width, uint32_t height, std:
     wgpuAdapterInfoFreeMembers(info);
   }
 
+  supportsTimestampQuery_ = (wgpuAdapterHasFeature(adapter_, WGPUFeatureName_TimestampQuery) != 0);
+  WGPUFeatureName reqDevFeature = WGPUFeatureName_TimestampQuery;
+
   WGPURequestDeviceCallbackInfo deviceCb{};
   deviceCb.mode = WGPUCallbackMode_WaitAnyOnly;
   deviceCb.callback = onRequestDevice;
   deviceCb.userdata1 = &device_;
   WGPUDeviceDescriptor devDesc = WGPU_DEVICE_DESCRIPTOR_INIT;
+  if (supportsTimestampQuery_) {
+    devDesc.requiredFeatureCount = 1;
+    devDesc.requiredFeatures = &reqDevFeature;
+  }
   wgpuAdapterRequestDevice(adapter_, &devDesc, deviceCb);
   if (!device_) {
     if (err) *err = "wgpuAdapterRequestDevice failed";
@@ -217,11 +224,18 @@ bool WgpuContext::initOffscreen(uint32_t width, uint32_t height, std::string* er
     wgpuAdapterInfoFreeMembers(info);
   }
 
+  supportsTimestampQuery_ = (wgpuAdapterHasFeature(adapter_, WGPUFeatureName_TimestampQuery) != 0);
+  WGPUFeatureName reqDevFeature = WGPUFeatureName_TimestampQuery;
+
   WGPURequestDeviceCallbackInfo deviceCb{};
   deviceCb.mode = WGPUCallbackMode_WaitAnyOnly;
   deviceCb.callback = onRequestDevice;
   deviceCb.userdata1 = &device_;
   WGPUDeviceDescriptor devDesc = WGPU_DEVICE_DESCRIPTOR_INIT;
+  if (supportsTimestampQuery_) {
+    devDesc.requiredFeatureCount = 1;
+    devDesc.requiredFeatures = &reqDevFeature;
+  }
   wgpuAdapterRequestDevice(adapter_, &devDesc, deviceCb);
   if (!device_) {
     if (err) *err = "wgpuAdapterRequestDevice failed";

@@ -3,16 +3,26 @@ struct PointLight {
   colorAndIntensity : vec4<f32>, // rgb = color, w = intensity
 };
 
+struct GpuClusterLight {
+  posAndRadius      : vec4<f32>, // xyz = world pos, w = radius
+  colorAndIntensity : vec4<f32>, // rgb = color, w = intensity
+  dirAndSpot        : vec4<f32>, // xyz = unit spot dir, w = cosOuter (< -1.0 => omnidirectional)
+};
+
 struct FrameUniforms {
+  viewMatrix        : mat4x4<f32>,
   viewProj          : mat4x4<f32>,
   invViewProj       : mat4x4<f32>,
   lightViewProjNear : mat4x4<f32>,
   lightViewProjFar  : mat4x4<f32>,
   camPos            : vec4<f32>, // xyz = camPos, w = timeSec
-  sunDir            : vec4<f32>, // xyz = sunDir, w = f32(pointLightCount)
-  sunColor          : vec4<f32>,
+  sunDir            : vec4<f32>, // xyz = sunDir, w = f32(fallbackPointLightCount)
+  sunColor          : vec4<f32>, // rgb = sunColor, w = snowCover
   fogColor          : vec4<f32>, // rgb = fogColor, w = nightFactor
   weatherParams     : vec4<f32>, // x = rainIntensity, y = wetness, z = lightningFlash, w = nearShadowRadius
+  renderQuality     : vec4<f32>, // x = iblIntensity, y = shadowQuality(0..3), z = clusteredEnabled, w = volFogIntensity
+  clusterZParams    : vec4<f32>, // x = zNear, y = zFar, z = logScale, w = logBias
+  screenParams      : vec4<f32>, // x = width, y = height, z = 1/width, w = 1/height
   pointLights       : array<PointLight, 24>,
 };
 
@@ -32,12 +42,20 @@ struct SkinUniforms {
 @group(2) @binding(3) var mrTex : texture_2d<f32>;
 @group(2) @binding(4) var emissiveTex : texture_2d<f32>;
 
-@group(3) @binding(0) var shadowMap : texture_depth_2d_array;
-@group(3) @binding(1) var shadowSampler : sampler_comparison;
-@group(3) @binding(2) var worldAlbedoArr : texture_2d_array<f32>;
-@group(3) @binding(3) var worldNormalArr : texture_2d_array<f32>;
-@group(3) @binding(4) var worldOrmArr    : texture_2d_array<f32>;
-@group(3) @binding(5) var worldSurfSampler : sampler;
+@group(3) @binding(0)  var shadowMap : texture_depth_2d_array;
+@group(3) @binding(1)  var shadowSampler : sampler_comparison;
+@group(3) @binding(2)  var worldAlbedoArr : texture_2d_array<f32>;
+@group(3) @binding(3)  var worldNormalArr : texture_2d_array<f32>;
+@group(3) @binding(4)  var worldOrmArr    : texture_2d_array<f32>;
+@group(3) @binding(5)  var worldSurfSampler : sampler;
+@group(3) @binding(6)  var iblDayCube    : texture_cube<f32>;
+@group(3) @binding(7)  var iblSunsetCube : texture_cube<f32>;
+@group(3) @binding(8)  var iblNightCube  : texture_cube<f32>;
+@group(3) @binding(9)  var iblBrdfLut    : texture_2d<f32>;
+@group(3) @binding(10) var iblSampler    : sampler;
+@group(3) @binding(11) var<storage, read> sClusterLights  : array<GpuClusterLight, 256>;
+@group(3) @binding(12) var<storage, read> sClusterGrid    : array<vec2<u32>, 2304>;
+@group(3) @binding(13) var<storage, read> sClusterIndices : array<u32, 32768>;
 
 struct TerrainVSIn {
   @location(0) pos    : vec3<f32>,
@@ -278,39 +296,73 @@ fn vsSky(@builtin(vertex_index) vid : u32) -> SkyVSOut {
   return out;
 }
 
+// Physically-based Rayleigh + Cornette-Shanks Mie + Chappuis Ozone Single-Scattering Atmosphere
+fn evalPhysicalAtmosphere(rayDir : vec3<f32>, sunDir : vec3<f32>, sunLin : vec3<f32>, fogLin : vec3<f32>, nightFactor : f32, rain : f32) -> vec3<f32> {
+  let mu = dot(rayDir, sunDir);
+  let up = clamp(rayDir.y, 0.002, 1.0);
+  // Kasten-Young optical air-mass approximation along view & solar zenith angles
+  let viewZenithDeg = acos(clamp(up, 0.0, 1.0)) * 57.29578;
+  let opticalMass = 1.0 / (up + 0.15 * pow(max(1.2, 93.885 - viewZenithDeg), -1.253));
+
+  let sunElev = clamp(sunDir.y, -0.35, 1.0);
+  let twilight = clamp(1.0 - abs(sunElev - 0.05) / 0.30, 0.0, 1.0) * (1.0 - rain * 0.72);
+  let dayVis = smoothstep(-0.14, 0.22, sunElev);
+  let deepNight = smoothstep(0.55, 0.94, nightFactor);
+
+  // Spectral coefficients (scaled per optical air mass): Rayleigh (580, 1350, 3310) + Chappuis Ozone (650, 1881, 85)
+  let betaR = vec3<f32>(0.058, 0.135, 0.331);
+  let betaOzone = vec3<f32>(0.065, 0.188, 0.0085) * (0.45 + 1.35 * twilight);
+  let turbidity = mix(0.045, 0.22, clamp(rain + twilight * 0.35, 0.0, 1.0));
+  let betaM = vec3<f32>(turbidity);
+
+  let extinction = exp(-(betaR + betaOzone + betaM * 1.11) * min(opticalMass, 14.0));
+  let phaseR = (3.0 / (16.0 * PI)) * (1.0 + mu * mu);
+  let g = mix(0.76, 0.64, rain);
+  let g2 = g * g;
+  let phaseM = (3.0 / (8.0 * PI)) * ((1.0 - g2) * (1.0 + mu * mu)) /
+               max(0.0001, (2.0 + g2) * pow(max(0.001, 1.0 + g2 - 2.0 * g * mu), 1.5));
+
+  let sunIrrad = mix(vec3<f32>(1.45, 0.56, 0.20), vec3<f32>(1.18, 1.14, 1.08), smoothstep(0.02, 0.38, sunElev)) * dayVis;
+  let inScatter = (betaR * phaseR * 3.4 + betaM * phaseM * 0.92) * (vec3<f32>(1.0) - extinction) /
+                  max(betaR + betaOzone + betaM, vec3<f32>(0.001));
+  var sky = inScatter * sunIrrad * 2.35;
+
+  // Blend horizon haze & night indigo dome cleanly
+  let nightSky = mix(vec3<f32>(0.012, 0.020, 0.046), vec3<f32>(0.002, 0.0045, 0.016), pow(up, 0.55));
+  sky = mix(sky, nightSky, deepNight);
+  sky = mix(fogLin, sky, smoothstep(0.0, 0.18 + 0.24 * (1.0 - rain), clamp(rayDir.y + 0.02, 0.0, 1.0)));
+
+  // Warm azimuthal sunset/sunrise belt
+  let rayH = normalize(vec3<f32>(rayDir.x, 0.0001, rayDir.z));
+  let sunH = normalize(vec3<f32>(sunDir.x, 0.0001, sunDir.z));
+  let azim = pow(clamp(dot(rayH, sunH) * 0.5 + 0.5, 0.0, 1.0), 2.1);
+  let belt = pow(clamp(1.0 - up * 2.2, 0.0, 1.0), 2.2);
+  sky += vec3<f32>(0.95, 0.32, 0.08) * (twilight * azim * belt * 0.62);
+
+  // Limb-darkened solar disc + Mie aureole
+  let sunCos = max(mu, 0.0);
+  let aureole = pow(sunCos, 22.0) * (0.42 - 0.30 * deepNight) * (1.0 - rain * 0.72);
+  let disc = smoothstep(0.99925, 0.99978, sunCos) * (1.0 - 0.80 * deepNight) * (1.0 - rain * 0.88);
+  sky += sunLin * (aureole + disc * 5.8);
+  return sky;
+}
+
 @fragment
 fn fsSky(in : SkyVSOut) -> @location(0) vec4<f32> {
   let farWorld = uFrame.invViewProj * vec4<f32>(in.ndc, 1.0, 1.0);
   let rayDir = normalize(farWorld.xyz / farWorld.w - uFrame.camPos.xyz);
   let L = normalize(uFrame.sunDir.xyz);
   let nightFactor = clamp(uFrame.fogColor.w, 0.0, 1.0);
+  let deepNight = smoothstep(0.56, 0.92, nightFactor);
   let tSec = uFrame.camPos.w;
   let rain = clamp(uFrame.weatherParams.x, 0.0, 1.0);
   let lightning = clamp(uFrame.weatherParams.z, 0.0, 1.0);
 
   let fogLin = srgbToLinear(uFrame.fogColor.rgb);
   let sunLin = srgbToLinear(uFrame.sunColor.rgb);
-
-  let upness = clamp(rayDir.y, 0.0, 1.0);
-  let goldenGlow = clamp(1.0 - abs(L.y - 0.08) / 0.28, 0.0, 1.0) * (1.0 - rain * 0.75);
-  let deepNight = smoothstep(0.56, 0.92, nightFactor);
-  let zenithDay = vec3<f32>(0.028, 0.145, 0.72);
-  let zenithSunset = vec3<f32>(0.052, 0.088, 0.30);
-  let zenithNight = vec3<f32>(0.002, 0.004, 0.016);
-  let zenith = mix(mix(zenithDay, zenithSunset, goldenGlow * 0.78), zenithNight, deepNight);
-
-  var sky = mix(fogLin, zenith, pow(upness, 0.52));
-
-  let rayHoriz = normalize(vec3<f32>(rayDir.x, 0.0001, rayDir.z));
-  let sunHoriz = normalize(vec3<f32>(L.x, 0.0001, L.z));
-  let azimGlow = pow(clamp(dot(rayHoriz, sunHoriz) * 0.5 + 0.5, 0.0, 1.0), 1.8);
-  let bandGlow = pow(clamp(1.0 - upness * 2.1, 0.0, 1.0), 2.0);
-  sky += vec3<f32>(0.92, 0.30, 0.065) * (goldenGlow * azimGlow * bandGlow * 0.72);
-
   let sunCos = max(dot(rayDir, L), 0.0);
-  let halo = pow(sunCos, 14.0) * (0.48 - 0.34 * deepNight) * (1.0 - rain * 0.65);
-  let disc = smoothstep(0.9992, 0.9997, sunCos) * (1.0 - 0.75 * deepNight) * (1.0 - rain * 0.85);
-  sky += sunLin * (halo + disc * 5.0);
+
+  var sky = evalPhysicalAtmosphere(rayDir, L, sunLin, fogLin, nightFactor, rain);
 
   if (deepNight > 0.22 && rayDir.y > 0.04 && rain < 0.75 && uFrame.sunColor.w < 0.45) {
     let cell = floor(rayDir * 260.0);
@@ -600,23 +652,29 @@ fn vsSkinned(in : SkinnedVSIn) -> VSOut {
 }
 
 // ---------------------------------------------------------------------------
-// 2-Cascade 3x3 PCF Shadows & Cotangent Normal Mapping + Cook-Torrance GGX PBR
+// 2-Cascade Rotated Vogel-Disk PCF Shadows (4/8/16-Tap + Smooth Seam Blend)
 // ---------------------------------------------------------------------------
-fn sampleCascadePCF(uvz : vec3<f32>, layer : i32, bias : f32) -> f32 {
-  let uv = clamp(uvz.xy, vec2<f32>(0.0), vec2<f32>(1.0));
-  let depthRef = uvz.z - bias;
-  let texel = 1.0 / 2048.0;
-  var acc = 0.0;
-  for (var dy : i32 = -1; dy <= 1; dy = dy + 1) {
-    for (var dx : i32 = -1; dx <= 1; dx = dx + 1) {
-      let off = vec2<f32>(f32(dx), f32(dy)) * texel;
-      acc += textureSampleCompareLevel(shadowMap, shadowSampler, uv + off, layer, depthRef);
-    }
-  }
-  return acc / 9.0;
+fn ignShadowNoise(pixelPos : vec2<f32>) -> f32 {
+  return fract(52.9829189 * fract(dot(pixelPos, vec2<f32>(0.06711056, 0.00583715))));
 }
 
-fn sampleShadowCSM(nearPos : vec3<f32>, farPos : vec3<f32>, ndotl : f32) -> f32 {
+fn sampleCascadeVogelPCF(uvz : vec3<f32>, layer : i32, bias : f32, rotAngle : f32, quality : i32, radiusScale : f32) -> f32 {
+  let uv = clamp(uvz.xy, vec2<f32>(0.001), vec2<f32>(0.999));
+  let depthRef = uvz.z - bias;
+  let texel = (1.0 / 2048.0) * radiusScale;
+  let tapCount = select(select(select(4, 8, quality == 1), 16, quality >= 2), 4, quality <= 0);
+  let invTaps = 1.0 / f32(tapCount);
+  var acc = 0.0;
+  for (var i : i32 = 0; i < tapCount; i = i + 1) {
+    let r = sqrt((f32(i) + 0.5) * invTaps);
+    let theta = f32(i) * 2.39996323 + rotAngle;
+    let off = vec2<f32>(cos(theta), sin(theta)) * (r * texel);
+    acc += textureSampleCompareLevel(shadowMap, shadowSampler, clamp(uv + off, vec2<f32>(0.0005), vec2<f32>(0.9995)), layer, depthRef);
+  }
+  return acc * invTaps;
+}
+
+fn sampleShadowCSM(nearPos : vec3<f32>, farPos : vec3<f32>, ndotl : f32, fragCoord : vec2<f32>) -> f32 {
   let inNear = nearPos.x > 0.01 && nearPos.x < 0.99 &&
                nearPos.y > 0.01 && nearPos.y < 0.99 &&
                nearPos.z > 0.0 && nearPos.z < 1.0;
@@ -624,14 +682,19 @@ fn sampleShadowCSM(nearPos : vec3<f32>, farPos : vec3<f32>, ndotl : f32) -> f32 
               farPos.y > 0.005 && farPos.y < 0.995 &&
               farPos.z > 0.0 && farPos.z < 1.0;
 
-  let nearBias = max(0.00075, 0.0034 * (1.0 - ndotl));
-  let farBias = max(0.0019, 0.0072 * (1.0 - ndotl));
+  let quality = clamp(i32(round(uFrame.renderQuality.y)), 0, 3);
+  let rotAngle = ignShadowNoise(fragCoord) * 6.2831853;
+  let nearRadius = select(select(1.25, 1.75, quality == 1), select(2.15, 2.85, quality == 3), quality >= 2);
+  let farRadius  = select(1.15, 1.75, quality >= 2);
 
-  let nearSh = sampleCascadePCF(nearPos, 0, nearBias);
-  let farSh = sampleCascadePCF(farPos, 1, farBias);
+  let nearBias = max(0.00065, 0.0029 * (1.0 - ndotl));
+  let farBias  = max(0.00175, 0.0064 * (1.0 - ndotl));
+
+  let nearSh = sampleCascadeVogelPCF(nearPos, 0, nearBias, rotAngle, quality, nearRadius);
+  let farSh  = sampleCascadeVogelPCF(farPos,  1, farBias,  rotAngle, min(quality, 2), farRadius);
 
   let edgeDist = max(abs(nearPos.x - 0.5), abs(nearPos.y - 0.5));
-  let cascadeBlend = smoothstep(0.40, 0.49, edgeDist);
+  let cascadeBlend = smoothstep(0.35, 0.485, edgeDist);
   let farResolved = select(1.0, farSh, inFar);
   return select(farResolved, mix(nearSh, farResolved, cascadeBlend), inNear);
 }
@@ -1114,49 +1177,128 @@ fn fsMain(in : VSOut) -> @location(0) vec4<f32> {
   }
 
   let ndotl = max(dot(N, L), 0.0);
-  let shadow = sampleShadowCSM(in.shadowPosNear, in.shadowPosFar, ndotl);
+  let shadow = sampleShadowCSM(in.shadowPosNear, in.shadowPosFar, ndotl, in.clipPos.xy);
 
-  let hemi = 0.5 + 0.5 * N.y;
-  let dayAmb = mix(vec3<f32>(0.044, 0.040, 0.036), vec3<f32>(0.165, 0.285, 0.55), hemi);
-  let nightAmb = mix(vec3<f32>(0.007, 0.010, 0.022), vec3<f32>(0.020, 0.035, 0.078), hemi);
-  let skyAmbient = mix(dayAmb, nightAmb, nightFactor);
+  // -------------------------------------------------------------------------
+  // Split-Sum HDR Image-Based Lighting (Day / Golden-Dusk / Night Cubemaps +
+  // Karis BRDF LUT + Turquin/Filament Multi-Scattering Energy Compensation)
+  // -------------------------------------------------------------------------
+  let ndotv = clamp(dot(N, V), 0.005, 1.0);
   let F0 = mix(vec3<f32>(0.04), albedo, metallic);
-  let envF = fresnelSchlick(max(dot(N, V), 0.0), F0) * (1.0 - roughness * 0.85);
   let R = reflect(-V, N);
-  let envHorizon = mix(fogLin * 0.42, skyAmbient * 1.65, clamp(R.y * 0.5 + 0.5, 0.0, 1.0));
-  let envSunBounce = sunLin * pow(max(dot(R, L), 0.0), 24.0) * (1.0 - roughness) * 0.65;
-  let envColor = envHorizon + envSunBounce;
+  let specMip = clamp(roughness, 0.0, 1.0) * 4.0;
 
-  var lit = (albedo * skyAmbient * (1.0 - metallic * 0.5) + envColor * envF) * texAo;
+  let duskWeight = clamp(1.0 - abs(L.y - 0.08) / 0.28, 0.0, 1.0) * (1.0 - nightFactor * 0.85);
+  let nightWeight = smoothstep(0.18, 0.88, nightFactor);
+  let dayWeight = max(0.0, (1.0 - nightWeight) * (1.0 - duskWeight));
+  let wNorm = 1.0 / max(0.001, dayWeight + duskWeight + nightWeight);
+
+  let irrDay   = textureSampleLevel(iblDayCube,    iblSampler, N, 5.0).rgb;
+  let irrDusk  = textureSampleLevel(iblSunsetCube, iblSampler, N, 5.0).rgb;
+  let irrNight = textureSampleLevel(iblNightCube,  iblSampler, N, 5.0).rgb;
+  let diffuseIrradiance = (irrDay * dayWeight + irrDusk * duskWeight + irrNight * nightWeight) * wNorm;
+
+  let specDay   = textureSampleLevel(iblDayCube,    iblSampler, R, specMip).rgb;
+  let specDusk  = textureSampleLevel(iblSunsetCube, iblSampler, R, specMip).rgb;
+  let specNight = textureSampleLevel(iblNightCube,  iblSampler, R, specMip).rgb;
+  var prefilteredSpec = (specDay * dayWeight + specDusk * duskWeight + specNight * nightWeight) * wNorm;
+
+  // Dynamic overcast/rain desaturation & horizon specular occlusion (Lagarde/de Rousiers)
+  let overcastDim = mix(1.0, 0.58, clamp(uFrame.weatherParams.x, 0.0, 1.0));
+  prefilteredSpec *= overcastDim;
+  let brdfSample = textureSampleLevel(iblBrdfLut, iblSampler, vec2<f32>(ndotv, roughness), 0.0).rgb;
+  let fRough = max(vec3<f32>(1.0 - roughness), F0) - F0;
+  let kS_ibl = F0 + fRough * pow(1.0 - ndotv, 5.0);
+  let kD_ibl = (vec3<f32>(1.0) - kS_ibl) * (1.0 - metallic);
+  let multiScatter = vec3<f32>(1.0) + F0 * (1.0 / max(brdfSample.b, 0.04) - 1.0);
+  let specAo = clamp(pow(ndotv + texAo, exp2(-16.0 * roughness - 1.0)) - 1.0 + texAo, 0.0, 1.0);
+
+  let iblStrength = max(0.0, uFrame.renderQuality.x);
+  let diffuseIBL  = kD_ibl * albedo * diffuseIrradiance * texAo;
+  let specularIBL = prefilteredSpec * (F0 * brdfSample.r + vec3<f32>(brdfSample.g)) * multiScatter * specAo;
+
+  var lit = (diffuseIBL + specularIBL) * iblStrength;
   lit += cookTorranceDirect(N, V, L, albedo, metallic, roughness, sunLin * 1.85) * shadow;
+
+  // Automotive polyurethane clearcoat layer (mirror mip 0.25 reflection + sharp sun glint)
   if (in.surfaceKind > 9.5 && in.surfaceKind < 10.5) {
-    let clearF = fresnelSchlick(max(dot(N, V), 0.0), vec3<f32>(0.04));
-    lit += envColor * clearF * 0.55;
+    let clearF = fresnelSchlick(ndotv, vec3<f32>(0.04));
+    let ccDay   = textureSampleLevel(iblDayCube,    iblSampler, R, 0.35).rgb;
+    let ccDusk  = textureSampleLevel(iblSunsetCube, iblSampler, R, 0.35).rgb;
+    let ccNight = textureSampleLevel(iblNightCube,  iblSampler, R, 0.35).rgb;
+    let ccEnv = (ccDay * dayWeight + ccDusk * duskWeight + ccNight * nightWeight) * wNorm * overcastDim;
+    lit += ccEnv * clearF * (0.68 * iblStrength * specAo);
     lit += cookTorranceDirect(N, V, L, vec3<f32>(0.04), 0.0, 0.045, sunLin * 1.15) * shadow;
   }
   lit += emissive;
 
-  let lightCount = min(u32(max(uFrame.sunDir.w, 0.0)), 24u);
-  for (var li : u32 = 0u; li < lightCount; li = li + 1u) {
-    let pl = uFrame.pointLights[li];
-    let toLight = pl.posAndRadius.xyz - in.worldPos;
-    let distSq = dot(toLight, toLight);
-    let radius = max(pl.posAndRadius.w, 0.1);
-    if (distSq < radius * radius) {
-      let d = sqrt(distSq);
-      let win = clamp(1.0 - d / radius, 0.0, 1.0);
-      let att = (win * win) / (1.0 + 0.08 * distSq);
-      let pL = toLight / max(d, 0.001);
-      let plLin = srgbToLinear(pl.colorAndIntensity.rgb) * (pl.colorAndIntensity.w * att);
-      lit += cookTorranceDirect(N, V, pL, albedo, metallic, roughness, plLin);
+  // -------------------------------------------------------------------------
+  // 3D Froxel Clustered Local Lighting (Up to 256 Point & Cone Spot Lights)
+  // -------------------------------------------------------------------------
+  if (uFrame.renderQuality.z > 0.5) {
+    let viewPos = (uFrame.viewMatrix * vec4<f32>(in.worldPos, 1.0)).xyz;
+    let viewDepth = max(-viewPos.z, uFrame.clusterZParams.x);
+    if (viewDepth < uFrame.clusterZParams.y) {
+      let screenUv = clamp(in.clipPos.xy * uFrame.screenParams.zw, vec2<f32>(0.0), vec2<f32>(0.9999));
+      let cx = min(15u, u32(floor(screenUv.x * 16.0)));
+      let cy = min(8u,  u32(floor(screenUv.y * 9.0)));
+      let cz = u32(clamp(floor(log(viewDepth) * uFrame.clusterZParams.z + uFrame.clusterZParams.w), 0.0, 15.0));
+      let cIdx = (cz * 9u + cy) * 16u + cx;
+      let cell = sClusterGrid[cIdx];
+      let endIdx = cell.x + cell.y;
+      for (var ii : u32 = cell.x; ii < endIdx; ii = ii + 1u) {
+        let li = sClusterIndices[ii];
+        let cl = sClusterLights[li];
+        let toLight = cl.posAndRadius.xyz - in.worldPos;
+        let distSq = dot(toLight, toLight);
+        let radius = max(cl.posAndRadius.w, 0.1);
+        if (distSq < radius * radius) {
+          let d = sqrt(distSq);
+          let pL = toLight / max(d, 0.001);
+          var spotAtt = 1.0;
+          if (cl.dirAndSpot.w > -1.0) {
+            let cosAngle = dot(-pL, cl.dirAndSpot.xyz);
+            let cosInner = mix(cl.dirAndSpot.w, 1.0, 0.38);
+            spotAtt = smoothstep(cl.dirAndSpot.w, cosInner, cosAngle);
+          }
+          if (spotAtt > 0.002) {
+            let win = clamp(1.0 - d / radius, 0.0, 1.0);
+            let att = (win * win * spotAtt) / (1.0 + 0.075 * distSq);
+            let plLin = srgbToLinear(cl.colorAndIntensity.rgb) * (cl.colorAndIntensity.w * att);
+            lit += cookTorranceDirect(N, V, pL, albedo, metallic, roughness, plLin);
+          }
+        }
+      }
+    }
+  } else {
+    let lightCount = min(u32(max(uFrame.sunDir.w, 0.0)), 24u);
+    for (var li : u32 = 0u; li < lightCount; li = li + 1u) {
+      let pl = uFrame.pointLights[li];
+      let toLight = pl.posAndRadius.xyz - in.worldPos;
+      let distSq = dot(toLight, toLight);
+      let radius = max(pl.posAndRadius.w, 0.1);
+      if (distSq < radius * radius) {
+        let d = sqrt(distSq);
+        let win = clamp(1.0 - d / radius, 0.0, 1.0);
+        let att = (win * win) / (1.0 + 0.08 * distSq);
+        let pL = toLight / max(d, 0.001);
+        let plLin = srgbToLinear(pl.colorAndIntensity.rgb) * (pl.colorAndIntensity.w * att);
+        lit += cookTorranceDirect(N, V, pL, albedo, metallic, roughness, plLin);
+      }
     }
   }
 
-  let dist = length(uFrame.camPos.xyz - in.worldPos);
-  let distFog = 1.0 - exp(-dist * 0.00048);
+  // Physically-motivated Rayleigh + Forward-Mie Aerial Perspective Distance Fog
+  let toFrag = in.worldPos - uFrame.camPos.xyz;
+  let dist = length(toFrag);
+  let viewRay = toFrag / max(dist, 0.001);
+  let fogDensity = mix(0.00046, 0.00135, clamp(uFrame.weatherParams.x * 0.85 + uFrame.sunColor.w * 0.45, 0.0, 1.0));
+  let distFog = 1.0 - exp(-dist * fogDensity);
   let heightAtten = exp(-max(0.0, in.worldPos.y) * 0.018);
-  let fogFactor = clamp(distFog * (0.66 + 0.34 * heightAtten), 0.0, 0.88);
-  lit = mix(lit, fogLin, fogFactor);
+  let fogFactor = clamp(distFog * (0.64 + 0.36 * heightAtten), 0.0, 0.90);
+  let sunInscatter = pow(max(dot(viewRay, L), 0.0), 8.0) * (1.0 - nightFactor * 0.85) * 0.24;
+  let aerialColor = fogLin + sunLin * sunInscatter;
+  lit = mix(lit, aerialColor, fogFactor);
 
   return vec4<f32>(lit, 1.0);
 }

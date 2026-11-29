@@ -181,7 +181,12 @@ void drawSettingsModal(
     if (ImGui::Checkbox("Vertical Sync (VSync - Tear-Free Presentation)", &settings.vsync)) {
       ui.requestApplySettings = true;
     }
-    ImGui::Checkbox("Show Minimal Corner FPS Counter", &settings.showFpsCounter);
+    if (ImGui::Checkbox("Show Minimal Corner FPS Counter", &settings.showFpsCounter)) {
+      ui.requestApplySettings = true;
+    }
+    if (ImGui::Checkbox("Show CPU / GPU Render Pass Profiler Overlay [F3]", &settings.showPassProfiler)) {
+      ui.requestApplySettings = true;
+    }
 
     ImGui::Spacing();
     ImGui::Text("Frame Rate Limit:");
@@ -199,6 +204,8 @@ void drawSettingsModal(
     }
   } else if (ui.settingsTab == 1) {
     // GRAPHICS
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8.0f, 5.0f));
+    ImGui::PushItemWidth(390.0f);
     ImGui::TextColored({0.96f, 0.82f, 0.34f, 1.0f}, "RENDERING QUALITY & POST-PROCESSING");
     const GraphicsPreset presets[4] = {
       GraphicsPreset::Low, GraphicsPreset::Medium, GraphicsPreset::High, GraphicsPreset::Ultra
@@ -207,14 +214,13 @@ void drawSettingsModal(
       if (pi > 0) ImGui::SameLine();
       const bool sel = (settings.graphicsPreset == presets[pi]);
       if (sel) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.18f, 0.54f, 0.76f, 1.0f));
-      if (ImGui::Button(GameSettings::graphicsPresetLabel(presets[pi]), {162.0f, 28.0f})) {
+      if (ImGui::Button(GameSettings::graphicsPresetLabel(presets[pi]), {162.0f, 26.0f})) {
         settings.applyGraphicsPreset(presets[pi]);
         ui.requestApplySettings = true;
       }
       if (sel) ImGui::PopStyleColor();
     }
 
-    ImGui::Spacing();
     if (ImGui::SliderFloat("Field of View (FOV)", &settings.fieldOfViewDeg, 65.0f, 105.0f, "%.0f deg")) {
       ui.requestApplySettings = true;
     }
@@ -236,6 +242,49 @@ void drawSettingsModal(
       settings.graphicsPreset = GraphicsPreset::Custom;
       ui.requestApplySettings = true;
     }
+    float iblPct = settings.iblIntensity * 100.0f;
+    if (ImGui::SliderFloat("HDR Split-Sum IBL & Clearcoat", &iblPct, 0.0f, 160.0f, "%.0f%%")) {
+      settings.iblIntensity = iblPct * 0.01f;
+      settings.graphicsPreset = GraphicsPreset::Custom;
+      ui.requestApplySettings = true;
+    }
+    float volPct = settings.volumetricFogIntensity * 100.0f;
+    if (ImGui::SliderFloat("Volumetric Fog & Light Shafts", &volPct, 0.0f, 180.0f, "%.0f%%")) {
+      settings.volumetricFogIntensity = volPct * 0.01f;
+      settings.graphicsPreset = GraphicsPreset::Custom;
+      ui.requestApplySettings = true;
+    }
+    ImGui::PopItemWidth();
+
+    ImGui::Text("Directional Cascaded Shadow Filtering:");
+    static const char* kShadowLabels[4] = {
+      "Low (4-Tap)", "Med (8-Tap)", "High (16-Tap Vogel)", "Ultra (16-Tap + Seam)"
+    };
+    for (int sq = 0; sq < 4; ++sq) {
+      if (sq > 0) ImGui::SameLine();
+      const bool selSq = (settings.shadowQuality == sq);
+      if (selSq) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.18f, 0.54f, 0.76f, 1.0f));
+      if (ImGui::Button(kShadowLabels[sq], {162.0f, 24.0f})) {
+        settings.shadowQuality = sq;
+        settings.graphicsPreset = GraphicsPreset::Custom;
+        ui.requestApplySettings = true;
+      }
+      if (selSq) ImGui::PopStyleColor();
+    }
+
+    if (ImGui::Checkbox("1x SMAA Subpixel Morphological Anti-Aliasing", &settings.smaaEnabled)) {
+      settings.graphicsPreset = GraphicsPreset::Custom;
+      ui.requestApplySettings = true;
+    }
+    ImGui::SameLine(368.0f);
+    if (ImGui::Checkbox("Live Pass Profiler [F3]", &settings.showPassProfiler)) {
+      ui.requestApplySettings = true;
+    }
+    if (ImGui::Checkbox("3D Clustered 256-Light Forward Shading (Streetlights, Headlights & Sirens)", &settings.clusteredLightingEnabled)) {
+      settings.graphicsPreset = GraphicsPreset::Custom;
+      ui.requestApplySettings = true;
+    }
+    ImGui::PopStyleVar();
   } else if (ui.settingsTab == 2) {
     // CONTROLS & CAMERA
     ImGui::TextColored({0.96f, 0.82f, 0.34f, 1.0f}, "MOUSE AIMING & CAMERA PREFERENCES");
@@ -570,6 +619,72 @@ void drawWestgateHud(
     std::snprintf(fpsTxt, sizeof(fpsTxt), "%.0f FPS", fps);
     bgDraw->AddRectFilled({12.0f, 10.0f}, {84.0f, 30.0f}, IM_COL32(8, 12, 18, 185), 3.0f);
     bgDraw->AddText(fMono, fMono->LegacySize, {20.0f, 13.0f}, IM_COL32(110, 242, 162, 240), fpsTxt);
+  }
+
+  // Built-in Live CPU & Hardware WebGPU Pass Profiler Overlay ([F3] or Graphics Settings)
+  if (settings.showPassProfiler) {
+    const auto& rt = telemetry;
+    ImFont* fMono = ui.fonts.mono ? ui.fonts.mono : ImGui::GetFont();
+    const float px = 12.0f;
+    const float py = settings.showFpsCounter ? 36.0f : 12.0f;
+    const float pw = 414.0f;
+    const float ph = rt.gpuTimestampsSupported ? 298.0f : 196.0f;
+    bgDraw->AddRectFilled({px, py}, {px + pw, py + ph}, IM_COL32(8, 12, 18, 224), 6.0f);
+    bgDraw->AddRect({px, py}, {px + pw, py + ph}, IM_COL32(72, 164, 228, 165), 6.0f, 0, 1.2f);
+
+    float cy = py + 8.0f;
+    char line[160];
+    const float frameMs = (fps > 0.1f) ? (1000.0f / fps) : 0.0f;
+    std::snprintf(line, sizeof(line), "WESTGATE WEBGPU PASS PROFILER [F3]  %.1f FPS (%.2f ms)", fps, frameMs);
+    bgDraw->AddText(fMono, fMono->LegacySize, {px + 10.0f, cy}, IM_COL32(110, 226, 255, 255), line);
+    cy += 17.0f;
+
+    std::snprintf(
+      line, sizeof(line),
+      "SMAA:%s  Clustered:%u/256 (Froxels:%u Max:%u)  CSM:Q%d",
+      rt.smaaActive ? "ON" : "OFF",
+      rt.activeClusteredLights,
+      rt.populatedClusters,
+      rt.maxLightsInFroxel,
+      rt.shadowQuality
+    );
+    bgDraw->AddText(fMono, fMono->LegacySize, {px + 10.0f, cy}, IM_COL32(198, 214, 232, 235), line);
+    cy += 18.0f;
+
+    auto drawStatBar = [&](const char* label, float msVal, ImU32 barCol) {
+      std::snprintf(line, sizeof(line), "%-19s %6.2f ms", label, msVal);
+      bgDraw->AddText(fMono, fMono->LegacySize, {px + 10.0f, cy}, IM_COL32(228, 235, 244, 245), line);
+      const float bx = px + 252.0f;
+      const float bw = 148.0f;
+      const float fill = std::clamp(msVal / 8.0f, 0.0f, 1.0f) * bw;
+      bgDraw->AddRectFilled({bx, cy + 3.0f}, {bx + bw, cy + 11.0f}, IM_COL32(26, 34, 46, 220), 2.0f);
+      if (fill > 0.5f) {
+        bgDraw->AddRectFilled({bx, cy + 3.0f}, {bx + fill, cy + 11.0f}, barCol, 2.0f);
+      }
+      cy += 15.0f;
+    };
+
+    bgDraw->AddText(fMono, fMono->LegacySize, {px + 10.0f, cy}, IM_COL32(246, 206, 98, 245), "CPU RENDER ENCODE STAGES");
+    cy += 15.0f;
+    drawStatBar("Cull + Cluster3D", rt.cpuCullClusterMs, IM_COL32(92, 198, 250, 235));
+    drawStatBar("CSM Shadow Pass", rt.cpuShadowEncodeMs, IM_COL32(118, 172, 250, 235));
+    drawStatBar("Forward PBR+IBL", rt.cpuForwardEncodeMs, IM_COL32(94, 232, 168, 235));
+    drawStatBar("VolFog+Post+SMAA", rt.cpuPostSmaaEncodeMs, IM_COL32(244, 184, 92, 235));
+    drawStatBar("Submit + Total", rt.cpuRenderTotalMs, IM_COL32(248, 128, 112, 235));
+
+    cy += 4.0f;
+    if (rt.gpuTimestampsSupported) {
+      bgDraw->AddText(fMono, fMono->LegacySize, {px + 10.0f, cy}, IM_COL32(132, 244, 176, 245), "GPU HARDWARE TIMESTAMP PASSES");
+      cy += 15.0f;
+      drawStatBar("GPU Shadow Near+Far", rt.gpuShadowMs, IM_COL32(118, 172, 250, 235));
+      drawStatBar("GPU Forward PBR+IBL", rt.gpuForwardMs, IM_COL32(94, 232, 168, 235));
+      drawStatBar("GPU SSAO + VolFog", rt.gpuSsaoMs + rt.gpuVolFogMs, IM_COL32(168, 142, 252, 235));
+      drawStatBar("GPU Bloom + Tonemap", rt.gpuBloomMs + rt.gpuCompositeMs, IM_COL32(244, 184, 92, 235));
+      drawStatBar("GPU 1x SMAA (3-Pass)", rt.gpuSmaaMs, IM_COL32(92, 224, 238, 235));
+      drawStatBar("GPU Frame Total", rt.gpuTotalMs, IM_COL32(252, 124, 114, 245));
+    } else {
+      bgDraw->AddText(fMono, fMono->LegacySize, {px + 10.0f, cy}, IM_COL32(162, 176, 194, 215), "GPU Timestamps: Adapter CPU-only fallback");
+    }
   }
 
   // Full-Screen Topographic & Bathymetric Satellite Map [M] (accessible from In-Game, Pause & Main Menu!)

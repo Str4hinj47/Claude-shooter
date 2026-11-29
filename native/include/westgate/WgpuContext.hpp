@@ -37,6 +37,7 @@ class WgpuContext {
   uint32_t width() const { return width_; }
   uint32_t height() const { return height_; }
   const std::string& adapterName() const { return adapterName_; }
+  bool supportsTimestampQuery() const { return supportsTimestampQuery_; }
 
  private:
   void recreateDepthBuffer();
@@ -55,6 +56,7 @@ class WgpuContext {
   uint32_t width_ = 1280;
   uint32_t height_ = 720;
   bool vsync_ = true;
+  bool supportsTimestampQuery_ = false;
   std::string adapterName_ = "Unknown GPU";
 };
 

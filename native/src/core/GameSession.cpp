@@ -6333,7 +6333,7 @@ std::vector<WorldMarkerBox> GameSession::gatherWorldMarkers(float elapsedSec) co
 
 std::vector<DynamicPointLight> GameSession::gatherDynamicLights(const WorldData& world, const PlayerController& player, float elapsedSec) const {
   std::vector<DynamicPointLight> lights;
-  lights.reserve(24);
+  lights.reserve(256);
 
   if (gunsmithOpen_) {
     const glm::vec3 anchor = gunsmithAnchorPos(player) + gunsmithTargetOffset_;
@@ -6347,75 +6347,141 @@ std::vector<DynamicPointLight> GameSession::gatherDynamicLights(const WorldData&
   }
 
   const SkyLightingState sky = skyLighting();
+  const glm::vec3 focusPos = cameraPosition(player);
   const float pitY = world.heightfield.sampleHeight(world.fightPitPos.x, world.fightPitPos.z);
 
   // 1. Iron Pit overhead floodlights (4 corners)
-  const float floodIntensity = 1.15f + sky.nightFactor * 0.95f;
-  const glm::vec2 floodCorners[4] = {{-4.8f, -4.8f}, {4.8f, -4.8f}, {-4.8f, 4.8f}, {4.8f, 4.8f}};
-  for (const auto& c : floodCorners) {
-    lights.push_back({{world.fightPitPos.x + c.x, pitY + 5.8f, world.fightPitPos.z + c.y}, 22.0f, {0.98f, 0.93f, 0.84f}, floodIntensity});
-  }
+  if (glm::distance(glm::vec2(focusPos.x, focusPos.z), glm::vec2(world.fightPitPos.x, world.fightPitPos.z)) < 220.0f) {
+    const float floodIntensity = 1.15f + sky.nightFactor * 0.95f;
+    const glm::vec2 floodCorners[4] = {{-4.8f, -4.8f}, {4.8f, -4.8f}, {-4.8f, 4.8f}, {4.8f, 4.8f}};
+    for (const auto& c : floodCorners) {
+      lights.push_back({
+        {world.fightPitPos.x + c.x, pitY + 5.8f, world.fightPitPos.z + c.y},
+        22.0f,
+        {0.98f, 0.93f, 0.84f},
+        floodIntensity,
+        glm::normalize(glm::vec3(-c.x * 0.12f, -1.0f, -c.y * 0.12f)),
+        0.35f
+      });
+    }
 
-  // 2. Iron Pit flickering fire-drum braziers + Viktor's green bookmaker desk lamp
-  const float flickerA = 0.85f + 0.25f * std::sin(elapsedSec * 14.3f) + 0.15f * std::cos(elapsedSec * 23.1f);
-  const float flickerB = 0.85f + 0.25f * std::cos(elapsedSec * 12.7f) + 0.15f * std::sin(elapsedSec * 19.8f);
-  lights.push_back({{world.fightPitPos.x - 6.8f, pitY + 1.45f, world.fightPitPos.z - 6.8f}, 14.0f, {1.0f, 0.45f, 0.12f}, 2.1f * flickerA});
-  lights.push_back({{world.fightPitPos.x + 6.8f, pitY + 1.45f, world.fightPitPos.z + 6.8f}, 14.0f, {1.0f, 0.48f, 0.14f}, 2.1f * flickerB});
-  lights.push_back({{world.fightPitPos.x + 9.2f, pitY + 1.85f, world.fightPitPos.z - 2.6f}, 9.5f, {0.22f, 0.96f, 0.50f}, 1.55f});
+    // 2. Iron Pit flickering fire-drum braziers + Viktor's green bookmaker desk lamp
+    const float flickerA = 0.85f + 0.25f * std::sin(elapsedSec * 14.3f) + 0.15f * std::cos(elapsedSec * 23.1f);
+    const float flickerB = 0.85f + 0.25f * std::cos(elapsedSec * 12.7f) + 0.15f * std::sin(elapsedSec * 19.8f);
+    lights.push_back({{world.fightPitPos.x - 6.8f, pitY + 1.45f, world.fightPitPos.z - 6.8f}, 14.0f, {1.0f, 0.45f, 0.12f}, 2.1f * flickerA});
+    lights.push_back({{world.fightPitPos.x + 6.8f, pitY + 1.45f, world.fightPitPos.z + 6.8f}, 14.0f, {1.0f, 0.48f, 0.14f}, 2.1f * flickerB});
+    lights.push_back({{world.fightPitPos.x + 9.2f, pitY + 1.85f, world.fightPitPos.z - 2.6f}, 9.5f, {0.22f, 0.96f, 0.50f}, 1.55f});
+  }
 
   // 3. Muzzle flash + HDR Explosion/Blast dynamic point lights
   if (muzzleFlashTimer_ > 0.0f) {
     lights.push_back({muzzleFlashPos_, 16.0f, {1.0f, 0.78f, 0.35f}, 4.5f});
   }
   for (const auto& vl : vfx_.activeLights()) {
-    if (lights.size() >= 22) break;
+    if (lights.size() >= 250) break;
     lights.push_back({vl.position, vl.radius, vl.color, vl.intensity});
   }
 
-  // 4. Active vehicle headlights & police cruiser red/blue strobe lights
+  // 4. Clustered Vehicle Lighting: Player & AI Spot Headlights + Brake Pools + Emergency Strobes
   const float strobe = std::sin(elapsedSec * 18.0f);
+  const bool headlightsWeatherActive = (sky.nightFactor > 0.12f || sky.rainIntensity > 0.25f);
   for (const auto& v : vehicles_) {
-    if (lights.size() >= 22) break;
+    if (v.destroyed || lights.size() >= 245) continue;
+    const float distXZ = glm::distance(glm::vec2(v.pos.x, v.pos.z), glm::vec2(focusPos.x, focusPos.z));
+    if (distXZ > 195.0f) continue;
+
+    const VehicleSpec& sp = vehicleSpec(v.kind);
     const glm::vec3 fwd(std::sin(v.yawRad), 0.0f, std::cos(v.yawRad));
-    if (v.occupiedByPlayer && sky.nightFactor > 0.15f) {
-      lights.push_back({v.pos + fwd * 3.8f + glm::vec3(0.0f, 0.85f, 0.0f), 26.0f, {0.96f, 0.94f, 0.82f}, 2.2f});
-    } else if (v.isPolicePursuit || (v.kind == VehicleModelKind::PoliceCruiser && wantedStars_ > 0)) {
+    const glm::vec3 beamDir = glm::normalize(fwd + glm::vec3(0.0f, -0.14f, 0.0f));
+    const bool vehLightsOn = v.occupiedByPlayer
+      ? (v.headlightsOn || headlightsWeatherActive)
+      : (v.headlightsOn || (headlightsWeatherActive && (v.isAmbientTraffic || v.isPolicePursuit)));
+
+    if (vehLightsOn && !sp.isBoat && v.damage.frontCrush < 0.38f) {
+      const float range = v.occupiedByPlayer ? 36.0f : 24.0f;
+      const float inten = v.occupiedByPlayer ? 3.2f : 1.75f;
+      lights.push_back({
+        v.pos + fwd * (sp.length * 0.50f + 0.35f) + glm::vec3(0.0f, 0.78f, 0.0f),
+        range,
+        {0.97f, 0.95f, 0.86f},
+        inten,
+        beamDir,
+        0.72f
+      });
+    }
+    if ((v.braking || vehLightsOn) && !sp.isBoat && !sp.isAircraft && distXZ < 95.0f && v.damage.rearCrush < 0.38f) {
+      lights.push_back({
+        v.pos - fwd * (sp.length * 0.50f + 0.25f) + glm::vec3(0.0f, 0.72f, 0.0f),
+        v.braking ? 9.5f : 5.5f,
+        {1.0f, 0.10f, 0.08f},
+        v.braking ? 1.55f : (0.55f * sky.nightFactor)
+      });
+    }
+    if (v.isPolicePursuit || ((v.kind == VehicleModelKind::PoliceCruiser || v.kind == VehicleModelKind::Ambulance || v.kind == VehicleModelKind::Firetruck) && wantedStars_ > 0)) {
       const bool redPhase = strobe >= 0.0f;
       lights.push_back({
-        v.pos + glm::vec3(0.0f, 2.0f, 0.0f),
-        20.0f,
-        redPhase ? glm::vec3(1.0f, 0.12f, 0.12f) : glm::vec3(0.14f, 0.36f, 1.0f),
-        2.6f,
+        v.pos + glm::vec3(0.0f, sp.height + 0.35f, 0.0f),
+        22.0f,
+        redPhase ? glm::vec3(1.0f, 0.12f, 0.12f) : glm::vec3(0.14f, 0.38f, 1.0f),
+        2.85f
       });
     }
   }
 
-  // 5. Nearest night streetlamps around player
-  if (sky.nightFactor > 0.15f) {
-    const glm::vec3 pPos = player.position();
+  // 5. Clustered City Streetlights & Traffic Signal Colored Roadway Pools (up to 215m radius!)
+  if (sky.nightFactor > 0.10f || sky.rainIntensity > 0.35f) {
+    const float lampScale = std::max(sky.nightFactor, sky.rainIntensity * 0.45f);
     for (const auto& prop : world.props) {
-      if (lights.size() >= 24) break;
-      if (prop.proto != "streetlamp") continue;
-      if (glm::distance(glm::vec2(prop.pos.x, prop.pos.z), glm::vec2(pPos.x, pPos.z)) < 85.0f) {
-        lights.push_back({prop.pos + glm::vec3(0.0f, 5.2f, 0.0f), 19.0f, {1.0f, 0.82f, 0.52f}, 1.45f * sky.nightFactor});
+      if (lights.size() >= 238) break;
+      const float dXZ = glm::distance(glm::vec2(prop.pos.x, prop.pos.z), glm::vec2(focusPos.x, focusPos.z));
+      if (dXZ > 215.0f) continue;
+
+      if (prop.proto == "streetlight" || prop.proto == "streetlamp") {
+        const float s = std::max(0.5f, prop.scale);
+        const glm::vec3 armFwd(std::sin(prop.ry), 0.0f, std::cos(prop.ry));
+        lights.push_back({
+          prop.pos + glm::vec3(0.0f, 5.4f * s, 0.0f) + armFwd * (1.1f * s),
+          23.0f,
+          {1.0f, 0.83f, 0.54f},
+          1.65f * lampScale,
+          glm::normalize(glm::vec3(armFwd.x * 0.15f, -1.0f, armFwd.z * 0.15f)),
+          0.22f
+        });
+      } else if (prop.proto == "traffic_light" && dXZ < 125.0f) {
+        const float phase = std::fmod(elapsedSec + std::abs(prop.pos.x * 0.03f + prop.pos.z * 0.05f), 16.0f);
+        const glm::vec3 sigCol = (phase < 7.0f)
+          ? glm::vec3(0.14f, 0.96f, 0.38f)
+          : (phase < 9.0f ? glm::vec3(1.0f, 0.72f, 0.12f) : glm::vec3(1.0f, 0.14f, 0.12f));
+        lights.push_back({
+          prop.pos + glm::vec3(0.0f, 4.6f * std::max(0.5f, prop.scale), 0.0f),
+          12.0f,
+          sigCol,
+          0.95f * lampScale
+        });
       }
     }
   }
 
-  // 5b. Night Guard & Police Tactical Flashlights
+  // 5b. Night Guard & Police Tactical Flashlights (Directional Cone Spotlights)
   if (sky.nightFactor > 0.20f) {
-    const glm::vec3 pPos = player.position();
     for (const auto& n : npcs_) {
-      if (lights.size() >= 24) break;
+      if (lights.size() >= 246) break;
       if (!n.alive || (!n.isContractGuard && !n.isPolice)) continue;
-      if (glm::distance(glm::vec2(n.pos.x, n.pos.z), glm::vec2(pPos.x, pPos.z)) < 55.0f) {
-        const glm::vec3 fwd(std::sin(n.yawRad), -0.10f, std::cos(n.yawRad));
-        lights.push_back({n.pos + glm::vec3(0.0f, 1.38f, 0.0f) + fwd * 3.4f, 13.5f, {0.92f, 0.96f, 1.0f}, 1.75f * sky.nightFactor});
+      if (glm::distance(glm::vec2(n.pos.x, n.pos.z), glm::vec2(focusPos.x, focusPos.z)) < 75.0f) {
+        const glm::vec3 fwd = glm::normalize(glm::vec3(std::sin(n.yawRad), -0.12f, std::cos(n.yawRad)));
+        lights.push_back({
+          n.pos + glm::vec3(0.0f, 1.38f, 0.0f) + fwd * 0.55f,
+          18.0f,
+          {0.92f, 0.96f, 1.0f},
+          2.10f * sky.nightFactor,
+          fwd,
+          0.76f
+        });
       }
     }
   }
 
-  // 6. Walk-in Interior Warm Overhead Lights (Safehouse, 24/7 Mart, Customs Garage, Iron Pit Armory)
+  // 6. Walk-in Interior & Neon Commercial Storefront Lights (Safehouse, 24/7 Mart, Customs, Armory,Boutiques)
   const glm::vec2 interiors[4] = {
     {world.spawnPos.x - 13.0f, world.spawnPos.z - 11.0f},
     {-38.0f, -125.0f},
@@ -6423,9 +6489,10 @@ std::vector<DynamicPointLight> GameSession::gatherDynamicLights(const WorldData&
     {704.0f, 108.0f},
   };
   for (const auto& ir : interiors) {
-    if (lights.size() >= 24) break;
+    if (lights.size() >= 250) break;
+    if (glm::distance(glm::vec2(ir.x, ir.y), glm::vec2(focusPos.x, focusPos.z)) > 160.0f) continue;
     const float gy = world.heightfield.sampleHeight(ir.x, ir.y);
-    lights.push_back({{ir.x, gy + 3.0f, ir.y}, 11.0f, {1.0f, 0.86f, 0.64f}, 1.35f});
+    lights.push_back({{ir.x, gy + 3.0f, ir.y}, 13.0f, {1.0f, 0.86f, 0.64f}, 1.45f});
   }
 
   appendCampaignLights(elapsedSec, lights);

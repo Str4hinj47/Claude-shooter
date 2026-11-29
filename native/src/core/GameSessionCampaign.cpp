@@ -1539,11 +1539,11 @@ void GameSession::appendCampaignMarkers(float elapsedSec, std::vector<WorldMarke
 void GameSession::appendCampaignLights(float /*elapsedSec*/, std::vector<DynamicPointLight>& out) const {
   if (activeMission_.active) {
     for (const auto& it : activeMission_.interactables) {
-      if (it.completed || out.size() >= 22) continue;
+      if (it.completed || out.size() >= 252) continue;
       out.push_back({it.pos + glm::vec3(0.0f, 1.3f, 0.0f), 7.5f, {0.22f, 0.85f, 1.0f}, 1.4f});
     }
     for (const auto& mz : activeMission_.mortarZones) {
-      if (out.size() >= 23) break;
+      if (out.size() >= 254) break;
       out.push_back({mz.pos + glm::vec3(0.0f, 1.0f, 0.0f), 9.0f, {1.0f, 0.20f, 0.10f}, 2.4f});
     }
   }

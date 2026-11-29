@@ -3,6 +3,7 @@
 #include "westgate/EngineTypes.hpp"
 #include "westgate/GameSession.hpp"
 #include "westgate/GltfAssetLoader.hpp"
+#include "westgate/IblAndClusterSystem.hpp"
 #include "westgate/PhysicsWorld.hpp"
 #include "westgate/WeaponSystem3D.hpp"
 #include "westgate/WgpuContext.hpp"
@@ -32,6 +33,33 @@ struct RenderTelemetry {
   uint32_t terrainTriangles = 0;
   uint32_t activePointLights = 0;
   uint32_t dynamicPhysicsProps = 0;
+
+  // Clustered local lighting & froxel diagnostics
+  uint32_t activeClusteredLights = 0;
+  uint32_t populatedClusters = 0;
+  uint32_t maxLightsInFroxel = 0;
+  bool smaaActive = true;
+  bool clusteredActive = true;
+  int shadowQuality = 2;
+
+  // CPU per-stage timing (ms, EMA smoothed)
+  float cpuCullClusterMs = 0.0f;
+  float cpuShadowEncodeMs = 0.0f;
+  float cpuForwardEncodeMs = 0.0f;
+  float cpuPostSmaaEncodeMs = 0.0f;
+  float cpuSubmitMs = 0.0f;
+  float cpuRenderTotalMs = 0.0f;
+
+  // Hardware WebGPU Timestamp Query pass timing (ms, EMA smoothed when adapter supports TimestampQuery)
+  bool gpuTimestampsSupported = false;
+  float gpuShadowMs = 0.0f;
+  float gpuForwardMs = 0.0f;
+  float gpuSsaoMs = 0.0f;
+  float gpuVolFogMs = 0.0f;
+  float gpuBloomMs = 0.0f;
+  float gpuCompositeMs = 0.0f;
+  float gpuSmaaMs = 0.0f;
+  float gpuTotalMs = 0.0f;
 };
 
 struct InstanceAttrib {
@@ -137,6 +165,19 @@ public:
     bloomIntensity_ = bloomIntensity;
     ssaoStrength_ = ssaoStrength;
   }
+  void setAdvancedGraphicsParams(
+    bool smaaEnabled,
+    float iblIntensity,
+    int shadowQuality,
+    bool clusteredLighting,
+    float volumetricFogIntensity
+  ) {
+    smaaEnabled_ = smaaEnabled;
+    iblIntensity_ = iblIntensity;
+    shadowQuality_ = shadowQuality;
+    clusteredLightingEnabled_ = clusteredLighting;
+    volumetricFogIntensity_ = volumetricFogIntensity;
+  }
   void rebuildProtagonistMesh(WgpuContext& ctx, const GltfModel& model);
 
 private:
@@ -146,21 +187,26 @@ private:
   };
 
   struct alignas(16) FrameUniforms {
+    glm::mat4 viewMatrix;
     glm::mat4 viewProj;
     glm::mat4 invViewProj;
     glm::mat4 lightViewProjNear;
     glm::mat4 lightViewProjFar;
     glm::vec4 camPos;
-    glm::vec4 sunDir;        // w = pointLightCount
-    glm::vec4 sunColor;
-    glm::vec4 fogColor;      // w = nightFactor
-    glm::vec4 weatherParams; // x = rainIntensity, y = wetness, z = lightningFlash, w = nearSplit
+    glm::vec4 sunDir;         // w = fallbackPointLightCount
+    glm::vec4 sunColor;       // w = snowCover
+    glm::vec4 fogColor;       // w = nightFactor
+    glm::vec4 weatherParams;  // x = rainIntensity, y = wetness, z = lightningFlash, w = nearSplit
+    glm::vec4 renderQuality;  // x = iblIntensity, y = shadowQuality, z = clusteredEnabled, w = volFogIntensity
+    glm::vec4 clusterZParams; // x = zNear, y = zFar, z = logScale, w = logBias
+    glm::vec4 screenParams;   // x = width, y = height, z = 1/width, w = 1/height
     std::array<GpuPointLight, kMaxPointLights> pointLights;
   };
 
   struct alignas(16) PostUniforms {
-    glm::vec4 screenSize; // x = width, y = height, z = bloomThreshold, w = bloomIntensity
-    glm::vec4 projParams; // x = near, y = far, z = ssaoRadius, w = ssaoStrength
+    glm::vec4 screenSize;  // x = width, y = height, z = bloomThreshold, w = bloomIntensity
+    glm::vec4 projParams;  // x = near, y = far, z = ssaoRadius, w = ssaoStrength
+    glm::vec4 extraParams; // x = volFogIntensity, y = smaaThreshold, z = 1/width, w = 1/height
   };
 
   struct alignas(16) SkinUniforms {
@@ -305,8 +351,18 @@ private:
   );
   void ensureOffscreenTargets(WgpuContext& ctx);
   void releaseOffscreenTargets();
-  WGPUBindGroup createPostBindGroup(WgpuContext& ctx, WGPUTextureView texA, WGPUTextureView texB, WGPUTextureView depthView, WGPUTextureView ssaoView);
+  WGPUBindGroup createPostBindGroup(
+    WgpuContext& ctx,
+    WGPUTextureView texA,
+    WGPUTextureView texB,
+    WGPUTextureView depthView,
+    WGPUTextureView ssaoView,
+    WGPUTextureView volFogView
+  );
   void initWorldSurfaceTextures(WgpuContext& ctx, const std::string& assetsRoot);
+  void initIblAndClusterResources(WgpuContext& ctx);
+  void initGpuTimestampResources(WgpuContext& ctx);
+  void pollGpuTimestamps(WgpuContext& ctx);
   void initVfxResources(WgpuContext& ctx, const std::string& assetsRoot);
 
   WGPUShaderModule shader_ = nullptr;
@@ -326,6 +382,7 @@ private:
   WGPUPipelineLayout shadowSkinnedPipeLayout_ = nullptr;
   WGPUPipelineLayout scenePipeLayout_ = nullptr;
   WGPUPipelineLayout postPipeLayout_ = nullptr;
+  WGPUPipelineLayout volFogPipeLayout_ = nullptr;
   WGPUPipelineLayout vfxPipeLayout_ = nullptr;
 
   WGPURenderPipeline shadowTerrainNearPipeline_ = nullptr;
@@ -347,10 +404,15 @@ private:
   WGPURenderPipeline skinnedPipeline_ = nullptr;
 
   WGPURenderPipeline ssaoPipeline_ = nullptr;
+  WGPURenderPipeline volFogPipeline_ = nullptr;
   WGPURenderPipeline bloomThreshPipeline_ = nullptr;
   WGPURenderPipeline bloomBlurHPipeline_ = nullptr;
   WGPURenderPipeline bloomBlurVPipeline_ = nullptr;
   WGPURenderPipeline compositePipeline_ = nullptr;
+  WGPURenderPipeline compositeLdrPipeline_ = nullptr;
+  WGPURenderPipeline smaaEdgesPipeline_ = nullptr;
+  WGPURenderPipeline smaaWeightsPipeline_ = nullptr;
+  WGPURenderPipeline smaaResolvePipeline_ = nullptr;
 
   WGPUTexture shadowTex_ = nullptr;
   WGPUTextureView shadowLayerViews_[2] = {nullptr, nullptr};
@@ -361,6 +423,25 @@ private:
   GpuTextureBinding defaultWhiteTex_{};
   GpuTextureBinding defaultFlatNormalTex_{};
 
+  // Prefiltered HDR Split-Sum IBL Cubemaps (Day, Golden Dusk, Neon Night) + BRDF LUT + Clustered Light Buffers
+  std::array<WGPUTexture, 3> iblCubeTex_{nullptr, nullptr, nullptr};
+  std::array<WGPUTextureView, 3> iblCubeViews_{nullptr, nullptr, nullptr};
+  WGPUTexture iblBrdfLutTex_ = nullptr;
+  WGPUTextureView iblBrdfLutView_ = nullptr;
+  WGPUSampler iblSampler_ = nullptr;
+  WGPUBuffer clusterLightsBuf_ = nullptr;
+  WGPUBuffer clusterGridBuf_ = nullptr;
+  WGPUBuffer clusterIndicesBuf_ = nullptr;
+  ClusteredLightFrameData clusterFrameData_{};
+
+  // Hardware GPU Timestamp Query Profiler (24 timestamps across Shadow/Forward/SSAO/VolFog/Bloom/Composite/SMAA)
+  static constexpr uint32_t kGpuTimestampCount = 24;
+  WGPUQuerySet gpuQuerySet_ = nullptr;
+  WGPUBuffer gpuQueryResolveBuf_ = nullptr;
+  WGPUBuffer gpuQueryReadBuf_[2] = {nullptr, nullptr};
+  int gpuQueryReadState_[2] = {0, 0}; // 0 = Idle, 1 = Mapping, 2 = MappedReady
+  uint32_t gpuQueryWriteSlot_ = 0;
+
   uint32_t offscreenW_ = 0;
   uint32_t offscreenH_ = 0;
   WGPUTextureView boundDepthView_ = nullptr;
@@ -368,16 +449,28 @@ private:
   WGPUTextureView hdrView_ = nullptr;
   WGPUTexture ssaoTex_ = nullptr;
   WGPUTextureView ssaoView_ = nullptr;
+  WGPUTexture volFogTex_ = nullptr;
+  WGPUTextureView volFogView_ = nullptr;
   WGPUTexture bloomTexA_ = nullptr;
   WGPUTextureView bloomViewA_ = nullptr;
   WGPUTexture bloomTexB_ = nullptr;
   WGPUTextureView bloomViewB_ = nullptr;
+  WGPUTexture ldrTex_ = nullptr;
+  WGPUTextureView ldrView_ = nullptr;
+  WGPUTexture smaaEdgesTex_ = nullptr;
+  WGPUTextureView smaaEdgesView_ = nullptr;
+  WGPUTexture smaaBlendTex_ = nullptr;
+  WGPUTextureView smaaBlendView_ = nullptr;
   WGPUBuffer postUbo_ = nullptr;
   WGPUBindGroup postBgSSAO_ = nullptr;
+  WGPUBindGroup postBgVolFog_ = nullptr;
   WGPUBindGroup postBgThresh_ = nullptr;
   WGPUBindGroup postBgBlurH_ = nullptr;
   WGPUBindGroup postBgBlurV_ = nullptr;
   WGPUBindGroup postBgComposite_ = nullptr;
+  WGPUBindGroup postBgSmaaEdges_ = nullptr;
+  WGPUBindGroup postBgSmaaWeights_ = nullptr;
+  WGPUBindGroup postBgSmaaResolve_ = nullptr;
 
   WGPUBuffer frameUbo_ = nullptr;
   std::array<SkinSlot, kMaxSkinSlots> skinSlots_{};
@@ -464,6 +557,11 @@ private:
   RenderTelemetry telemetry_;
   float bloomIntensity_ = 0.26f;
   float ssaoStrength_ = 0.72f;
+  bool smaaEnabled_ = true;
+  float iblIntensity_ = 1.00f;
+  int shadowQuality_ = 2;
+  bool clusteredLightingEnabled_ = true;
+  float volumetricFogIntensity_ = 0.85f;
 };
 
 } // namespace westgate

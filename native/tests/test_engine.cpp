@@ -5,6 +5,7 @@
 #include "westgate/GameSession.hpp"
 #include "westgate/GameSettings.hpp"
 #include "westgate/GltfAssetLoader.hpp"
+#include "westgate/IblAndClusterSystem.hpp"
 #include "westgate/PhysicsWorld.hpp"
 #include "westgate/PlayerController.hpp"
 #include "westgate/WeaponSystem3D.hpp"
@@ -2841,6 +2842,121 @@ int main() {
     std::printf("[PASS] Hitboxes & Planted Suspension: CarSolid(dist=%.2fm)=OK, ClimbHood(y=+%.2fm)=OK, GymRing(y=+%.2fm)=OK, MaxSuspRoll=%.2f deg, MaxSuspPitch=%.2f deg\n",
                 finalSideDist, pHb.position().y - parkedCar.pos.y, ringDeckHit.position.y - gymY,
                 glm::degrees(peakSuspRoll), glm::degrees(peakSuspPitch));
+  }
+
+  // 35. WebGPU Visual Upgrades: Split-Sum HDR IBL + Multi-Scatter BRDF LUT + 256-Light 3D Froxel Clustering + Settings v2
+  {
+    // 1. Verify Split-Sum HDR Cubemap Baking (Day / Dusk / Night) + 128x128 Multi-Scatter BRDF LUT
+    const westgate::BakedIblResources ibl = westgate::bakeWestgateIblResources();
+    WG_CHECK(ibl.brdfLutRgba16f.size() == westgate::kIblBrdfLutSize * westgate::kIblBrdfLutSize * 4u);
+    for (size_t pi = 0; pi < 3; ++pi) {
+      for (uint32_t m = 0; m < westgate::kIblCubeMipCount; ++m) {
+        const uint32_t sz = std::max(1u, westgate::kIblCubeBaseSize >> m);
+        WG_CHECK(ibl.envProbes[pi][m].size == sz);
+        WG_CHECK(ibl.envProbes[pi][m].rgba16f.size() == static_cast<size_t>(sz) * sz * 6u * 4u);
+      }
+    }
+
+    auto avgProbeEnergy = [&](size_t probeIdx, uint32_t mip, bool& allFiniteNonNeg) -> glm::vec3 {
+      const auto& halfs = ibl.envProbes[probeIdx][mip].rgba16f;
+      glm::vec3 sum(0.0f);
+      size_t cnt = 0;
+      allFiniteNonNeg = true;
+      for (size_t idx = 0; idx + 3 < halfs.size(); idx += 4) {
+        const float r = westgate::half16ToFloat32(halfs[idx + 0]);
+        const float g = westgate::half16ToFloat32(halfs[idx + 1]);
+        const float b = westgate::half16ToFloat32(halfs[idx + 2]);
+        if (!std::isfinite(r) || !std::isfinite(g) || !std::isfinite(b) || r < 0.0f || g < 0.0f || b < 0.0f) {
+          allFiniteNonNeg = false;
+        }
+        sum += glm::vec3(r, g, b);
+        ++cnt;
+      }
+      return cnt > 0 ? (sum / static_cast<float>(cnt)) : glm::vec3(0.0f);
+    };
+    bool ok0 = false, ok1 = false, ok2 = false;
+    const glm::vec3 dayIrr = avgProbeEnergy(0, 5, ok0);
+    const glm::vec3 duskIrr = avgProbeEnergy(1, 5, ok1);
+    const glm::vec3 nightIrr = avgProbeEnergy(2, 5, ok2);
+    WG_CHECK(ok0 && ok1 && ok2);
+    WG_CHECK(glm::length(dayIrr) > glm::length(duskIrr) && glm::length(duskIrr) > glm::length(nightIrr));
+    WG_CHECK(glm::length(nightIrr) > 0.02f); // NeonNight retains crisp ambient fill
+
+    // Verify Karis + Multi-Scatter BRDF LUT energy conservation across roughness/NoV grid
+    for (size_t idx = 0; idx + 3 < ibl.brdfLutRgba16f.size(); idx += 64) {
+      const float scale = westgate::half16ToFloat32(ibl.brdfLutRgba16f[idx + 0]);
+      const float bias = westgate::half16ToFloat32(ibl.brdfLutRgba16f[idx + 1]);
+      const float multiE = westgate::half16ToFloat32(ibl.brdfLutRgba16f[idx + 2]);
+      WG_CHECK(std::isfinite(scale) && std::isfinite(bias) && std::isfinite(multiE));
+      WG_CHECK(scale >= 0.0f && bias >= 0.0f && (scale + bias) <= 1.05f && multiE >= 0.0f && multiE <= 1.01f);
+    }
+
+    // 2. Verify 16x9x16 3D Froxel Clustered Light Grid with 180 simultaneous Point + Spot lights
+    std::vector<westgate::DynamicPointLight> synthLights;
+    synthLights.reserve(180);
+    for (int i = 0; i < 180; ++i) {
+      const float fx = -35.0f + static_cast<float>(i % 15) * 5.0f;
+      const float fz = -8.0f - static_cast<float>(i / 15) * 14.0f;
+      westgate::DynamicPointLight L{};
+      L.pos = glm::vec3(fx, 2.5f, fz);
+      L.radius = 16.0f;
+      L.color = glm::vec3(1.0f, 0.85f, 0.55f);
+      L.intensity = 2.0f;
+      if ((i % 3) == 0) {
+        L.spotDir = glm::normalize(glm::vec3(0.0f, -0.25f, -1.0f));
+        L.spotCosOuter = 0.72f;
+      }
+      synthLights.push_back(L);
+    }
+    westgate::ClusteredLightFrameData clOut{};
+    const glm::mat4 testView = glm::lookAt(glm::vec3(0.0f, 3.0f, 0.0f), glm::vec3(0.0f, 2.5f, -60.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+    westgate::buildClusteredLightGrid(
+      synthLights, testView, glm::vec3(0.0f, 3.0f, 0.0f),
+      glm::radians(75.0f), 16.0f / 9.0f, 0.20f, 240.0f, westgate::kMaxClusterLights, clOut
+    );
+    WG_CHECK(clOut.stats.activeLightCount == 180u);
+    WG_CHECK(clOut.stats.populatedClusters > 250u);
+    WG_CHECK(clOut.stats.maxLightsInFroxel > 0u && clOut.stats.maxLightsInFroxel <= 64u);
+
+    // 3. Verify Downtown Night Rain gatherDynamicLights breaks the legacy 24-light ceiling & emits directional headlights
+    westgate::PlayerController pCl;
+    pCl.init(&physics, {0.0f, 6.0f, -90.0f}, 0.0f);
+    westgate::GameSession sCl;
+    sCl.init(world, &pCl, &physics);
+    sCl.setTimeOfDayPreset(westgate::TimeOfDayPreset::Night);
+    sCl.cycleWeather(); // Rain
+    westgate::AudioEngine audCl;
+    sCl.spawnPersonalVehicle(westgate::VehicleModelKind::Golf, 0, pCl, world, &audCl, true);
+    sCl.update(1.0f / 60.0f, westgate::GameInputFrame{}, pCl, physics, world, &audCl);
+    const auto cityLights = sCl.gatherDynamicLights(world, pCl, 12.5f);
+    size_t spotConeCount = 0;
+    for (const auto& dl : cityLights) {
+      if (dl.spotCosOuter > -1.0f) ++spotConeCount;
+    }
+    WG_CHECK(cityLights.size() > 28 && cityLights.size() <= westgate::kMaxClusterLights);
+    WG_CHECK(spotConeCount >= 4);
+
+    // 4. Verify GameSettings v2 Presets & JSON Persistence for all 5 rendering upgrades + Pass Profiler
+    westgate::GameSettings gsSave{};
+    gsSave.applyGraphicsPreset(westgate::GraphicsPreset::Low);
+    WG_CHECK(!gsSave.smaaEnabled && !gsSave.clusteredLightingEnabled && gsSave.shadowQuality == 0);
+    gsSave.applyGraphicsPreset(westgate::GraphicsPreset::Ultra);
+    WG_CHECK(gsSave.smaaEnabled && gsSave.clusteredLightingEnabled && gsSave.shadowQuality == 3);
+    WG_CHECK(gsSave.iblIntensity > 1.05f && gsSave.volumetricFogIntensity > 1.05f);
+    gsSave.showPassProfiler = true;
+    const std::string tmpSettingsPath = "/tmp/westgate_test_settings_v2.json";
+    WG_CHECK(gsSave.saveToFile(tmpSettingsPath));
+
+    westgate::GameSettings gsLoad{};
+    gsLoad.applyGraphicsPreset(westgate::GraphicsPreset::Low);
+    WG_CHECK(gsLoad.loadFromFile(tmpSettingsPath));
+    WG_CHECK(gsLoad.smaaEnabled && gsLoad.clusteredLightingEnabled && gsSave.shadowQuality == 3);
+    WG_CHECK(gsLoad.showPassProfiler && std::abs(gsLoad.iblIntensity - gsSave.iblIntensity) < 1e-4f);
+    WG_CHECK(std::abs(gsLoad.volumetricFogIntensity - gsSave.volumetricFogIntensity) < 1e-4f);
+    std::filesystem::remove(tmpSettingsPath);
+
+    std::printf("[PASS] WebGPU Visual Upgrades Suite: HDR IBL(3x6-mip+BRDF)=OK, Cluster3D(180 lights, %u froxels, max=%u)=OK, NightCityLights=%zu(spots=%zu), SettingsV2=OK\n",
+                clOut.stats.populatedClusters, clOut.stats.maxLightsInFroxel, cityLights.size(), spotConeCount);
   }
 
   std::printf("ALL WESTGATE NATIVE C++20 ENGINE TESTS PASSED.\n");

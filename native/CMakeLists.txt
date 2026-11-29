@@ -177,6 +177,7 @@ add_library(westgate_core STATIC
   src/core/GameSessionSandbox.cpp
   src/core/GameSessionEmpire.cpp
   src/render/WeaponSystem3D.cpp
+  src/render/IblAndClusterSystem.cpp
 )
 
 target_include_directories(westgate_core PUBLIC

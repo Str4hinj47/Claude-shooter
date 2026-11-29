@@ -27,13 +27,19 @@ struct GameSettings {
   bool vsync = true;
   int frameRateLimit = 0; // 0 = Uncapped, or 60 / 120 / 144 / 240
   bool showFpsCounter = false;
+  bool showPassProfiler = false; // Live CPU/GPU WebGPU Render-Pass Profiler ([F3] toggle)
 
-  // Graphics & Post-FX
+  // Graphics, IBL, Shadows, Clustered Lighting & Post-FX
   GraphicsPreset graphicsPreset = GraphicsPreset::High;
   float fieldOfViewDeg = 75.0f;    // 65..105
   float drawDistanceScale = 1.0f;  // 0.65..1.40
   float ssaoStrength = 0.72f;      // 0.0..1.30
   float bloomIntensity = 0.34f;    // 0.0..1.00
+  bool smaaEnabled = true;         // 3-pass 1x SMAA Morphological Anti-Aliasing
+  float iblIntensity = 1.00f;      // 0.0..1.80 (Split-Sum HDR IBL + Multi-Scatter BRDF)
+  int shadowQuality = 2;           // 0 = Low (4-tap), 1 = Med (8-tap), 2 = High (16-tap Vogel), 3 = Ultra (16-tap Soft)
+  bool clusteredLightingEnabled = true; // 3D Froxel Clustered 256-Light Shading
+  float volumetricFogIntensity = 0.85f; // 0.0..1.60 (Ray-Marched Sun Shafts & Headlight Cones)
 
   // Controls & Camera
   float mouseSensitivity = 1.0f;   // 0.20..3.00

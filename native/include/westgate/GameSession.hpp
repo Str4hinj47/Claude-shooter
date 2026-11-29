@@ -727,6 +727,8 @@ struct DynamicPointLight {
   float radius = 12.0f;
   glm::vec3 color{1.0f};
   float intensity = 1.0f;
+  glm::vec3 spotDir{0.0f, -1.0f, 0.0f};
+  float spotCosOuter = -2.0f; // < -1.0f = omnidirectional point light; [-1..+1] = directional cone spotlight
 };
 
 struct GameInputFrame {
