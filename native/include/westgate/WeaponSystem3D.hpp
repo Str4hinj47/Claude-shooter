@@ -103,6 +103,7 @@ struct WeaponPartDrawInstance {
   float roughness = 0.34f;
   float metallic = 0.85f;
   bool castShadow = true;
+  bool isViewmodel = false;
 };
 
 struct WeaponMountSpec {

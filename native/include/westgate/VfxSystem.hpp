@@ -73,6 +73,7 @@ class VfxSystem {
   void spawnTireSmokeAndSkid(const glm::vec3& contactPos, const glm::vec3& wheelFwdXZ, const glm::vec3& wheelRightXZ, float slipIntensity, bool emitSmoke);
   void spawnWaterSpray(const glm::vec3& pos, const glm::vec3& vel, float size = 0.85f);
   void spawnGlassShardBurst(const glm::vec3& pos, const glm::vec3& normal);
+  void setPrecipitationState(float rain01, float snow01, float windX, float timeSec, float groundNearY, bool sheltered);
 
   /** Gather sorted/batched GPU quad instances for WebGPU Alpha & Additive HDR passes. */
   void buildRenderBatches(

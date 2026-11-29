@@ -1484,6 +1484,7 @@ void WeaponSystem3D::appendFirstPersonViewmodel(
   bool meleeBlocking,
   std::vector<WeaponPartDrawInstance>& outInstances
 ) {
+  const size_t vmStartIdx = outInstances.size();
   const glm::vec3 camFwd = glm::normalize(camTarget - camPos);
   // Note: In a right-handed world, cross(camFwd, +Y) points to the camera's RIGHT on screen!
   const glm::vec3 camRight = glm::normalize(glm::cross(camFwd, glm::vec3(0.0f, 1.0f, 0.0f)));
@@ -1563,6 +1564,10 @@ void WeaponSystem3D::appendFirstPersonViewmodel(
 
     emitArmAndGlove(lWorld, qLeft, -1.0f);
     emitArmAndGlove(rWorld, qRight, 1.0f);
+    for (size_t i = vmStartIdx; i < outInstances.size(); ++i) {
+      outInstances[i].isViewmodel = true;
+      outInstances[i].castShadow = false;
+    }
     return;
   }
 
@@ -1628,6 +1633,11 @@ void WeaponSystem3D::appendFirstPersonViewmodel(
     glm::angleAxis(-0.12f, glm::vec3(1.0f, 0.0f, 0.0f)) *
     glm::angleAxis(-0.24f, glm::vec3(0.0f, 1.0f, 0.0f));
   emitArmAndGlove(lWrist, qLeftArm, -1.0f);
+
+  for (size_t i = vmStartIdx; i < outInstances.size(); ++i) {
+    outInstances[i].isViewmodel = true;
+    outInstances[i].castShadow = false;
+  }
 }
 
 } // namespace westgate

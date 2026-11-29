@@ -306,6 +306,7 @@ private:
   void ensureOffscreenTargets(WgpuContext& ctx);
   void releaseOffscreenTargets();
   WGPUBindGroup createPostBindGroup(WgpuContext& ctx, WGPUTextureView texA, WGPUTextureView texB, WGPUTextureView depthView, WGPUTextureView ssaoView);
+  void initWorldSurfaceTextures(WgpuContext& ctx, const std::string& assetsRoot);
   void initVfxResources(WgpuContext& ctx, const std::string& assetsRoot);
 
   WGPUShaderModule shader_ = nullptr;
@@ -425,6 +426,14 @@ private:
   WGPUBuffer vfxInstVbo_ = nullptr;
   uint32_t vfxInstCapacity_ = 0;
   std::vector<VfxQuadInstance> vfxStaging_;
+
+  WGPUTexture worldAlbedoTex_ = nullptr;
+  WGPUTextureView worldAlbedoView_ = nullptr;
+  WGPUTexture worldNormalTex_ = nullptr;
+  WGPUTextureView worldNormalView_ = nullptr;
+  WGPUTexture worldOrmTex_ = nullptr;
+  WGPUTextureView worldOrmView_ = nullptr;
+  WGPUSampler worldSurfSampler_ = nullptr;
 
   std::vector<CustomPropBatch> customPropBatches_;
   std::vector<InstancedGlbBatch> glbPropBatches_;

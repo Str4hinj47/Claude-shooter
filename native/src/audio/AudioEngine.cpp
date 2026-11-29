@@ -46,7 +46,7 @@ void AudioEngine::dataCallback(void* rawDevice, void* output, const void* /*inpu
 
 bool AudioEngine::init() {
   if (initialized_) return true;
-  grains_.resize(40);
+  grains_.resize(64);
   for (auto& g : grains_) g.phase = g.duration + 1.0;
 
   impl_ = new Impl();
@@ -169,7 +169,7 @@ bool AudioEngine::playVoiceClip(const std::string& relPath, float gain) {
 
 bool AudioEngine::playSpatialComms(const std::string& relPath, const glm::vec3& worldPos, float gain) {
   float att = 1.0f, pan = 0.0f;
-  computeSpatial(worldPos, 72.0f, att, pan);
+  computeSpatial(worldPos, 78.0f, att, pan);
   if (att <= 0.02f) return false;
   auto clip = loadOrGetClip(relPath);
   if (!clip) return false;
@@ -233,7 +233,6 @@ void AudioEngine::computeSpatial(const glm::vec3& worldPos, float maxDist, float
     return;
   }
   const float yaw = listenerYaw_.load(std::memory_order_relaxed);
-  // Camera right vector in XZ plane: (cos(yaw), 0, -sin(yaw))
   const glm::vec2 rightXZ(std::cos(yaw), -std::sin(yaw));
   const glm::vec2 dirXZ = glm::vec2(d.x, d.z) / std::max(0.01f, std::hypot(d.x, d.z));
   outPan = std::clamp(glm::dot(rightXZ, dirXZ), -1.0f, 1.0f);
@@ -245,30 +244,55 @@ void AudioEngine::pushGrain(const ActiveGrain& g) {
   grains_[idx] = g;
 }
 
-void AudioEngine::playFootstep(float intensity, bool inWater) {
+void AudioEngine::playFootstep(float intensity, bool inWater, bool onSnow) {
+  const uint32_t seed = writeIdx_.load(std::memory_order_relaxed) * 2654435761u + 17u;
+  const float jitter = 0.92f + 0.16f * static_cast<float>((seed >> 11) & 0xFF) / 255.0f;
   ActiveGrain g;
   g.phase = 0.0;
-  g.duration = inWater ? 0.14 : 0.085;
-  g.freq = inWater ? 260.0 : 145.0;
-  g.endFreq = inWater ? 110.0 : 58.0;
-  g.gain = std::clamp(intensity, 0.2f, 1.0f) * (inWater ? 0.18f : 0.22f);
-  g.noiseMix = inWater ? 0.65f : 0.28f;
+  if (inWater) {
+    g.duration = 0.15;
+    g.freq = 310.0 * jitter;
+    g.endFreq = 105.0;
+    g.gain = std::clamp(intensity, 0.2f, 1.0f) * 0.22f;
+    g.noiseMix = 0.74f;
+  } else if (onSnow) {
+    // Crisp high-frequency snow crystal crunch + soft low thud
+    g.duration = 0.115;
+    g.freq = 920.0 * jitter;
+    g.endFreq = 260.0;
+    g.gain = std::clamp(intensity, 0.2f, 1.0f) * 0.20f;
+    g.noiseMix = 0.82f;
+  } else {
+    g.duration = 0.082;
+    g.freq = 165.0 * jitter;
+    g.endFreq = 54.0;
+    g.gain = std::clamp(intensity, 0.2f, 1.0f) * 0.23f;
+    g.noiseMix = 0.34f;
+  }
   g.pan = 0.0f;
-  g.rng = static_cast<uint32_t>(writeIdx_.load(std::memory_order_relaxed) * 2654435761u + 17u);
+  g.rng = seed;
   pushGrain(g);
 }
 
 void AudioEngine::playImpact(float strength) {
-  ActiveGrain g;
-  g.phase = 0.0;
-  g.duration = 0.125;
-  g.freq = 185.0;
-  g.endFreq = 46.0;
-  g.gain = std::clamp(strength, 0.25f, 1.3f) * 0.34f;
-  g.noiseMix = 0.42f;
-  g.pan = 0.0f;
-  g.rng = static_cast<uint32_t>(writeIdx_.load(std::memory_order_relaxed) * 2246822519u + 91u);
-  pushGrain(g);
+  const uint32_t seed = writeIdx_.load(std::memory_order_relaxed) * 2246822519u + 91u;
+  ActiveGrain body;
+  body.duration = 0.135;
+  body.freq = 195.0;
+  body.endFreq = 42.0;
+  body.gain = std::clamp(strength, 0.25f, 1.3f) * 0.36f;
+  body.noiseMix = 0.38f;
+  body.rng = seed;
+  pushGrain(body);
+
+  ActiveGrain snap;
+  snap.duration = 0.045;
+  snap.freq = 780.0;
+  snap.endFreq = 220.0;
+  snap.gain = std::clamp(strength, 0.25f, 1.3f) * 0.18f;
+  snap.noiseMix = 0.65f;
+  snap.rng = seed ^ 0x5A5A5A5Au;
+  pushGrain(snap);
 }
 
 void AudioEngine::playSpatialImpact(const glm::vec3& worldPos, float strength) {
@@ -276,11 +300,10 @@ void AudioEngine::playSpatialImpact(const glm::vec3& worldPos, float strength) {
   computeSpatial(worldPos, 48.0f, att, pan);
   if (att <= 0.01f) return;
   ActiveGrain g;
-  g.phase = 0.0;
   g.duration = 0.125;
   g.freq = 185.0;
   g.endFreq = 46.0;
-  g.gain = std::clamp(strength, 0.25f, 1.3f) * 0.36f * att;
+  g.gain = std::clamp(strength, 0.25f, 1.3f) * 0.38f * att;
   g.noiseMix = 0.42f;
   g.pan = pan;
   g.rng = static_cast<uint32_t>(writeIdx_.load(std::memory_order_relaxed) * 2246822519u + 91u);
@@ -288,85 +311,169 @@ void AudioEngine::playSpatialImpact(const glm::vec3& worldPos, float strength) {
 }
 
 void AudioEngine::playGunshot(bool suppressed, float pitch) {
-  ActiveGrain g;
-  g.phase = 0.0;
-  g.duration = suppressed ? 0.075 : 0.165;
-  g.freq = (suppressed ? 420.0 : 280.0) * static_cast<double>(pitch);
-  g.endFreq = suppressed ? 95.0 : 48.0;
-  g.gain = suppressed ? 0.22f : 0.40f;
-  g.noiseMix = suppressed ? 0.52f : 0.72f;
-  g.pan = 0.0f;
-  g.rng = static_cast<uint32_t>(writeIdx_.load(std::memory_order_relaxed) * 3266489917u + 37u);
-  pushGrain(g);
+  const uint32_t seed = static_cast<uint32_t>(writeIdx_.load(std::memory_order_relaxed) * 3266489917u + 37u);
+  if (suppressed) {
+    // Subsonic baffle thwip + crisp reciprocating bolt click
+    ActiveGrain thwip;
+    thwip.duration = 0.078;
+    thwip.freq = 540.0 * pitch;
+    thwip.endFreq = 110.0;
+    thwip.gain = 0.26f;
+    thwip.noiseMix = 0.56f;
+    thwip.rng = seed;
+    pushGrain(thwip);
+
+    ActiveGrain mech;
+    mech.duration = 0.032;
+    mech.freq = 1850.0 * pitch;
+    mech.endFreq = 920.0;
+    mech.gain = 0.12f;
+    mech.noiseMix = 0.25f;
+    mech.rng = seed + 19u;
+    pushGrain(mech);
+  } else {
+    // Layered supersonic crack + chest punch + urban reflection tail
+    ActiveGrain crack;
+    crack.duration = 0.048;
+    crack.freq = 1280.0 * pitch;
+    crack.endFreq = 240.0;
+    crack.gain = 0.34f;
+    crack.noiseMix = 0.72f;
+    crack.rng = seed;
+    pushGrain(crack);
+
+    ActiveGrain thump;
+    thump.duration = 0.185;
+    thump.freq = 230.0 * pitch;
+    thump.endFreq = 42.0;
+    thump.gain = 0.42f;
+    thump.noiseMix = 0.58f;
+    thump.rng = seed ^ 0xA531u;
+    pushGrain(thump);
+
+    ActiveGrain tail;
+    tail.duration = 0.42;
+    tail.freq = 165.0;
+    tail.endFreq = 68.0;
+    tail.gain = 0.14f;
+    tail.noiseMix = 0.90f;
+    tail.rng = seed ^ 0x9917u;
+    pushGrain(tail);
+  }
+}
+
+void AudioEngine::playWeaponFire(const std::string& weaponId, bool suppressed) {
+  if (suppressed) {
+    const float p = (weaponId == "pistol" || weaponId == "pistol_sd") ? 1.15f : 0.94f;
+    playGunshot(true, p);
+    return;
+  }
+  const uint32_t seed = static_cast<uint32_t>(writeIdx_.load(std::memory_order_relaxed) * 3266489917u + 73u);
+  if (weaponId == "shotgun") {
+    // Massive 12-gauge chest boom + wide street echo
+    ActiveGrain boom{0.0, 0.26, 175.0, 32.0, 0.52f, 0.68f, 0.0f, seed};
+    ActiveGrain snap{0.0, 0.065, 960.0, 190.0, 0.36f, 0.80f, 0.0f, seed + 11u};
+    ActiveGrain echo{0.0, 0.58, 125.0, 52.0, 0.19f, 0.92f, 0.0f, seed + 29u};
+    pushGrain(boom);
+    pushGrain(snap);
+    pushGrain(echo);
+  } else if (weaponId == "sniper") {
+    // High-caliber .308 supersonic crack + deep canyon echo
+    ActiveGrain cannon{0.0, 0.30, 150.0, 28.0, 0.54f, 0.60f, 0.0f, seed};
+    ActiveGrain whip{0.0, 0.055, 1680.0, 310.0, 0.38f, 0.66f, 0.0f, seed + 7u};
+    ActiveGrain echo{0.0, 0.72, 115.0, 48.0, 0.22f, 0.92f, 0.0f, seed + 43u};
+    pushGrain(cannon);
+    pushGrain(whip);
+    pushGrain(echo);
+  } else if (weaponId == "smg") {
+    playGunshot(false, 1.24f);
+  } else if (weaponId == "pistol" || weaponId == "pistol_sd") {
+    playGunshot(false, 1.12f);
+  } else {
+    playGunshot(false, 0.96f);
+  }
 }
 
 void AudioEngine::playSpatialGunshot(const glm::vec3& worldPos, bool suppressed, float pitch) {
   float att = 1.0f, pan = 0.0f;
-  computeSpatial(worldPos, 110.0f, att, pan);
+  computeSpatial(worldPos, 125.0f, att, pan);
   if (att <= 0.01f) return;
+  const uint32_t seed = static_cast<uint32_t>(writeIdx_.load(std::memory_order_relaxed) * 3266489917u + 37u);
   ActiveGrain g;
-  g.phase = 0.0;
-  g.duration = suppressed ? 0.075 : 0.165;
-  g.freq = (suppressed ? 420.0 : 280.0) * static_cast<double>(pitch);
-  g.endFreq = suppressed ? 95.0 : 48.0;
-  g.gain = (suppressed ? 0.22f : 0.40f) * att;
+  g.duration = suppressed ? 0.075 : 0.185;
+  g.freq = (suppressed ? 440.0 : 290.0) * static_cast<double>(pitch);
+  g.endFreq = suppressed ? 95.0 : 46.0;
+  g.gain = (suppressed ? 0.24f : 0.42f) * att;
   g.noiseMix = suppressed ? 0.52f : 0.72f;
   g.pan = pan;
-  g.rng = static_cast<uint32_t>(writeIdx_.load(std::memory_order_relaxed) * 3266489917u + 37u);
+  g.rng = seed;
   pushGrain(g);
+}
+
+void AudioEngine::playReloadStage(int stage) {
+  const uint32_t seed = static_cast<uint32_t>(writeIdx_.load(std::memory_order_relaxed) * 747796405u + 13u);
+  if (stage == 0) {
+    // Magazine release catch + polymer/steel slide-out
+    pushGrain({0.0, 0.042, 1320.0, 620.0, 0.19f, 0.30f, 0.04f, seed});
+    pushGrain({0.0, 0.085, 380.0, 210.0, 0.14f, 0.55f, 0.04f, seed + 5u});
+  } else if (stage == 1) {
+    // Fresh magazine seat thump + positive steel lock click
+    pushGrain({0.0, 0.068, 220.0, 95.0, 0.24f, 0.35f, -0.04f, seed});
+    pushGrain({0.0, 0.036, 1740.0, 1180.0, 0.20f, 0.22f, -0.04f, seed + 9u});
+  } else {
+    // Charging handle / slide rack metallic clack
+    pushGrain({0.0, 0.055, 980.0, 1620.0, 0.22f, 0.34f, 0.02f, seed});
+    pushGrain({0.0, 0.062, 1520.0, 740.0, 0.20f, 0.28f, 0.02f, seed + 17u});
+  }
+}
+
+void AudioEngine::playHeadshotPing() {
+  pushGrain({0.0, 0.11, 1960.0, 2340.0, 0.21f, 0.06f, 0.0f, 0x13579BDFu});
 }
 
 void AudioEngine::playCashChime() {
-  ActiveGrain g1;
-  g1.phase = 0.0;
-  g1.duration = 0.18;
-  g1.freq = 880.0;
-  g1.endFreq = 1320.0;
-  g1.gain = 0.18f;
-  g1.noiseMix = 0.0f;
-  pushGrain(g1);
+  pushGrain({0.0, 0.16, 880.0, 1320.0, 0.18f, 0.0f, 0.0f, 0x1111u});
+  pushGrain({0.0, 0.22, 1320.0, 1760.0, 0.14f, 0.0f, 0.0f, 0x2222u});
+}
+
+void AudioEngine::playUiClick() {
+  pushGrain({0.0, 0.022, 1480.0, 880.0, 0.11f, 0.10f, 0.0f, 0x3333u});
 }
 
 void AudioEngine::playSirenPulse() {
-  ActiveGrain g;
-  g.phase = 0.0;
-  g.duration = 0.24;
-  g.freq = 640.0;
-  g.endFreq = 920.0;
-  g.gain = 0.10f;
-  g.noiseMix = 0.02f;
-  pushGrain(g);
+  pushGrain({0.0, 0.30, 660.0, 1120.0, 0.15f, 0.02f, 0.0f, 0x4444u});
 }
 
 void AudioEngine::playSpatialSiren(const glm::vec3& worldPos) {
   float att = 1.0f, pan = 0.0f;
-  computeSpatial(worldPos, 140.0f, att, pan);
+  computeSpatial(worldPos, 155.0f, att, pan);
   if (att <= 0.01f) return;
-  ActiveGrain g;
-  g.phase = 0.0;
-  g.duration = 0.26;
-  g.freq = 640.0;
-  g.endFreq = 930.0;
-  g.gain = 0.14f * att;
-  g.noiseMix = 0.02f;
-  g.pan = pan;
-  pushGrain(g);
+  pushGrain({0.0, 0.32, 650.0, 1140.0, 0.17f * att, 0.02f, pan, 0x5555u});
+}
+
+void AudioEngine::playCarHorn(bool sporty) {
+  const double f1 = sporty ? 466.16 : 392.0; // Bb4/D5 Italian exotic vs G4/B4 dual-tone sedan horn
+  const double f2 = sporty ? 587.33 : 493.88;
+  pushGrain({0.0, 0.28, f1, f1 * 0.995, 0.20f, 0.04f, -0.05f, 0x6666u});
+  pushGrain({0.0, 0.28, f2, f2 * 0.995, 0.18f, 0.04f,  0.05f, 0x7777u});
+}
+
+void AudioEngine::playTurnSignalTick(bool highTick) {
+  const double f = highTick ? 1580.0 : 1190.0;
+  pushGrain({0.0, 0.016, f, f * 0.65, 0.11f, 0.15f, -0.10f, 0x8888u});
+}
+
+void AudioEngine::playGearShiftPop() {
+  const uint32_t seed = static_cast<uint32_t>(writeIdx_.load(std::memory_order_relaxed) * 1103515245u + 12345u);
+  pushGrain({0.0, 0.095, 135.0, 52.0, 0.16f, 0.64f, 0.0f, seed});
 }
 
 void AudioEngine::playPitBell(bool roundEnd) {
-  ActiveGrain g;
-  g.phase = 0.0;
-  g.duration = roundEnd ? 0.65 : 0.48;
-  g.freq = roundEnd ? 980.0 : 1140.0;
-  g.endFreq = roundEnd ? 955.0 : 1120.0;
-  g.gain = 0.26f;
-  g.noiseMix = 0.04f;
-  pushGrain(g);
+  pushGrain({0.0, roundEnd ? 0.65 : 0.48, roundEnd ? 980.0 : 1140.0, roundEnd ? 955.0 : 1120.0, 0.26f, 0.04f, 0.0f, 0x9999u});
 }
 
 void AudioEngine::playCrowdCheer(float intensity) {
   ActiveGrain g;
-  g.phase = 0.0;
   g.duration = 0.72;
   g.freq = 320.0;
   g.endFreq = 180.0;
@@ -377,36 +484,63 @@ void AudioEngine::playCrowdCheer(float intensity) {
 }
 
 void AudioEngine::playVehicleCrash(float strength) {
-  ActiveGrain g;
-  g.phase = 0.0;
-  g.duration = 0.24;
-  g.freq = 140.0;
-  g.endFreq = 36.0;
-  g.gain = std::clamp(strength, 0.2f, 1.2f) * 0.34f;
-  g.noiseMix = 0.68f;
-  g.rng = static_cast<uint32_t>(writeIdx_.load(std::memory_order_relaxed) * 2869860233u + 19u);
-  pushGrain(g);
+  const uint32_t seed = static_cast<uint32_t>(writeIdx_.load(std::memory_order_relaxed) * 2869860233u + 19u);
+  const float s = std::clamp(strength, 0.2f, 1.3f);
+  // Sheet-metal crunch + glass/trim rattle
+  pushGrain({0.0, 0.26, 155.0, 34.0, s * 0.38f, 0.68f, 0.0f, seed});
+  pushGrain({0.0, 0.14, 1420.0, 360.0, s * 0.20f, 0.78f, 0.0f, seed ^ 0x7F31u});
 }
 
 void AudioEngine::playExplosion(const glm::vec3& worldPos) {
   float att = 1.0f, pan = 0.0f;
-  computeSpatial(worldPos, 150.0f, att, pan);
+  computeSpatial(worldPos, 185.0f, att, pan);
   if (att <= 0.01f) return;
-  ActiveGrain g;
-  g.phase = 0.0;
-  g.duration = 0.55;
-  g.freq = 120.0;
-  g.endFreq = 26.0;
-  g.gain = 0.48f * att;
-  g.noiseMix = 0.80f;
-  g.pan = pan;
-  g.rng = static_cast<uint32_t>(writeIdx_.load(std::memory_order_relaxed) * 40503u + 7u);
-  pushGrain(g);
+  const uint32_t seed = static_cast<uint32_t>(writeIdx_.load(std::memory_order_relaxed) * 40503u + 7u);
+  pushGrain({0.0, 0.68, 118.0, 22.0, 0.54f * att, 0.78f, pan, seed});
+  pushGrain({0.0, 0.12, 680.0, 120.0, 0.32f * att, 0.85f, pan, seed + 31u});
 }
 
 void AudioEngine::setEngineState(bool inVehicle, float speedRatio) {
-  engineGain_.store(inVehicle ? 0.075f : 0.0f, std::memory_order_relaxed);
+  engineGain_.store(inVehicle ? 0.095f : 0.0f, std::memory_order_relaxed);
   engineSpeedRatio_.store(std::clamp(speedRatio, 0.0f, 1.5f), std::memory_order_relaxed);
+  if (!inVehicle) {
+    tireSlipGain_.store(0.0f, std::memory_order_relaxed);
+  }
+}
+
+void AudioEngine::setVehicleAudioState(
+  bool inVehicle,
+  float rpmNorm01,
+  float throttle01,
+  float speedRatio,
+  float tireSlip01,
+  int archetype
+) {
+  if (!inVehicle) {
+    engineGain_.store(0.0f, std::memory_order_relaxed);
+    tireSlipGain_.store(0.0f, std::memory_order_relaxed);
+    return;
+  }
+  const float thr = std::clamp(throttle01, 0.0f, 1.0f);
+  engineGain_.store(0.068f + 0.062f * thr, std::memory_order_relaxed);
+  engineRpmNorm_.store(std::clamp(rpmNorm01, 0.05f, 1.15f), std::memory_order_relaxed);
+  engineThrottle_.store(thr, std::memory_order_relaxed);
+  engineSpeedRatio_.store(std::clamp(speedRatio, 0.0f, 1.5f), std::memory_order_relaxed);
+  engineArchetype_.store(archetype, std::memory_order_relaxed);
+  const float slipGain = (tireSlip01 > 0.26f) ? std::clamp((tireSlip01 - 0.26f) * 0.16f, 0.0f, 0.13f) : 0.0f;
+  tireSlipGain_.store(slipGain, std::memory_order_relaxed);
+}
+
+void AudioEngine::setWeatherAudioState(float rainIntensity01, float windIntensity01) {
+  weatherRainGain_.store(std::clamp(rainIntensity01, 0.0f, 1.0f) * 0.075f, std::memory_order_relaxed);
+  weatherWindGain_.store(std::clamp(windIntensity01, 0.0f, 1.0f) * 0.055f, std::memory_order_relaxed);
+}
+
+void AudioEngine::playThunderclap(float intensity) {
+  const uint32_t seed = static_cast<uint32_t>(writeIdx_.load(std::memory_order_relaxed) * 1664525u + 99u);
+  const float k = std::clamp(intensity, 0.3f, 1.2f);
+  pushGrain({0.0, 0.22, 340.0, 90.0, 0.26f * k, 0.88f, -0.15f, seed});
+  pushGrain({0.0, 1.35, 78.0, 24.0, 0.38f * k, 0.82f,  0.12f, seed + 57u});
 }
 
 void AudioEngine::setMixVolumes(float master, float sfx, float voice, float music) {
@@ -428,11 +562,30 @@ void AudioEngine::mixSamples(float* output, uint32_t frameCount) {
 
   const double dt = 1.0 / std::max(8000.0, sampleRate_);
   const float engGain = engineGain_.load(std::memory_order_relaxed) * sfxMul;
-  const float engSpd = engineSpeedRatio_.load(std::memory_order_relaxed);
-  const double engFreqA = 34.0 + static_cast<double>(engSpd) * 76.0;
-  const double engFreqB = engFreqA * 1.98;
+  const float rpmNorm = engineRpmNorm_.load(std::memory_order_relaxed);
+  const float engThr = engineThrottle_.load(std::memory_order_relaxed);
+  const float skidGain = tireSlipGain_.load(std::memory_order_relaxed) * sfxMul;
+  const int arch = engineArchetype_.load(std::memory_order_relaxed);
+  const float rainGain = weatherRainGain_.load(std::memory_order_relaxed) * sfxMul;
+  const float windGain = weatherWindGain_.load(std::memory_order_relaxed) * sfxMul;
 
-  // Snapshot active MP3 streams under non-blocking try_lock so the audio callback never stalls
+  double baseHz = 36.0 + static_cast<double>(rpmNorm) * 96.0;
+  double harmRatioB = 2.0;
+  double harmRatioC = 3.0;
+  if (arch == 1) { // V8 Muscle / Heavy uneven cross-plane burble
+    baseHz = 28.0 + static_cast<double>(rpmNorm) * 84.0;
+    harmRatioB = 1.5;
+    harmRatioC = 2.5;
+  } else if (arch == 2) { // V10 Exotic high-rev scream
+    baseHz = 46.0 + static_cast<double>(rpmNorm) * 168.0;
+    harmRatioB = 2.5;
+    harmRatioC = 5.0;
+  } else if (arch == 4) { // Helicopter rotor blade slap + turbine whine
+    baseHz = 13.5 + static_cast<double>(rpmNorm) * 5.5;
+    harmRatioB = 2.0;
+    harmRatioC = 26.0;
+  }
+
   std::shared_ptr<const DecodedClip> voiceRef, commsRef, musicRef;
   size_t vCur = 0, cCur = 0, mCur = 0;
   float vGain = 0.0f, cGain = 0.0f, cPan = 0.0f, mGain = 0.0f;
@@ -443,6 +596,8 @@ void AudioEngine::mixSamples(float* output, uint32_t frameCount) {
     commsRef = activeComms_; cCur = commsFrameCursor_; cGain = commsGain_; cPan = commsPan_;
     musicRef = activeMusic_; mCur = musicFrameCursor_; mGain = musicGain_; mLoop = musicLoop_;
   }
+
+  constexpr double kTwoPi = 6.283185307179586;
 
   for (uint32_t i = 0; i < frameCount; ++i) {
     float left = 0.0f;
@@ -473,24 +628,68 @@ void AudioEngine::mixSamples(float* output, uint32_t frameCount) {
       }
     }
 
-    if (engGain > 0.001f) {
-      enginePhaseA_ += dt * engFreqA;
-      enginePhaseB_ += dt * engFreqB;
+    // Multi-harmonic Vehicle / Helicopter Engine Synthesis
+    if (engGain > 0.0008f) {
+      enginePhaseA_ += dt * baseHz;
+      enginePhaseB_ += dt * (baseHz * harmRatioB);
+      enginePhaseC_ += dt * (baseHz * harmRatioC);
       if (enginePhaseA_ > 1.0) enginePhaseA_ -= std::floor(enginePhaseA_);
       if (enginePhaseB_ > 1.0) enginePhaseB_ -= std::floor(enginePhaseB_);
-      const float sA = static_cast<float>(std::sin(2.0 * 3.14159265358979 * enginePhaseA_));
-      const float sB = static_cast<float>(std::sin(2.0 * 3.14159265358979 * enginePhaseB_));
-      const float eng = (sA * 0.68f + sB * 0.32f) * engGain;
-      left += eng;
-      right += eng;
+      if (enginePhaseC_ > 1.0) enginePhaseC_ -= std::floor(enginePhaseC_);
+
+      const float sA = static_cast<float>(std::sin(kTwoPi * enginePhaseA_));
+      const float sB = static_cast<float>(std::sin(kTwoPi * enginePhaseB_));
+      const float sC = static_cast<float>(std::sin(kTwoPi * enginePhaseC_));
+      // Soft-clipped saw/exhaust bite scales with throttle load
+      const float saw = static_cast<float>(2.0 * enginePhaseA_ - 1.0);
+      const float rawEng = sA * 0.52f + sB * 0.28f + sC * (0.10f + 0.18f * engThr) + saw * (0.12f * engThr);
+      const float shaped = std::tanh(rawEng * (1.2f + 0.9f * engThr)) * engGain;
+      left += shaped;
+      right += shaped;
+    }
+
+    // Continuous Pacejka Tire-Slip Drift Squeal
+    if (skidGain > 0.0008f) {
+      ambientRng_ = ambientRng_ * 1664525u + 1013904223u;
+      const float nse = (static_cast<float>((ambientRng_ >> 9) & 0x7FFF) / 16384.0f) - 1.0f;
+      skidPhaseA_ += dt * 1160.0;
+      skidPhaseB_ += dt * 1490.0;
+      if (skidPhaseA_ > 1.0) skidPhaseA_ -= 1.0;
+      if (skidPhaseB_ > 1.0) skidPhaseB_ -= 1.0;
+      const float squeal = (static_cast<float>(std::sin(kTwoPi * skidPhaseA_)) * 0.55f +
+                            static_cast<float>(std::sin(kTwoPi * skidPhaseB_)) * 0.35f) *
+                           (0.65f + 0.35f * nse) * skidGain;
+      left += squeal;
+      right += squeal;
+    }
+
+    // Ambient Rain Patter & Storm / Snow Wind Bed
+    if (rainGain > 0.0005f || windGain > 0.0005f) {
+      ambientRng_ = ambientRng_ * 1664525u + 1013904223u;
+      const float wL = (static_cast<float>((ambientRng_ >> 8) & 0xFFFF) / 32768.0f) - 1.0f;
+      ambientRng_ = ambientRng_ * 1664525u + 1013904223u;
+      const float wR = (static_cast<float>((ambientRng_ >> 8) & 0xFFFF) / 32768.0f) - 1.0f;
+
+      if (rainGain > 0.0005f) {
+        rainFilterLpL_ += (wL - rainFilterLpL_) * 0.24f;
+        rainFilterLpR_ += (wR - rainFilterLpR_) * 0.24f;
+        // Crisp Stereo Raindrop Patter (bandpass = raw - lowpass)
+        left  += (rainFilterLpL_ * 0.65f + (wL - rainFilterLpL_) * 0.35f) * rainGain;
+        right += (rainFilterLpR_ * 0.65f + (wR - rainFilterLpR_) * 0.35f) * rainGain;
+      }
+      if (windGain > 0.0005f) {
+        windFilterLp_ += (0.5f * (wL + wR) - windFilterLp_) * 0.018f;
+        left  += windFilterLp_ * windGain * 1.6f;
+        right += windFilterLp_ * windGain * 1.6f;
+      }
     }
 
     for (auto& g : grains_) {
       if (g.phase >= g.duration) continue;
       const double u = g.phase / g.duration;
-      const double env = 0.5 * (1.0 - std::cos(2.0 * 3.14159265358979 * u)) * std::exp(-u * 3.2);
+      const double env = 0.5 * (1.0 - std::cos(kTwoPi * u)) * std::exp(-u * 3.2);
       const double freq = g.freq + (g.endFreq - g.freq) * u;
-      const double tone = std::sin(2.0 * 3.14159265358979 * freq * g.phase);
+      const double tone = std::sin(kTwoPi * freq * g.phase);
 
       g.rng = g.rng * 1664525u + 1013904223u;
       const float white = (static_cast<float>((g.rng >> 8) & 0xFFFF) / 32768.0f) - 1.0f;
@@ -498,7 +697,7 @@ void AudioEngine::mixSamples(float* output, uint32_t frameCount) {
       const float val = mixed * static_cast<float>(env) * g.gain * sfxMul;
 
       const float p = std::clamp(g.pan, -1.0f, 1.0f);
-      const float ang = (p + 1.0f) * 0.78539816f; // [0 .. pi/2] equal-power pan
+      const float ang = (p + 1.0f) * 0.78539816f;
       left += val * std::cos(ang);
       right += val * std::sin(ang);
       g.phase += dt;

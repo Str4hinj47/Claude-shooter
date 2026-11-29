@@ -1,4 +1,4 @@
-// Post-Processing Pipelines: SSAO, HDR Bloom Threshold/Blur, ACES Composite Tonemap
+// Post-Processing Pipelines: Symmetric Disocclusion-Safe SSAO, HDR Bloom, ACES Tonemap + Dither
 
 struct PostParams {
   screenSize  : vec4<f32>, // x = width, y = height, z = bloomThreshold, w = bloomIntensity
@@ -43,10 +43,16 @@ fn sampleDepthAtUV(uv : vec2<f32>) -> f32 {
   return textureLoad(depthTex, coord, 0);
 }
 
+// Sin-free Interleaved Gradient Noise (Jorge Jimenez) — zero IEEE-754 float32 sin() banding at any resolution!
+fn interleavedGradientNoise(pixelPos : vec2<f32>) -> f32 {
+  return fract(52.9829189 * fract(dot(pixelPos, vec2<f32>(0.06711056, 0.00583715))));
+}
+
 // ---------------------------------------------------------------------------
-// Pass 4: Half-Res Screen-Space Horizon Ambient Occlusion (SSAO)
-// Disocclusion-safe thickness rejection prevents foreground actors from
-// casting dark screen-space silhouettes onto distant background surfaces.
+// Pass 4: Half-Res Symmetric Paired Screen-Space Ambient Occlusion (SSAO)
+// Uses 4 symmetric opposite tap pairs (+off & -off): on ANY flat road, hill,
+// floor, or angled wall, 0.5 * (zPos + zNeg) == centerZ -> 0.0% self-occlusion
+// and ZERO screen-locked ("burnt-in") horizontal/diagonal contour lines!
 // ---------------------------------------------------------------------------
 @fragment
 fn fsSSAO(in : FullscreenOut) -> @location(0) vec4<f32> {
@@ -55,31 +61,51 @@ fn fsSSAO(in : FullscreenOut) -> @location(0) vec4<f32> {
     return vec4<f32>(1.0, 1.0, 1.0, 1.0);
   }
   let centerZ = linearizeDepth(centerRaw);
-  let texel = 1.0 / max(uPost.screenSize.xy, vec2<f32>(1.0));
+  // Skip near-clip viewmodel range & ultra-distant horizon so FP hands/guns and sky edges stay 100% clean
+  if (centerZ < 0.58 || centerZ > 220.0) {
+    return vec4<f32>(1.0, 1.0, 1.0, 1.0);
+  }
 
-  // 8-tap rotating spiral kernel in screen space; world-space radius ~0.45m
-  let angNoise = fract(sin(dot(floor(in.uv * uPost.screenSize.xy * 0.5), vec2<f32>(12.9898, 78.233))) * 43758.5453) * 6.283185;
-  let radiusPx = clamp((uPost.projParams.z * 2.4) / max(centerZ, 2.2), 3.0, 14.0);
-  let maxThickness = clamp(0.32 + centerZ * 0.022, 0.35, 0.90);
-  let minBias = 0.025 + centerZ * 0.002;
+  let texel = 1.0 / max(uPost.screenSize.xy, vec2<f32>(1.0));
+  let halfPx = floor(in.uv * uPost.screenSize.xy * 0.5);
+  let angNoise = interleavedGradientNoise(halfPx) * 3.14159265;
+
+  let radiusPx = clamp((uPost.projParams.z * 2.2) / max(centerZ, 2.4), 2.5, 13.0);
+  let maxThickness = clamp(0.42 + centerZ * 0.025, 0.45, 1.35);
+  let minConcavity = 0.035 + centerZ * 0.0035;
 
   var occ = 0.0;
-  for (var i = 0; i < 8; i = i + 1) {
-    let a = angNoise + f32(i) * 0.785398;
-    let r = radiusPx * (0.30 + 0.70 * (f32(i % 4) / 3.0));
+  for (var i = 0; i < 4; i = i + 1) {
+    let a = angNoise + f32(i) * 0.78539816;
+    let r = radiusPx * (0.42 + 0.58 * (f32(i) / 3.0));
     let off = vec2<f32>(cos(a), sin(a)) * r * texel;
-    let sRaw = sampleDepthAtUV(clamp(in.uv + off, vec2<f32>(0.001), vec2<f32>(0.999)));
-    if (sRaw >= 0.9998) {
+
+    let rawP = sampleDepthAtUV(clamp(in.uv + off, vec2<f32>(0.001), vec2<f32>(0.999)));
+    let rawN = sampleDepthAtUV(clamp(in.uv - off, vec2<f32>(0.001), vec2<f32>(0.999)));
+    if (rawP >= 0.9998 || rawN >= 0.9998) {
       continue;
     }
-    let sZ = linearizeDepth(sRaw);
-    let dz = centerZ - sZ;
-    if (dz > minBias && dz < maxThickness) {
-      let rangeCheck = smoothstep(maxThickness, minBias * 1.5, dz);
-      occ += rangeCheck;
+
+    let zP = linearizeDepth(rawP);
+    let zN = linearizeDepth(rawN);
+
+    // Reject disoccluded foreground/background jumps so silhouettes never ghost onto streets
+    if (abs(zP - centerZ) > maxThickness || abs(zN - centerZ) > maxThickness) {
+      continue;
+    }
+
+    // True 2nd-derivative concavity: identically ZERO on every flat plane regardless of camera tilt!
+    let avgNeighborZ = 0.5 * (zP + zN);
+    let concavity = centerZ - avgNeighborZ;
+    if (concavity > minConcavity) {
+      let w = smoothstep(minConcavity, minConcavity + 0.24, concavity) *
+              (1.0 - smoothstep(maxThickness * 0.55, maxThickness, concavity));
+      occ += w;
     }
   }
-  let ao = clamp(1.0 - (occ / 8.0) * uPost.projParams.w, 0.42, 1.0);
+
+  let distFade = 1.0 - smoothstep(140.0, 220.0, centerZ);
+  let ao = clamp(1.0 - (occ / 4.0) * uPost.projParams.w * distFade, 0.48, 1.0);
   return vec4<f32>(ao, ao, ao, 1.0);
 }
 
@@ -142,40 +168,36 @@ fn acesTonemap(x : vec3<f32>) -> vec3<f32> {
 }
 
 // ---------------------------------------------------------------------------
-// Pass 7: HDR + Depth-Aware Bilateral SSAO + Bloom Composite + ACES Tonemap
+// Pass 7: HDR + Depth-Aware Bilateral 9-Tap SSAO + Bloom + ACES + 8-Bit Dither
 // ---------------------------------------------------------------------------
 @fragment
 fn fsComposite(in : FullscreenOut) -> @location(0) vec4<f32> {
   let hdr = textureSample(texA, texLinearSampler, in.uv).rgb;
   let bloom = textureSample(texB, texLinearSampler, in.uv).rgb;
 
-  // Depth-aware bilateral 5-tap upsample of half-res SSAO so character silhouettes never bleed onto background
   let centerRaw = sampleDepthAtUV(in.uv);
   var ao = 1.0;
   if (centerRaw < 0.9998) {
     let centerZ = linearizeDepth(centerRaw);
-    let ssaoTexel = 2.0 / max(uPost.screenSize.xy, vec2<f32>(1.0));
-    let offs = array<vec2<f32>, 5>(
-      vec2<f32>(0.0, 0.0),
-      vec2<f32>( ssaoTexel.x, 0.0),
-      vec2<f32>(-ssaoTexel.x, 0.0),
-      vec2<f32>(0.0,  ssaoTexel.y),
-      vec2<f32>(0.0, -ssaoTexel.y)
-    );
-    let baseW = array<f32, 5>(0.40, 0.15, 0.15, 0.15, 0.15);
-    var aoSum = 0.0;
-    var wSum = 0.0;
-    for (var i = 0; i < 5; i = i + 1) {
-      let suv = clamp(in.uv + offs[i], vec2<f32>(0.001), vec2<f32>(0.999));
-      let sAo = textureSample(texSSAO, texLinearSampler, suv).r;
-      let sRaw = sampleDepthAtUV(suv);
-      let sZ = linearizeDepth(sRaw);
-      let depthDiff = abs(sZ - centerZ) / max(1.0, centerZ * 0.12);
-      let bw = baseW[i] * exp(-depthDiff * 8.0);
-      aoSum += sAo * bw;
-      wSum += bw;
+    if (centerZ >= 0.58) {
+      let ssaoTexel = 2.0 / max(uPost.screenSize.xy, vec2<f32>(1.0));
+      var aoSum = 0.0;
+      var wSum = 0.0;
+      for (var dy = -1; dy <= 1; dy = dy + 1) {
+        for (var dx = -1; dx <= 1; dx = dx + 1) {
+          let suv = clamp(in.uv + vec2<f32>(f32(dx), f32(dy)) * ssaoTexel, vec2<f32>(0.001), vec2<f32>(0.999));
+          let sAo = textureSample(texSSAO, texLinearSampler, suv).r;
+          let sRaw = sampleDepthAtUV(suv);
+          let sZ = linearizeDepth(sRaw);
+          let spatialW = select(select(0.075, 0.125, dx == 0 || dy == 0), 0.20, dx == 0 && dy == 0);
+          let depthDiff = abs(sZ - centerZ) / max(0.8, centerZ * 0.10);
+          let bw = spatialW * exp(-depthDiff * 9.0);
+          aoSum += sAo * bw;
+          wSum += bw;
+        }
+      }
+      ao = select(1.0, aoSum / wSum, wSum > 1e-4);
     }
-    ao = select(1.0, aoSum / wSum, wSum > 1e-4);
   }
 
   let lum = dot(hdr, vec3<f32>(0.2126, 0.7152, 0.0722));
@@ -184,9 +206,15 @@ fn fsComposite(in : FullscreenOut) -> @location(0) vec4<f32> {
 
   // Subtle cinematic edge vignette
   let d = length(in.uv - vec2<f32>(0.5));
-  let vig = 1.0 - smoothstep(0.48, 0.92, d) * 0.16;
+  let vig = 1.0 - smoothstep(0.50, 0.94, d) * 0.14;
 
   let mapped = acesTonemap(hdrOut * vig);
-  let gamma = pow(mapped, vec3<f32>(1.0 / 2.2));
+  var gamma = pow(mapped, vec3<f32>(1.0 / 2.2));
+
+  // Sub-LSB triangular dither eliminates 8-bit sky/fog Mach banding lines
+  let n1 = interleavedGradientNoise(in.clipPos.xy);
+  let n2 = interleavedGradientNoise(in.clipPos.xy + vec2<f32>(17.0, 31.0));
+  gamma = clamp(gamma + vec3<f32>((n1 + n2 - 1.0) / 255.0), vec3<f32>(0.0), vec3<f32>(1.0));
+
   return vec4<f32>(gamma, 1.0);
 }

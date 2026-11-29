@@ -600,9 +600,10 @@ bool WorldRenderer::init(
     frameBg_ = wgpuDeviceCreateBindGroup(ctx.device(), &bgDesc);
   }
 
-  // @group(3): 2-Cascade shadowMap + shadowSampler
+  // @group(3): 2-Cascade shadowMap + shadowSampler + 10-Layer Open-World PBR Surface Arrays
+  initWorldSurfaceTextures(ctx, assets.assetsRoot);
   {
-    WGPUBindGroupLayoutEntry entries[2]{};
+    WGPUBindGroupLayoutEntry entries[6]{};
     entries[0] = WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
     entries[0].binding = 0;
     entries[0].visibility = WGPUShaderStage_Fragment;
@@ -614,22 +615,47 @@ bool WorldRenderer::init(
     entries[1].visibility = WGPUShaderStage_Fragment;
     entries[1].sampler.type = WGPUSamplerBindingType_Comparison;
 
+    for (uint32_t bi = 2; bi <= 4; ++bi) {
+      entries[bi] = WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
+      entries[bi].binding = bi;
+      entries[bi].visibility = WGPUShaderStage_Fragment;
+      entries[bi].texture.sampleType = WGPUTextureSampleType_Float;
+      entries[bi].texture.viewDimension = WGPUTextureViewDimension_2DArray;
+    }
+
+    entries[5] = WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
+    entries[5].binding = 5;
+    entries[5].visibility = WGPUShaderStage_Fragment;
+    entries[5].sampler.type = WGPUSamplerBindingType_Filtering;
+
     WGPUBindGroupLayoutDescriptor bglDesc = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
-    bglDesc.entryCount = 2;
+    bglDesc.entryCount = 6;
     bglDesc.entries = entries;
     shadowReadBgl_ = wgpuDeviceCreateBindGroupLayout(ctx.device(), &bglDesc);
 
-    WGPUBindGroupEntry bgEntries[2]{};
+    WGPUBindGroupEntry bgEntries[6]{};
     bgEntries[0] = WGPU_BIND_GROUP_ENTRY_INIT;
     bgEntries[0].binding = 0;
     bgEntries[0].textureView = shadowArrayView_;
     bgEntries[1] = WGPU_BIND_GROUP_ENTRY_INIT;
     bgEntries[1].binding = 1;
     bgEntries[1].sampler = shadowSampler_;
+    bgEntries[2] = WGPU_BIND_GROUP_ENTRY_INIT;
+    bgEntries[2].binding = 2;
+    bgEntries[2].textureView = worldAlbedoView_;
+    bgEntries[3] = WGPU_BIND_GROUP_ENTRY_INIT;
+    bgEntries[3].binding = 3;
+    bgEntries[3].textureView = worldNormalView_;
+    bgEntries[4] = WGPU_BIND_GROUP_ENTRY_INIT;
+    bgEntries[4].binding = 4;
+    bgEntries[4].textureView = worldOrmView_;
+    bgEntries[5] = WGPU_BIND_GROUP_ENTRY_INIT;
+    bgEntries[5].binding = 5;
+    bgEntries[5].sampler = worldSurfSampler_;
 
     WGPUBindGroupDescriptor bgDesc = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
     bgDesc.layout = shadowReadBgl_;
-    bgDesc.entryCount = 2;
+    bgDesc.entryCount = 6;
     bgDesc.entries = bgEntries;
     shadowReadBg_ = wgpuDeviceCreateBindGroup(ctx.device(), &bgDesc);
   }
@@ -2468,6 +2494,399 @@ void WorldRenderer::addSkinnedMeshVariant(WgpuContext& ctx, const GltfModel& var
   }
 }
 
+void WorldRenderer::initWorldSurfaceTextures(WgpuContext& ctx, const std::string& assetsRoot) {
+  constexpr uint32_t kSz = 512;
+  constexpr uint32_t kLayers = 10;
+  constexpr uint32_t kMips = 10; // 512 -> 1
+
+  auto makeArrayTex = [&](WGPUTexture& outTex, WGPUTextureView& outView) {
+    WGPUTextureDescriptor td = WGPU_TEXTURE_DESCRIPTOR_INIT;
+    td.usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst;
+    td.dimension = WGPUTextureDimension_2D;
+    td.size = {kSz, kSz, kLayers};
+    td.format = WGPUTextureFormat_RGBA8Unorm;
+    td.mipLevelCount = kMips;
+    td.sampleCount = 1;
+    outTex = wgpuDeviceCreateTexture(ctx.device(), &td);
+
+    WGPUTextureViewDescriptor vd = WGPU_TEXTURE_VIEW_DESCRIPTOR_INIT;
+    vd.format = WGPUTextureFormat_RGBA8Unorm;
+    vd.dimension = WGPUTextureViewDimension_2DArray;
+    vd.baseMipLevel = 0;
+    vd.mipLevelCount = kMips;
+    vd.baseArrayLayer = 0;
+    vd.arrayLayerCount = kLayers;
+    outView = wgpuTextureCreateView(outTex, &vd);
+  };
+
+  makeArrayTex(worldAlbedoTex_, worldAlbedoView_);
+  makeArrayTex(worldNormalTex_, worldNormalView_);
+  makeArrayTex(worldOrmTex_, worldOrmView_);
+
+  WGPUSamplerDescriptor sd = WGPU_SAMPLER_DESCRIPTOR_INIT;
+  sd.addressModeU = WGPUAddressMode_Repeat;
+  sd.addressModeV = WGPUAddressMode_Repeat;
+  sd.addressModeW = WGPUAddressMode_Repeat;
+  sd.magFilter = WGPUFilterMode_Linear;
+  sd.minFilter = WGPUFilterMode_Linear;
+  sd.mipmapFilter = WGPUMipmapFilterMode_Linear;
+  sd.maxAnisotropy = 16;
+  worldSurfSampler_ = wgpuDeviceCreateSampler(ctx.device(), &sd);
+
+  // Seamless integer-periodic 2D value noise + FBM (zero sin() precision stripes!)
+  auto hashPeriodic = [](int ix, int iy, int period, uint32_t seed) -> float {
+    const uint32_t wx = static_cast<uint32_t>(((ix % period) + period) % period);
+    const uint32_t wy = static_cast<uint32_t>(((iy % period) + period) % period);
+    uint32_t h = wx * 374761393u + wy * 668265263u + seed * 2246822519u;
+    h = (h ^ (h >> 13)) * 1274126177u;
+    h ^= (h >> 16);
+    return static_cast<float>(h & 0xFFFFu) / 65535.0f;
+  };
+  auto noisePeriodic = [&](float u, float v, int period, uint32_t seed) -> float {
+    const float gx = u * static_cast<float>(period);
+    const float gy = v * static_cast<float>(period);
+    const int x0 = static_cast<int>(std::floor(gx));
+    const int y0 = static_cast<int>(std::floor(gy));
+    const float fx = gx - static_cast<float>(x0);
+    const float fy = gy - static_cast<float>(y0);
+    const float sx = fx * fx * (3.0f - 2.0f * fx);
+    const float sy = fy * fy * (3.0f - 2.0f * fy);
+    const float n00 = hashPeriodic(x0, y0, period, seed);
+    const float n10 = hashPeriodic(x0 + 1, y0, period, seed);
+    const float n01 = hashPeriodic(x0, y0 + 1, period, seed);
+    const float n11 = hashPeriodic(x0 + 1, y0 + 1, period, seed);
+    return glm::mix(glm::mix(n00, n10, sx), glm::mix(n01, n11, sx), sy);
+  };
+  auto fbmPeriodic = [&](float u, float v, int basePeriod, uint32_t seed) -> float {
+    float sum = 0.0f;
+    float amp = 0.5f;
+    int p = basePeriod;
+    for (int oct = 0; oct < 4; ++oct) {
+      sum += amp * noisePeriodic(u, v, p, seed + static_cast<uint32_t>(oct) * 97u);
+      p *= 2;
+      amp *= 0.5f;
+    }
+    return sum / 0.9375f;
+  };
+
+  auto uploadMipChain = [&](WGPUTexture tex, uint32_t layer, std::vector<uint8_t> mip0, bool isNormalMap) {
+    uint32_t curSz = kSz;
+    std::vector<uint8_t> cur = std::move(mip0);
+    for (uint32_t mip = 0; mip < kMips; ++mip) {
+      const uint32_t unpaddedRow = curSz * 4u;
+      const uint32_t paddedRow = std::max(256u, (unpaddedRow + 255u) & ~255u);
+      const std::vector<uint8_t>* srcPtr = &cur;
+      std::vector<uint8_t> paddedBuf;
+      if (paddedRow != unpaddedRow) {
+        paddedBuf.assign(static_cast<size_t>(paddedRow) * curSz, 0u);
+        for (uint32_t y = 0; y < curSz; ++y) {
+          std::memcpy(paddedBuf.data() + static_cast<size_t>(y) * paddedRow,
+                      cur.data() + static_cast<size_t>(y) * unpaddedRow,
+                      unpaddedRow);
+        }
+        srcPtr = &paddedBuf;
+      }
+
+      WGPUTexelCopyTextureInfo dst = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+      dst.texture = tex;
+      dst.mipLevel = mip;
+      dst.origin = {0, 0, layer};
+      dst.aspect = WGPUTextureAspect_All;
+
+      WGPUTexelCopyBufferLayout layout = WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;
+      layout.offset = 0;
+      layout.bytesPerRow = paddedRow;
+      layout.rowsPerImage = curSz;
+
+      WGPUExtent3D ext = {curSz, curSz, 1};
+      wgpuQueueWriteTexture(ctx.queue(), &dst, srcPtr->data(), srcPtr->size(), &layout, &ext);
+
+      if (curSz == 1) break;
+      const uint32_t nextSz = curSz >> 1;
+      std::vector<uint8_t> next(static_cast<size_t>(nextSz) * nextSz * 4u);
+      for (uint32_t y = 0; y < nextSz; ++y) {
+        for (uint32_t x = 0; x < nextSz; ++x) {
+          const size_t i00 = (static_cast<size_t>(y * 2) * curSz + (x * 2)) * 4u;
+          const size_t i10 = (static_cast<size_t>(y * 2) * curSz + (x * 2 + 1)) * 4u;
+          const size_t i01 = (static_cast<size_t>(y * 2 + 1) * curSz + (x * 2)) * 4u;
+          const size_t i11 = (static_cast<size_t>(y * 2 + 1) * curSz + (x * 2 + 1)) * 4u;
+          const size_t o = (static_cast<size_t>(y) * nextSz + x) * 4u;
+          if (isNormalMap) {
+            glm::vec3 n(0.0f);
+            for (size_t idx : {i00, i10, i01, i11}) {
+              n.x += (static_cast<float>(cur[idx + 0]) / 255.0f) * 2.0f - 1.0f;
+              n.y += (static_cast<float>(cur[idx + 1]) / 255.0f) * 2.0f - 1.0f;
+              n.z += (static_cast<float>(cur[idx + 2]) / 255.0f) * 2.0f - 1.0f;
+            }
+            n = glm::length(n) > 1e-4f ? glm::normalize(n) : glm::vec3(0.0f, 0.0f, 1.0f);
+            next[o + 0] = static_cast<uint8_t>(std::clamp((n.x * 0.5f + 0.5f) * 255.0f, 0.0f, 255.0f));
+            next[o + 1] = static_cast<uint8_t>(std::clamp((n.y * 0.5f + 0.5f) * 255.0f, 0.0f, 255.0f));
+            next[o + 2] = static_cast<uint8_t>(std::clamp((n.z * 0.5f + 0.5f) * 255.0f, 0.0f, 255.0f));
+            next[o + 3] = 255u;
+          } else {
+            for (size_t c = 0; c < 4; ++c) {
+              const uint32_t avg = (uint32_t(cur[i00 + c]) + uint32_t(cur[i10 + c]) +
+                                    uint32_t(cur[i01 + c]) + uint32_t(cur[i11 + c]) + 2u) >> 2;
+              next[o + c] = static_cast<uint8_t>(avg);
+            }
+          }
+        }
+      }
+      cur = std::move(next);
+      curSz = nextSz;
+    }
+  };
+
+  auto resolveTexFile = [&](const char* rel) -> std::string {
+    if (!assetsRoot.empty()) {
+      const auto p1 = std::filesystem::path(assetsRoot) / rel;
+      if (std::filesystem::exists(p1)) return p1.string();
+    }
+    const auto p2 = std::filesystem::path("public") / rel;
+    if (std::filesystem::exists(p2)) return p2.string();
+    return {};
+  };
+
+  std::vector<float> heightMap(kSz * kSz, 0.5f);
+  std::vector<uint8_t> albBuf(kSz * kSz * 4u, 128u);
+  std::vector<uint8_t> nrmBuf(kSz * kSz * 4u, 128u);
+  std::vector<uint8_t> ormBuf(kSz * kSz * 4u, 255u); // R = AO, G = Roughness, B = Metallic
+
+  auto bakeNormalFromHeight = [&](float bumpStrength) {
+    for (uint32_t y = 0; y < kSz; ++y) {
+      const uint32_t ym = (y + kSz - 1u) % kSz;
+      const uint32_t yp = (y + 1u) % kSz;
+      for (uint32_t x = 0; x < kSz; ++x) {
+        const uint32_t xm = (x + kSz - 1u) % kSz;
+        const uint32_t xp = (x + 1u) % kSz;
+        const float dx = (heightMap[y * kSz + xp] - heightMap[y * kSz + xm]) * bumpStrength;
+        const float dy = (heightMap[yp * kSz + x] - heightMap[ym * kSz + x]) * bumpStrength;
+        const glm::vec3 n = glm::normalize(glm::vec3(-dx, -dy, 1.0f));
+        const size_t o = (static_cast<size_t>(y) * kSz + x) * 4u;
+        nrmBuf[o + 0] = static_cast<uint8_t>(std::clamp((n.x * 0.5f + 0.5f) * 255.0f, 0.0f, 255.0f));
+        nrmBuf[o + 1] = static_cast<uint8_t>(std::clamp((n.y * 0.5f + 0.5f) * 255.0f, 0.0f, 255.0f));
+        nrmBuf[o + 2] = static_cast<uint8_t>(std::clamp((n.z * 0.5f + 0.5f) * 255.0f, 0.0f, 255.0f));
+        nrmBuf[o + 3] = 255u;
+      }
+    }
+  };
+
+  // Note: Albedo detail maps are centered around ~0.5 (128/255) so shader `baseColor * (detail * 2.0)`
+  // preserves exact architectural/biome tints while adding rich high-frequency photographic micro-detail!
+  for (uint32_t layer = 0; layer < kLayers; ++layer) {
+    bool customNormalLoaded = false;
+
+    if (layer == 1) {
+      // Layer 1: Load genuine 512x512 Road Asphalt Albedo + Normal maps from public/textures/road/
+      const std::string albPath = resolveTexFile("textures/road/asphalt-albedo.jpg");
+      const std::string nrmPath = resolveTexFile("textures/road/asphalt-normal.jpg");
+      int iw = 0, ih = 0, ic = 0;
+      if (!albPath.empty()) {
+        if (stbi_uc* px = stbi_load(albPath.c_str(), &iw, &ih, &ic, 4)) {
+          double lumSum = 0.0;
+          for (uint32_t y = 0; y < kSz; ++y) {
+            const int sy = (y * static_cast<uint32_t>(ih)) / kSz;
+            for (uint32_t x = 0; x < kSz; ++x) {
+              const int sx = (x * static_cast<uint32_t>(iw)) / kSz;
+              const stbi_uc* s = px + (sy * iw + sx) * 4;
+              lumSum += (0.299 * s[0] + 0.587 * s[1] + 0.114 * s[2]);
+            }
+          }
+          const float meanLum = std::max(24.0f, static_cast<float>(lumSum / double(kSz * kSz)));
+          for (uint32_t y = 0; y < kSz; ++y) {
+            const int sy = (y * static_cast<uint32_t>(ih)) / kSz;
+            for (uint32_t x = 0; x < kSz; ++x) {
+              const int sx = (x * static_cast<uint32_t>(iw)) / kSz;
+              const stbi_uc* s = px + (sy * iw + sx) * 4;
+              const size_t o = (static_cast<size_t>(y) * kSz + x) * 4u;
+              for (int c = 0; c < 3; ++c) {
+                const float normDetail = std::clamp(0.5f + ((float(s[c]) - meanLum) / meanLum) * 0.36f, 0.24f, 0.82f);
+                albBuf[o + c] = static_cast<uint8_t>(normDetail * 255.0f);
+              }
+              albBuf[o + 3] = 255u;
+              const float agg = std::clamp(float(s[0]) / (meanLum * 1.8f), 0.0f, 1.0f);
+              ormBuf[o + 0] = static_cast<uint8_t>(std::clamp(195.0f + agg * 55.0f, 150.0f, 255.0f));
+              ormBuf[o + 1] = static_cast<uint8_t>(std::clamp(232.0f - agg * 48.0f, 145.0f, 250.0f));
+              ormBuf[o + 2] = 0u;
+            }
+          }
+          stbi_image_free(px);
+        }
+      } else {
+        for (uint32_t y = 0; y < kSz; ++y) {
+          for (uint32_t x = 0; x < kSz; ++x) {
+            const float u = float(x) / float(kSz), v = float(y) / float(kSz);
+            const float g = fbmPeriodic(u, v, 64, 101u) * 0.55f + noisePeriodic(u, v, 256, 107u) * 0.45f;
+            heightMap[y * kSz + x] = g;
+            const size_t o = (static_cast<size_t>(y) * kSz + x) * 4u;
+            const uint8_t d = static_cast<uint8_t>(std::clamp((0.38f + g * 0.26f) * 255.0f, 75.0f, 185.0f));
+            albBuf[o + 0] = d; albBuf[o + 1] = d; albBuf[o + 2] = static_cast<uint8_t>(std::min(255, int(d) + 3)); albBuf[o + 3] = 255u;
+            ormBuf[o + 0] = static_cast<uint8_t>(185.0f + g * 65.0f);
+            ormBuf[o + 1] = static_cast<uint8_t>(228.0f - g * 38.0f);
+            ormBuf[o + 2] = 0u;
+          }
+        }
+      }
+
+      if (!nrmPath.empty()) {
+        if (stbi_uc* npx = stbi_load(nrmPath.c_str(), &iw, &ih, &ic, 4)) {
+          for (uint32_t y = 0; y < kSz; ++y) {
+            const int sy = (y * static_cast<uint32_t>(ih)) / kSz;
+            for (uint32_t x = 0; x < kSz; ++x) {
+              const int sx = (x * static_cast<uint32_t>(iw)) / kSz;
+              const stbi_uc* s = npx + (sy * iw + sx) * 4;
+              const size_t o = (static_cast<size_t>(y) * kSz + x) * 4u;
+              nrmBuf[o + 0] = s[0]; nrmBuf[o + 1] = s[1]; nrmBuf[o + 2] = s[2]; nrmBuf[o + 3] = 255u;
+            }
+          }
+          stbi_image_free(npx);
+          customNormalLoaded = true;
+        }
+      }
+      if (!customNormalLoaded) bakeNormalFromHeight(3.2f);
+    } else {
+      float bumpStrength = 2.4f;
+      for (uint32_t y = 0; y < kSz; ++y) {
+        const float v = static_cast<float>(y) / static_cast<float>(kSz);
+        for (uint32_t x = 0; x < kSz; ++x) {
+          const float u = static_cast<float>(x) / static_cast<float>(kSz);
+          const size_t o = (static_cast<size_t>(y) * kSz + x) * 4u;
+
+          float h = 0.5f;
+          glm::vec3 det(0.5f);
+          float ao = 0.94f, rough = 0.78f, metal = 0.0f;
+
+          if (layer == 0) {
+            // 0: Architectural Troweled Stucco / Plaster
+            const float f1 = fbmPeriodic(u, v, 16, 11u);
+            const float f2 = noisePeriodic(u, v, 96, 23u);
+            h = f1 * 0.65f + f2 * 0.35f;
+            det = glm::vec3(0.45f + h * 0.11f);
+            ao = 0.88f + h * 0.12f;
+            rough = 0.80f - h * 0.10f;
+            bumpStrength = 1.85f;
+          } else if (layer == 2) {
+            // 2: Poured Concrete Slabs with Expansion Joints & Aggregate Pores
+            const float jx = std::min(std::fmod(u * 4.0f, 1.0f), 1.0f - std::fmod(u * 4.0f, 1.0f));
+            const float jy = std::min(std::fmod(v * 4.0f, 1.0f), 1.0f - std::fmod(v * 4.0f, 1.0f));
+            const float joint = std::clamp(std::min(jx, jy) * 58.0f, 0.0f, 1.0f);
+            const float f = fbmPeriodic(u, v, 24, 37u);
+            const float pores = std::max(0.0f, noisePeriodic(u, v, 128, 41u) - 0.72f) * 1.4f;
+            h = (0.35f + f * 0.45f - pores) * (0.25f + 0.75f * joint);
+            det = glm::vec3((0.43f + f * 0.14f) * (0.68f + 0.32f * joint));
+            ao = (0.84f + f * 0.14f) * (0.55f + 0.45f * joint);
+            rough = 0.86f - f * 0.12f;
+            bumpStrength = 2.8f;
+          } else if (layer == 3) {
+            // 3: Stratified Coastal Cliff Granite / Stone
+            const float warp = fbmPeriodic(u, v, 8, 53u) * 0.14f;
+            const float strata = std::abs(std::sin((v + warp) * 6.2831853f * 5.0f));
+            const float crag = fbmPeriodic(u, v, 20, 59u);
+            h = strata * 0.42f + crag * 0.58f;
+            det = glm::vec3(0.39f + h * 0.22f, 0.40f + h * 0.21f, 0.41f + h * 0.20f);
+            ao = 0.65f + h * 0.35f;
+            rough = 0.88f - h * 0.18f;
+            bumpStrength = 4.2f;
+          } else if (layer == 4) {
+            // 4: Running-Bond Masonry Brick & Recessed Mortar
+            const float rowF = v * 12.0f;
+            const int rowIdx = static_cast<int>(std::floor(rowF));
+            const float fy = rowF - std::floor(rowF);
+            const float uShift = u + ((rowIdx & 1) ? 0.5f / 6.0f : 0.0f);
+            const float colF = uShift * 6.0f;
+            const int colIdx = static_cast<int>(std::floor(colF));
+            const float fx = colF - std::floor(colF);
+            const float mortarX = std::clamp(std::min(fx, 1.0f - fx) * 26.0f, 0.0f, 1.0f);
+            const float mortarY = std::clamp(std::min(fy, 1.0f - fy) * 18.0f, 0.0f, 1.0f);
+            const float brickMask = mortarX * mortarY;
+            const float bSeed = hashPeriodic(colIdx, rowIdx, 24, 71u);
+            const float grain = fbmPeriodic(u, v, 32, 73u);
+            h = brickMask * (0.62f + 0.22f * bSeed + 0.16f * grain) + (1.0f - brickMask) * (0.14f + 0.10f * grain);
+            const glm::vec3 brickDet = glm::vec3(0.46f + 0.14f * bSeed, 0.41f + 0.10f * bSeed, 0.39f + 0.08f * bSeed) + (grain - 0.5f) * 0.08f;
+            const glm::vec3 mortarDet(0.56f, 0.55f, 0.53f);
+            det = glm::mix(mortarDet, brickDet, brickMask);
+            ao = 0.52f + 0.46f * brickMask;
+            rough = glm::mix(0.92f, 0.76f - 0.08f * bSeed, brickMask);
+            bumpStrength = 3.8f;
+          } else if (layer == 5) {
+            // 5: Pier / Boardwalk Timber Planks & Wood Grain
+            const float plankF = v * 8.0f;
+            const int pIdx = static_cast<int>(std::floor(plankF));
+            const float py = plankF - std::floor(plankF);
+            const float seam = std::clamp(std::min(py, 1.0f - py) * 32.0f, 0.0f, 1.0f);
+            const float pVar = hashPeriodic(pIdx, 3, 8, 83u);
+            const float ring = 0.5f + 0.5f * std::sin((v * 48.0f + fbmPeriodic(u, v, 8, 89u) * 3.5f) * 6.2831853f);
+            h = seam * (0.55f + 0.25f * ring + 0.20f * pVar);
+            det = glm::vec3(0.44f + 0.12f * pVar + 0.06f * ring, 0.42f + 0.10f * pVar + 0.05f * ring, 0.38f + 0.08f * pVar) * (0.45f + 0.55f * seam);
+            ao = 0.48f + 0.50f * seam;
+            rough = 0.78f - 0.12f * ring;
+            bumpStrength = 3.0f;
+          } else if (layer == 6) {
+            // 6: Brushed Ribbed Architectural / Container Metal
+            const float rib = 0.5f + 0.5f * std::cos(u * 6.2831853f * 16.0f);
+            const float brush = noisePeriodic(u, v, 128, 97u) * 0.25f + noisePeriodic(u * 0.25f, v, 64, 103u) * 0.25f;
+            h = rib * 0.72f + brush * 0.28f;
+            det = glm::vec3(0.45f + 0.10f * rib + (brush - 0.25f) * 0.12f);
+            ao = 0.74f + 0.26f * rib;
+            rough = 0.38f + 0.16f * (1.0f - rib);
+            metal = 0.72f;
+            bumpStrength = 3.1f;
+          } else if (layer == 7) {
+            // 7: Overlapping Barrel / Shingle Roof Tile
+            const float rowF = v * 10.0f;
+            const int rIdx = static_cast<int>(std::floor(rowF));
+            const float fy = rowF - std::floor(rowF);
+            const float uS = u + ((rIdx & 1) ? 0.5f / 10.0f : 0.0f);
+            const float fx = uS * 10.0f - std::floor(uS * 10.0f);
+            const float arch = std::sin(fx * 3.14159265f);
+            const float lip = std::clamp(fy * 7.5f, 0.0f, 1.0f);
+            const float g = fbmPeriodic(u, v, 24, 113u);
+            h = arch * 0.65f * lip + g * 0.22f;
+            det = glm::vec3(0.44f + 0.12f * arch + (g - 0.5f) * 0.08f) * (0.62f + 0.38f * lip);
+            ao = (0.58f + 0.42f * lip) * (0.82f + 0.18f * arch);
+            rough = 0.72f - 0.10f * arch;
+            bumpStrength = 3.6f;
+          } else if (layer == 8) {
+            // 8: Lush Park Turf / Hillside Grass & Clover
+            const float blades = noisePeriodic(u, v, 128, 131u) * 0.55f + fbmPeriodic(u, v, 24, 137u) * 0.45f;
+            const float patch = fbmPeriodic(u, v, 8, 139u);
+            h = blades;
+            det = glm::vec3(0.42f + patch * 0.12f, 0.46f + blades * 0.12f, 0.39f + patch * 0.08f);
+            ao = 0.68f + blades * 0.32f;
+            rough = 0.86f - blades * 0.12f;
+            bumpStrength = 2.6f;
+          } else {
+            // 9: Wind-Rippled Del Sol Beach Sand
+            const float ripple = 0.5f + 0.5f * std::sin((v * 14.0f + fbmPeriodic(u, v, 6, 149u) * 1.2f) * 6.2831853f);
+            const float grain = noisePeriodic(u, v, 192, 151u);
+            h = ripple * 0.62f + grain * 0.38f;
+            det = glm::vec3(0.47f + 0.07f * ripple + (grain - 0.5f) * 0.06f);
+            ao = 0.84f + 0.16f * ripple;
+            rough = 0.82f - 0.16f * std::max(0.0f, grain - 0.78f);
+            bumpStrength = 2.1f;
+          }
+
+          heightMap[y * kSz + x] = h;
+          albBuf[o + 0] = static_cast<uint8_t>(std::clamp(det.r * 255.0f, 0.0f, 255.0f));
+          albBuf[o + 1] = static_cast<uint8_t>(std::clamp(det.g * 255.0f, 0.0f, 255.0f));
+          albBuf[o + 2] = static_cast<uint8_t>(std::clamp(det.b * 255.0f, 0.0f, 255.0f));
+          albBuf[o + 3] = 255u;
+
+          ormBuf[o + 0] = static_cast<uint8_t>(std::clamp(ao * 255.0f, 0.0f, 255.0f));
+          ormBuf[o + 1] = static_cast<uint8_t>(std::clamp(rough * 255.0f, 0.0f, 255.0f));
+          ormBuf[o + 2] = static_cast<uint8_t>(std::clamp(metal * 255.0f, 0.0f, 255.0f));
+          ormBuf[o + 3] = 255u;
+        }
+      }
+      bakeNormalFromHeight(bumpStrength);
+    }
+
+    uploadMipChain(worldAlbedoTex_, layer, albBuf, false);
+    uploadMipChain(worldNormalTex_, layer, nrmBuf, true);
+    uploadMipChain(worldOrmTex_, layer, ormBuf, false);
+  }
+}
+
 void WorldRenderer::initVfxResources(WgpuContext& ctx, const std::string& assetsRoot) {
   WGPUShaderSourceWGSL vfxSrc = WGPU_SHADER_SOURCE_WGSL_INIT;
   vfxSrc.code = {kVfxShaderWgsl, std::strlen(kVfxShaderWgsl)};
@@ -2802,7 +3221,12 @@ void WorldRenderer::render(
   const float aspect = static_cast<float>(ctx.width()) / static_cast<float>(std::max(1u, ctx.height()));
   constexpr float kCameraZNear = 0.045f;
   const glm::mat4 proj = glm::perspectiveZO(glm::radians(safeFov), aspect, kCameraZNear, 2800.0f);
-  const glm::mat4 view = glm::lookAt(camPos, camTarget, glm::vec3(0.0f, 1.0f, 0.0f));
+  const glm::vec3 viewFwd = glm::normalize(camTarget - camPos);
+  glm::vec3 camUp(0.0f, 1.0f, 0.0f);
+  if (std::isfinite(sky.cameraRollRad) && std::abs(sky.cameraRollRad) > 1e-4f && std::abs(viewFwd.y) < 0.985f) {
+    camUp = glm::angleAxis(sky.cameraRollRad, viewFwd) * camUp;
+  }
+  const glm::mat4 view = glm::lookAt(camPos, camTarget, camUp);
   const glm::mat4 vp = proj * view;
 
   const Frustum frustum = Frustum::fromViewProj(vp);
@@ -3085,7 +3509,7 @@ void WorldRenderer::render(
       wp.emissive
     );
     attr.overrideRoughness = -10.0f - std::clamp(wp.roughness, 0.05f, 0.98f);
-    attr.familyAndMetal = std::clamp(wp.metallic, 0.0f, 1.0f);
+    attr.familyAndMetal = std::clamp(wp.metallic, 0.0f, 1.0f) + (wp.isViewmodel ? 20.0f : 0.0f);
     wb.visibleStaging.push_back(attr);
     if (wp.castShadow && wb.shadowNearStaging.size() < wb.maxInstances) {
       wb.shadowNearStaging.push_back(attr);
@@ -3239,7 +3663,7 @@ void WorldRenderer::render(
   ubo.lightViewProjFar = lightProjFar * lightViewFar;
   ubo.camPos = glm::vec4(camPos, timeSec);
   ubo.sunDir = glm::vec4(sunDir, static_cast<float>(lightCount));
-  ubo.sunColor = glm::vec4(sky.sunColor * 1.38f, 1.0f);
+  ubo.sunColor = glm::vec4(sky.sunColor * 1.38f, std::clamp(sky.snowCover, 0.0f, 1.0f));
   ubo.fogColor = glm::vec4(sky.fogColor, sky.nightFactor);
   ubo.weatherParams = glm::vec4(sky.rainIntensity, sky.wetness, sky.lightningFlash, nearExt);
   for (uint32_t li = 0; li < lightCount; ++li) {
@@ -3903,6 +4327,13 @@ void WorldRenderer::shutdown() {
   relBuf(vfxInstVbo_);
   if (vfxArrayView_) { wgpuTextureViewRelease(vfxArrayView_); vfxArrayView_ = nullptr; }
   if (vfxArrayTex_) { wgpuTextureRelease(vfxArrayTex_); vfxArrayTex_ = nullptr; }
+  if (worldAlbedoView_) { wgpuTextureViewRelease(worldAlbedoView_); worldAlbedoView_ = nullptr; }
+  if (worldAlbedoTex_) { wgpuTextureRelease(worldAlbedoTex_); worldAlbedoTex_ = nullptr; }
+  if (worldNormalView_) { wgpuTextureViewRelease(worldNormalView_); worldNormalView_ = nullptr; }
+  if (worldNormalTex_) { wgpuTextureRelease(worldNormalTex_); worldNormalTex_ = nullptr; }
+  if (worldOrmView_) { wgpuTextureViewRelease(worldOrmView_); worldOrmView_ = nullptr; }
+  if (worldOrmTex_) { wgpuTextureRelease(worldOrmTex_); worldOrmTex_ = nullptr; }
+  if (worldSurfSampler_) { wgpuSamplerRelease(worldSurfSampler_); worldSurfSampler_ = nullptr; }
   if (vfxBg_) { wgpuBindGroupRelease(vfxBg_); vfxBg_ = nullptr; }
   if (vfxPipeLayout_) { wgpuPipelineLayoutRelease(vfxPipeLayout_); vfxPipeLayout_ = nullptr; }
   if (vfxBgl_) { wgpuBindGroupLayoutRelease(vfxBgl_); vfxBgl_ = nullptr; }

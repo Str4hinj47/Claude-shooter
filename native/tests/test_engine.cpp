@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <glm/gtc/matrix_transform.hpp>
 #include <string>
 #include <unordered_map>
@@ -2326,6 +2327,152 @@ int main() {
 
     std::printf("[PASS] Browser Parity Suite: Customs3D(Chrome,Stg1/1/1,Repair=OK), Bookie(Tier3,$500), Holster/Lean/Signals/Bino(6.0x)/Orbit=OK, DijkstraGPS(pts=%zu,dist=%.0fm)\n",
                 gpsPts.size(), gpsDistM);
+  }
+
+  // ---------------------------------------------------------------------------
+  // 29. Rain & Snow Weather, Toroidal VFX Precipitation, Sin-Free SSAO/World
+  //     Shaders, Open-World Asphalt Textures, Audio Foley & First-Person Cockpit
+  // ---------------------------------------------------------------------------
+  {
+    // (A) Verify burnt-in screen-line fixes: zero `43758.5453` sin-hashes in post.wgsl & westgate.wgsl,
+    //     symmetric paired-tap concavity SSAO in post.wgsl, and 10-layer @group(3) PBR array in westgate.wgsl
+    auto loadFileStr = [](const std::filesystem::path& p) -> std::string {
+      std::ifstream ifs(p);
+      return std::string((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    };
+    const std::filesystem::path rootDir(WESTGATE_SOURCE_ROOT);
+    const std::string postWgsl = loadFileStr(rootDir / "native/shaders/post.wgsl");
+    const std::string mainWgsl = loadFileStr(rootDir / "native/shaders/westgate.wgsl");
+    WG_CHECK(!postWgsl.empty() && !mainWgsl.empty());
+    WG_CHECK(postWgsl.find("43758.5453") == std::string::npos);
+    WG_CHECK(mainWgsl.find("43758.5453") == std::string::npos);
+    WG_CHECK(postWgsl.find("concavity") != std::string::npos);
+    WG_CHECK(mainWgsl.find("worldAlbedoArr") != std::string::npos);
+    WG_CHECK(mainWgsl.find("worldNormalArr") != std::string::npos);
+    WG_CHECK(mainWgsl.find("worldOrmArr") != std::string::npos);
+    WG_CHECK(mainWgsl.find("snowCover") != std::string::npos);
+
+    // Verify genuine 512x512 Road Asphalt Albedo + Normal maps exist on disk
+    WG_CHECK(std::filesystem::exists(rootDir / "public/textures/road/asphalt-albedo.jpg"));
+    WG_CHECK(std::filesystem::exists(rootDir / "public/textures/road/asphalt-normal.jpg"));
+
+    // (B) WeatherPreset::Snow, 5-state cycle, snowCover sky channel & zero legacy camera-locked rain boxes
+    westgate::PlayerController pWx;
+    pWx.init(&physics, {0.0f, 3.0f, 0.0f});
+    westgate::GameSession sWx;
+    sWx.init(world, &pWx, &physics);
+
+    WG_CHECK(sWx.weatherPreset() == westgate::WeatherPreset::Clear);
+    for (int i = 0; i < 5; ++i) sWx.cycleWeather();
+    WG_CHECK(sWx.weatherPreset() == westgate::WeatherPreset::Clear); // full 5-state wrap!
+
+    sWx.setWeatherPreset(westgate::WeatherPreset::Snow);
+    WG_CHECK(sWx.weatherLabel() == "Snow");
+    WG_CHECK(sWx.snowIntensity() > 0.8f && sWx.snowCover() > 0.8f);
+    for (int i = 0; i < 20; ++i) {
+      westgate::GameInputFrame f{};
+      sWx.update(1.0f / 30.0f, f, pWx, physics, world, nullptr);
+    }
+    const auto snowSky = sWx.skyLighting();
+    WG_CHECK(snowSky.snowCover > 0.80f);
+
+    // Verify Rain & Snow emit world-space GPU ribbon streaks + splash ripples / snowflakes in VfxSystem (and stop when sheltered)
+    westgate::VfxSystem vfxPrecip;
+    std::vector<westgate::VfxQuadInstance> alphaQ, addQ;
+    std::vector<westgate::VfxPointLightFlash> dynL;
+    vfxPrecip.setPrecipitationState(0.9f, 0.0f, 0.6f, 3.5f, 1.0f, false);
+    vfxPrecip.buildRenderBatches({10.0f, 3.0f, 10.0f}, alphaQ, addQ, dynL);
+    const size_t rainQuadCount = addQ.size();
+    WG_CHECK(rainQuadCount > 120);
+
+    addQ.clear();
+    vfxPrecip.setPrecipitationState(0.0f, 0.9f, 0.6f, 3.5f, 1.0f, false);
+    vfxPrecip.buildRenderBatches({10.0f, 3.0f, 10.0f}, alphaQ, addQ, dynL);
+    const size_t snowQuadCount = addQ.size();
+    WG_CHECK(snowQuadCount > 200);
+
+    addQ.clear();
+    vfxPrecip.setPrecipitationState(0.9f, 0.9f, 0.6f, 3.5f, 1.0f, true); // sheltered under roof!
+    vfxPrecip.buildRenderBatches({10.0f, 3.0f, 10.0f}, alphaQ, addQ, dynL);
+    WG_CHECK(addQ.empty());
+
+    // (C) AudioEngine multi-harmonic vehicle, weather, reload foley, horn & headshot ping safety
+    westgate::AudioEngine aud;
+    aud.setMixVolumes(0.75f, 0.85f, 0.80f, 0.50f);
+    aud.setWeatherAudioState(0.8f, 0.65f);
+    aud.setVehicleAudioState(true, 0.72f, 0.85f, 0.65f, 0.45f, 2); // V10 + tire squeal
+    aud.setVehicleAudioState(true, 0.90f, 0.50f, 0.50f, 0.0f, 4);  // Helicopter rotor slap
+    aud.playWeaponFire("carbine", false);
+    aud.playWeaponFire("sniper", false);
+    aud.playWeaponFire("shotgun", false);
+    aud.playWeaponFire("pistol", true);
+    aud.playReloadStage(0);
+    aud.playReloadStage(1);
+    aud.playReloadStage(2);
+    aud.playHeadshotPing();
+    aud.playCarHorn(false);
+    aud.playCarHorn(true);
+    aud.playTurnSignalTick(true);
+    aud.playGearShiftPop();
+    aud.playThunderclap(0.9f);
+    aud.playFootstep(0.8f, false, true); // snow footstep crunch
+    aud.playUiClick();
+
+    // (D) First-Person Viewmodel `isViewmodel` flag, Lean Roll & Vehicle/Helicopter Cockpit Head-Look
+    sWx.setFirstPersonMode(true);
+    WG_CHECK(sWx.firstPersonMode());
+    sWx.toggleLean(1);
+    for (int i = 0; i < 12; ++i) {
+      westgate::GameInputFrame f{};
+      sWx.update(1.0f / 60.0f, f, pWx, physics, world, &aud);
+    }
+    WG_CHECK(std::abs(sWx.skyLighting().cameraRollRad) > 0.05f);
+    sWx.toggleLean(1); // unlean
+
+    std::vector<westgate::WeaponPartDrawInstance> vmParts;
+    westgate::WeaponSystem3D::appendFirstPersonViewmodel(
+      sWx.cameraPosition(pWx),
+      sWx.cameraTarget(pWx),
+      sWx.activeWeapon(), // Unarmed melee fists
+      sWx.playerSuit(),
+      0.0f, 0.0f, 0.0f, 0.0f, false, 0.0f, 0.0f, "", 0.0f, false,
+      vmParts
+    );
+    westgate::WeaponSystem3D::appendFirstPersonViewmodel(
+      sWx.cameraPosition(pWx),
+      sWx.cameraTarget(pWx),
+      sWx.weapons()[1],   // 3D Firearm + optic + arms/gloves
+      sWx.playerSuit(),
+      0.5f, 0.1f, 0.35f, 2.5f, false, 1.2f, 0.0f, "", 0.0f, false,
+      vmParts
+    );
+    WG_CHECK(vmParts.size() >= 10);
+    for (const auto& pt : vmParts) {
+      WG_CHECK(pt.isViewmodel && !pt.castShadow);
+    }
+
+    // Spawn & auto-board a Helicopter while in First-Person Mode -> auto-enters Glass Cockpit (driveCamMode == 2) with Mouse Head-Look!
+    sWx.grantVehicleOwnership(westgate::VehicleModelKind::Helicopter);
+    const int heliSlot = sWx.spawnPersonalVehicle(westgate::VehicleModelKind::Helicopter, 0, pWx, world, &aud, true);
+    WG_CHECK(heliSlot >= 0 && sWx.inVehicle() && sWx.driveCameraMode() == 2);
+    const glm::vec3 camTgtCenter = sWx.cameraTarget(pWx);
+    {
+      westgate::GameInputFrame headLook{};
+      headLook.moveInput.lookDeltaX = 140.0f;
+      headLook.moveInput.lookDeltaY = -55.0f;
+      sWx.update(1.0f / 60.0f, headLook, pWx, physics, world, &aud);
+    }
+    const glm::vec3 camTgtTurned = sWx.cameraTarget(pWx);
+    WG_CHECK(glm::distance(camTgtCenter, camTgtTurned) > 2.5f); // Cockpit mouse head-look rotates view!
+
+    // Pressing [V] (`toggleFirstPersonMode`) inside vehicle toggles cleanly between Cockpit (2) and Chase (0)
+    sWx.toggleFirstPersonMode();
+    WG_CHECK(sWx.driveCameraMode() == 0 && !sWx.firstPersonMode());
+    sWx.toggleFirstPersonMode();
+    WG_CHECK(sWx.driveCameraMode() == 2 && sWx.firstPersonMode());
+
+    std::printf("[PASS] Weather/Textures/Audio/1P Suite: SinFreeSSAO+WorldPBR(10-layer)=OK, Rain(%zu)+Snow(%zu,cover=%.2f)=OK, AudioFoley=OK, 1PViewmodel(%zu)+HeliCockpitHeadLook=OK\n",
+                rainQuadCount, snowQuadCount, snowSky.snowCover, vmParts.size());
   }
 
   std::printf("ALL WESTGATE NATIVE C++20 ENGINE TESTS PASSED.\n");

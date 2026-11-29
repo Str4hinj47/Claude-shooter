@@ -650,7 +650,7 @@ void GameSession::triggerGunsmithTestFire(AudioEngine* audio) {
   muzzleFlashTimer_ = 0.075f;
   if (audio) {
     const auto& w = weapons_[static_cast<size_t>(std::clamp(gunsmithSlot_, 1, static_cast<int>(weapons_.size()) - 1))];
-    audio->playGunshot(w.suppressed, w.id == "shotgun" ? 0.72f : (w.id == "pistol" ? 1.25f : 1.0f));
+    audio->playWeaponFire(w.id, w.suppressed);
   }
 }
 
@@ -1459,21 +1459,31 @@ void GameSession::setWeatherPreset(WeatherPreset preset) {
   if (preset == WeatherPreset::Rain) {
     rainIntensity_ = std::max(rainIntensity_, 0.68f);
     wetness_ = std::max(wetness_, 0.92f);
+    snowIntensity_ = 0.0f;
   } else if (preset == WeatherPreset::Thunderstorm) {
     rainIntensity_ = 1.0f;
     wetness_ = 1.0f;
+    snowIntensity_ = 0.0f;
+  } else if (preset == WeatherPreset::Snow) {
+    rainIntensity_ = 0.0f;
+    wetness_ = std::min(wetness_, 0.18f);
+    snowIntensity_ = 0.88f;
+    snowCover_ = std::max(snowCover_, 0.85f);
   } else if (preset == WeatherPreset::Overcast) {
     rainIntensity_ = 0.0f;
+    snowIntensity_ = 0.0f;
     wetness_ = std::max(wetness_, 0.35f);
   } else {
     rainIntensity_ = 0.0f;
+    snowIntensity_ = 0.0f;
     wetness_ = 0.0f;
+    snowCover_ = 0.0f;
   }
   pushToast("Weather: " + weatherLabel(), 2.5f);
 }
 
 void GameSession::cycleWeather() {
-  const int next = (static_cast<int>(weatherPreset_) + 1) % 4;
+  const int next = (static_cast<int>(weatherPreset_) + 1) % kWeatherPresetCount;
   setWeatherPreset(static_cast<WeatherPreset>(next));
 }
 
@@ -1483,6 +1493,7 @@ std::string GameSession::weatherLabel() const {
     case WeatherPreset::Overcast: return "Overcast";
     case WeatherPreset::Rain: return "Rain";
     case WeatherPreset::Thunderstorm: return "Thunderstorm";
+    case WeatherPreset::Snow: return "Snow";
   }
   return "Clear";
 }
@@ -1526,19 +1537,30 @@ SkyLightingState GameSession::skyLighting() const {
     s.nightFactor = 1.0f;
   }
 
-  // Apply dynamic weather cloud darkening, storm haze, wetness & lightning flash
+  // Apply dynamic weather cloud darkening, storm haze, winter snow luminance, wetness & lightning flash
   const float cloudCover = (weatherPreset_ == WeatherPreset::Overcast) ? 0.45f
                          : (weatherPreset_ == WeatherPreset::Rain) ? 0.70f
-                         : (weatherPreset_ == WeatherPreset::Thunderstorm) ? 0.90f : 0.0f;
-  const glm::vec3 stormGrey(0.18f, 0.21f, 0.26f);
+                         : (weatherPreset_ == WeatherPreset::Thunderstorm) ? 0.90f
+                         : (weatherPreset_ == WeatherPreset::Snow) ? 0.62f : 0.0f;
+  const glm::vec3 stormGrey = (weatherPreset_ == WeatherPreset::Snow)
+                            ? glm::vec3(0.56f, 0.63f, 0.73f)
+                            : glm::vec3(0.18f, 0.21f, 0.26f);
   s.clearColor = glm::mix(s.clearColor, stormGrey * (1.0f - 0.6f * s.nightFactor), cloudCover);
   s.fogColor = glm::mix(s.fogColor, stormGrey * (1.0f - 0.55f * s.nightFactor), cloudCover * 0.85f);
-  s.sunColor *= (1.0f - cloudCover * 0.58f);
+  s.sunColor *= (1.0f - cloudCover * (weatherPreset_ == WeatherPreset::Snow ? 0.32f : 0.58f));
   s.sunColor += glm::vec3(0.85f, 0.92f, 1.0f) * (lightningFlash_ * 2.4f);
   s.clearColor += glm::vec3(0.45f, 0.52f, 0.68f) * lightningFlash_;
   s.rainIntensity = rainIntensity_;
   s.wetness = wetness_;
   s.lightningFlash = lightningFlash_;
+  s.snowCover = snowCover_;
+  if (inVehicle() && driveCamMode_ == 2) {
+    if (const auto* cv = currentVehicle()) {
+      s.cameraRollRad = std::clamp(-cv->rollRad * (cv->isAircraft ? 0.72f : 0.55f), -0.35f, 0.35f);
+    }
+  } else if (!anyStudioModalOpen()) {
+    s.cameraRollRad = -leanAmount_ * 0.135f;
+  }
   return s;
 }
 
@@ -2058,6 +2080,7 @@ int GameSession::spawnPersonalVehicle(VehicleModelKind kind, int paintIdx, Playe
     auto& spawned = vehicles_[static_cast<size_t>(slot)];
     spawned.occupiedByPlayer = true;
     if (spawned.isAircraft) spawned.rotorRpm01 = 0.65f;
+    if (firstPersonMode_) driveCamMode_ = 2;
     activeVehicleIdx_ = slot;
     player.teleport(spawned.pos + glm::vec3(0.0f, 0.65f, 0.0f), glm::degrees(spawned.yawRad));
   } else {
@@ -2690,7 +2713,7 @@ void GameSession::fireActiveWeapon(PlayerController& player, PhysicsWorld& physi
   if (w.underbarrel == WeaponUnderbarrelKind::VerticalGrip) kickAdd *= 0.82f;
   if (w.underbarrel == WeaponUnderbarrelKind::AngledGrip) kickAdd *= 0.90f;
   recoilImpulse_ = std::min(1.0f, recoilImpulse_ + kickAdd);
-  if (audio) audio->playGunshot(w.suppressed, 1.0f);
+  if (audio) audio->playWeaponFire(w.id, w.suppressed);
 
   const glm::vec3 camPos = cameraPosition(player);
   const glm::vec3 camTgt = cameraTarget(player);
@@ -2879,7 +2902,10 @@ void GameSession::fireActiveWeapon(PlayerController& player, PhysicsWorld& physi
     lastHitHeadshot_ = scoredHeadshot;
     hitmarkerTimer_ = scoredHeadshot ? 0.28f : 0.18f;
     addBodyStatXp(BodyStatKind::Marksmanship, scoredHeadshot ? 8.5f : 2.5f);
-    if (audio) audio->playImpact(scoredHeadshot ? 0.95f : 0.5f);
+    if (audio) {
+      if (scoredHeadshot) audio->playHeadshotPing();
+      else audio->playImpact(0.55f);
+    }
   }
   if (!w.suppressed) {
     reportCrime(CrimeKind::Gunfire, player.position(), world, audio);
@@ -3118,20 +3144,25 @@ void GameSession::updateTrafficAndVehicles(float dt, const GameInputFrame& input
         }
         if (v.isAircraft) v.rotorRpm01 = std::max(v.rotorRpm01, 0.58f);
         activeVehicleIdx_ = bestIdx;
+        cockpitLookYawRad_ = 0.0f;
+        cockpitLookPitchRad_ = 0.0f;
+        if (firstPersonMode_) {
+          driveCamMode_ = 2;
+        }
         const VehicleSpec& sp = vehicleSpec(v.kind);
         if (v.isAircraft) {
-          pushToast(std::string(sp.displayName) + ": [WASD] Cyclic/Yaw | [Space] Climb | [C] Descend | [G] Exit", 4.0f);
+          pushToast(std::string(sp.displayName) + ": [WASD] Cyclic/Yaw | [Space] Climb | [C] Descend | [V] Cockpit | [G] Exit", 4.0f);
         } else if (v.isBoat) {
-          pushToast(std::string(sp.displayName) + ": [WASD] Throttle/Steer | [Space] Brake | [G] Exit", 3.5f);
+          pushToast(std::string(sp.displayName) + ": [WASD] Throttle/Steer | [Space] Brake | [V] Helm Cam | [G] Exit", 3.5f);
         } else {
-          pushToast(std::string(sp.displayName) + ": [WASD] Drive | [Space] Handbrake Drift | [H] Horn/Siren | [G] Exit", 3.2f);
+          pushToast(std::string(sp.displayName) + ": [WASD] Drive | [Space] Handbrake | [H] Horn/Siren | [V] Cockpit | [G] Exit", 3.2f);
         }
       }
     }
   }
 
   const glm::vec3 pPos = player.position();
-  const float roadGripWeather = 1.0f - wetness_ * 0.24f;
+  const float roadGripWeather = std::min(1.0f - wetness_ * 0.24f, 1.0f - snowCover_ * 0.36f);
 
   auto sampleDriveSurfaceY = [&](float x, float z, float refY) -> float {
     float groundY = world.heightfield.sampleHeight(x, z);
@@ -3376,8 +3407,13 @@ void GameSession::updateTrafficAndVehicles(float dt, const GameInputFrame& input
 
       if (input.secondaryAction && sirenCooldown_ <= 0.0f) {
         sirenCooldown_ = 0.32f;
-        if (sp.hasEmergencyStrobe) v.sirenActive = !v.sirenActive;
-        if (audio) audio->playSirenPulse();
+        if (sp.hasEmergencyStrobe) {
+          v.sirenActive = !v.sirenActive;
+          if (audio) audio->playSirenPulse();
+        } else if (audio) {
+          const bool sporty = (v.kind == VehicleModelKind::Ferrari || v.kind == VehicleModelKind::R8 || v.kind == VehicleModelKind::Audi);
+          audio->playCarHorn(sporty);
+        }
       }
 
       // Auto-reverse / service brake split matching src/game/vehicles/physics.ts
@@ -4869,10 +4905,14 @@ void GameSession::update(float dt, const GameInputFrame& input, PlayerController
     timeOfDayHours_ = std::fmod(timeOfDayHours_ + dt * 0.015f, 24.0f);
   }
 
-  // Dynamic weather transitions (rain streaks, wet asphalt sheen, lightning & thunder)
+  // Dynamic weather transitions (rain streaks, wet asphalt sheen, snow accumulation, lightning & thunder)
   const float targetRain = (weatherPreset_ == WeatherPreset::Rain) ? 0.68f
                          : (weatherPreset_ == WeatherPreset::Thunderstorm) ? 1.0f : 0.0f;
   rainIntensity_ += (targetRain - rainIntensity_) * std::min(1.0f, dt * 1.4f);
+  const float targetSnow = (weatherPreset_ == WeatherPreset::Snow) ? 0.92f : 0.0f;
+  snowIntensity_ += (targetSnow - snowIntensity_) * std::min(1.0f, dt * 1.15f);
+  const float targetSnowCover = (weatherPreset_ == WeatherPreset::Snow) ? 0.94f : 0.0f;
+  snowCover_ += (targetSnowCover - snowCover_) * std::min(1.0f, dt * (targetSnowCover > snowCover_ ? 0.45f : 0.28f));
   const float targetWet = (weatherPreset_ == WeatherPreset::Rain || weatherPreset_ == WeatherPreset::Thunderstorm) ? 1.0f
                         : (weatherPreset_ == WeatherPreset::Overcast) ? 0.35f : 0.0f;
   wetness_ += (targetWet - wetness_) * std::min(1.0f, dt * 0.35f);
@@ -4883,22 +4923,84 @@ void GameSession::update(float dt, const GameInputFrame& input, PlayerController
       rng_ = rng_ * 1664525u + 1013904223u;
       thunderCooldown_ = 5.5f + static_cast<float>(rng_ % 700) * 0.01f;
       lightningFlash_ = 1.0f;
-      if (audio) audio->playExplosion(player.position() + glm::vec3(30.0f, 35.0f, 20.0f));
+      if (audio) audio->playThunderclap(0.95f);
     }
   }
 
-  // Update 3D spatial audio listener + engine RPM rumble
+  // Feed world-space precipitation (Rain Streaks, Puddle Ripples, Swirling Snowflakes) with overhead roof shelter test
+  {
+    const glm::vec3 camRef = inVehicle() && currentVehicle() ? currentVehicle()->pos : player.position();
+    const RaycastHit roofCheck = physics.raycast(camRef + glm::vec3(0.0f, 1.85f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f), 14.0f);
+    const bool sheltered = roofCheck.hit && roofCheck.distance < 12.5f;
+    const float windX = (weatherPreset_ == WeatherPreset::Thunderstorm) ? 1.35f
+                      : (weatherPreset_ == WeatherPreset::Snow) ? (0.65f + 0.35f * std::sin(animClock_ * 0.35f)) : 0.48f;
+    const float nearGroundY = world.heightfield.sampleHeight(camRef.x, camRef.z);
+    vfx_.setPrecipitationState(rainIntensity_, snowIntensity_, windX, animClock_, nearGroundY, sheltered);
+  }
+
+  // First-person cockpit mouse head-look when driving/flying in Cockpit View (driveCamMode_ == 2)
+  if (inVehicle() && driveCamMode_ == 2 && !anyStudioModalOpen()) {
+    const float dx = input.moveInput.lookDeltaX;
+    const float dy = input.moveInput.lookDeltaY;
+    if (std::abs(dx) > 0.001f || std::abs(dy) > 0.001f) {
+      cockpitLookYawRad_ = std::clamp(cockpitLookYawRad_ - dx * 0.0028f, -1.36f, 1.36f);
+      cockpitLookPitchRad_ = std::clamp(cockpitLookPitchRad_ - dy * 0.0024f, -0.62f, 0.58f);
+      cockpitLookIdleTimer_ = 0.0f;
+    } else {
+      cockpitLookIdleTimer_ += dt;
+      if (const auto* cv = currentVehicle(); cv && std::abs(cv->speed) > 3.5f && cockpitLookIdleTimer_ > 1.15f) {
+        cockpitLookYawRad_ *= (1.0f - std::min(1.0f, dt * 2.2f));
+        cockpitLookPitchRad_ *= (1.0f - std::min(1.0f, dt * 2.2f));
+      }
+    }
+  } else {
+    cockpitLookYawRad_ = 0.0f;
+    cockpitLookPitchRad_ = 0.0f;
+  }
+
+  // Update 3D spatial audio listener + multi-harmonic vehicle RPM, tire squeal, blinker relay & weather beds
   if (audio) {
     audio->setListener(player.position() + glm::vec3(0.0f, 1.5f, 0.0f), player.yaw());
+    const float windBed = (weatherPreset_ == WeatherPreset::Thunderstorm) ? 0.92f
+                        : (weatherPreset_ == WeatherPreset::Snow) ? 0.58f
+                        : (weatherPreset_ == WeatherPreset::Rain) ? 0.36f
+                        : (weatherPreset_ == WeatherPreset::Overcast) ? 0.16f : 0.0f;
+    audio->setWeatherAudioState(rainIntensity_, windBed);
+
     if (const auto* veh = currentVehicle()) {
       const auto& vsp = vehicleSpec(veh->kind);
       const float spdRatio = std::clamp(std::abs(veh->speed) / std::max(1.0f, veh->maxSpeed), 0.0f, 1.2f);
       const float rpmRatio = (veh->isAircraft || veh->isBoat)
         ? (veh->isAircraft ? std::max(0.25f, veh->rotorRpm01) : spdRatio)
         : std::clamp((veh->rpm - vsp.idleRpm) / std::max(500.0f, vsp.redlineRpm - vsp.idleRpm), 0.0f, 1.05f);
-      audio->setEngineState(!veh->destroyed, 0.30f * spdRatio + 0.70f * rpmRatio);
+      int cylArchetype = 0; // I4
+      if (veh->isAircraft) cylArchetype = 4;
+      else if (veh->isBoat) cylArchetype = 3;
+      else if (veh->kind == VehicleModelKind::Ferrari || veh->kind == VehicleModelKind::R8 || veh->kind == VehicleModelKind::Audi) cylArchetype = 2; // Exotic V10
+      else if (veh->kind == VehicleModelKind::Mustang || veh->kind == VehicleModelKind::Challenger || veh->kind == VehicleModelKind::Offroad ||
+               veh->kind == VehicleModelKind::Mercedes || veh->kind == VehicleModelKind::Semi || veh->kind == VehicleModelKind::Kraz ||
+               veh->kind == VehicleModelKind::PoliceCruiser || veh->kind == VehicleModelKind::Firetruck) cylArchetype = 1; // V8
+      const float throt01 = std::clamp(std::abs(input.moveInput.moveForward), 0.0f, 1.0f);
+      const float squeal01 = (!veh->isAircraft && !veh->isBoat && !veh->airborne)
+        ? std::clamp((veh->slipIntensity - 0.18f) * 1.35f, 0.0f, 1.0f) * (1.0f - snowCover_ * 0.65f)
+        : 0.0f;
+      audio->setVehicleAudioState(!veh->destroyed, rpmRatio, throt01, spdRatio, squeal01, cylArchetype);
+
+      if (!veh->isAircraft && !veh->isBoat && veh->gear > prevAudioGear_ && veh->gear >= 2 && throt01 > 0.45f) {
+        audio->playGearShiftPop();
+      }
+      prevAudioGear_ = veh->gear;
+
+      if (leftTurnSignal_ || rightTurnSignal_) {
+        const bool tickPhase = std::fmod(animClock_ * 1.9f, 1.0f) < 0.52f;
+        if (tickPhase != prevBlinkerTickPhase_) {
+          prevBlinkerTickPhase_ = tickPhase;
+          audio->playTurnSignalTick(tickPhase);
+        }
+      }
     } else {
-      audio->setEngineState(false, 0.0f);
+      audio->setVehicleAudioState(false, 0.0f, 0.0f, 0.0f, 0.0f, 0);
+      prevAudioGear_ = 1;
     }
   }
 
@@ -4941,15 +5043,30 @@ void GameSession::update(float dt, const GameInputFrame& input, PlayerController
     rightTurnSignal_ = false;
   }
 
-  // Reloading
+  // Reloading + 3-stage mechanical reload foley (mag release -> mag seat -> slide/bolt rack)
   auto& activeW = weapons_[static_cast<size_t>(activeWeapon_)];
   if (!activeW.isMelee && input.reloadPressed && reloadTimer_ <= 0.0f && activeW.magAmmo < activeW.magSize && activeW.reserveAmmo > 0) {
     reloadTimer_ = activeW.reloadTime;
+    reloadFoleyStage_ = 0;
   }
   if (reloadTimer_ > 0.0f) {
     reloadTimer_ -= dt;
+    const float prog = 1.0f - std::clamp(reloadTimer_ / std::max(0.1f, activeW.reloadTime), 0.0f, 1.0f);
+    if (audio) {
+      if (reloadFoleyStage_ == 0 && prog >= 0.14f) {
+        reloadFoleyStage_ = 1;
+        audio->playReloadStage(0);
+      } else if (reloadFoleyStage_ == 1 && prog >= 0.52f) {
+        reloadFoleyStage_ = 2;
+        audio->playReloadStage(1);
+      } else if (reloadFoleyStage_ == 2 && prog >= 0.82f) {
+        reloadFoleyStage_ = 3;
+        audio->playReloadStage(2);
+      }
+    }
     if (reloadTimer_ <= 0.0f) {
       reloadTimer_ = 0.0f;
+      reloadFoleyStage_ = 0;
       const int need = activeW.magSize - activeW.magAmmo;
       const int take = std::min(need, activeW.reserveAmmo);
       activeW.magAmmo += take;
@@ -4968,7 +5085,7 @@ void GameSession::update(float dt, const GameInputFrame& input, PlayerController
     player.update(dt, footMove);
     if (player.steppedThisFrame() && audio) {
       const bool inWater = player.position().y < 0.25f;
-      audio->playFootstep(player.stepIntensity(), inWater);
+      audio->playFootstep(player.stepIntensity(), inWater, snowCover_ > 0.35f);
     }
     const bool blocking = aiming_ && activeW.isMelee;
     if (playerAttackClip_.empty()) {
@@ -5102,10 +5219,17 @@ glm::vec3 GameSession::cameraPosition(const PlayerController& player) const {
   if (activeVehicleIdx_ >= 0 && activeVehicleIdx_ < static_cast<int>(vehicles_.size())) {
     const auto& v = vehicles_[static_cast<size_t>(activeVehicleIdx_)];
     const VehicleSpec& sp = vehicleSpec(v.kind);
-    if (driveCamMode_ == 2 && !v.isAircraft) {
-      // Hood / Bonnet camera
-      const glm::vec3 vFwd(std::sin(v.yawRad), -std::sin(v.pitchRad), std::cos(v.yawRad));
-      return v.pos + glm::vec3(0.0f, sp.height * 0.84f + v.suspHeave, 0.0f) + vFwd * (sp.length * 0.14f);
+    if (driveCamMode_ == 2) {
+      // First-Person Driver / Helicopter Glass Cockpit Camera (positioned cleanly at windshield/canopy with chassis pitch/roll)
+      const glm::vec3 vFwd(std::sin(v.yawRad) * std::cos(v.pitchRad), -std::sin(v.pitchRad), std::cos(v.yawRad) * std::cos(v.pitchRad));
+      const glm::vec3 vLeft(std::cos(v.yawRad), 0.0f, -std::sin(v.yawRad));
+      if (v.isAircraft) {
+        return v.pos + glm::vec3(0.0f, sp.height * 0.56f, 0.0f) + vFwd * (sp.length * 0.26f) + vLeft * 0.28f;
+      }
+      if (v.isBoat) {
+        return v.pos + glm::vec3(0.0f, sp.height * 0.88f + v.suspHeave, 0.0f) + vFwd * (sp.length * 0.06f);
+      }
+      return v.pos + glm::vec3(0.0f, sp.height * 0.84f + v.suspHeave, 0.0f) + vFwd * (sp.length * 0.16f) + vLeft * (sp.width * 0.16f);
     }
     const float yaw = player.yaw();
     const float pitch = player.pitch();
@@ -5198,9 +5322,15 @@ glm::vec3 GameSession::cameraTarget(const PlayerController& player) const {
   if (activeVehicleIdx_ >= 0 && activeVehicleIdx_ < static_cast<int>(vehicles_.size())) {
     const auto& v = vehicles_[static_cast<size_t>(activeVehicleIdx_)];
     const VehicleSpec& sp = vehicleSpec(v.kind);
-    if (driveCamMode_ == 2 && !v.isAircraft) {
-      const glm::vec3 vFwd(std::sin(v.yawRad), -std::sin(v.pitchRad), std::cos(v.yawRad));
-      return v.pos + glm::vec3(0.0f, sp.height * 0.78f + v.suspHeave, 0.0f) + vFwd * 18.0f;
+    if (driveCamMode_ == 2) {
+      const float lookYaw = v.yawRad + cockpitLookYawRad_;
+      const float lookPitch = std::clamp(-v.pitchRad + cockpitLookPitchRad_, -1.15f, 1.15f);
+      const glm::vec3 lookDir(
+        std::sin(lookYaw) * std::cos(lookPitch),
+        std::sin(lookPitch),
+        std::cos(lookYaw) * std::cos(lookPitch)
+      );
+      return cameraPosition(player) + lookDir * 24.0f;
     }
     return v.pos + glm::vec3(0.0f, sp.height * 0.72f + 0.35f + v.suspHeave * 0.35f, 0.0f);
   }
@@ -5477,19 +5607,8 @@ std::vector<WorldMarkerBox> GameSession::gatherWorldMarkers(float elapsedSec) co
     }
   }
 
-  // 3D Falling Rain Streaks around the camera when Weather = Rain or Thunderstorm
-  if (rainIntensity_ > 0.05f) {
-    const int drops = static_cast<int>(rainIntensity_ * 110.0f);
-    for (int i = 0; i < drops; ++i) {
-      const float h1 = std::fmod(static_cast<float>(i * 73 + 19) * 0.6180339f, 1.0f);
-      const float h2 = std::fmod(static_cast<float>(i * 137 + 41) * 0.381966f, 1.0f);
-      const float h3 = std::fmod(static_cast<float>(i * 211 + 7) * 0.754877f + animClock_ * 1.45f, 1.0f);
-      const float rx = lastCamFocus_.x + (h1 - 0.5f) * 34.0f;
-      const float rz = lastCamFocus_.z + (h2 - 0.5f) * 34.0f;
-      const float ry = lastCamFocus_.y + 14.0f - h3 * 22.0f;
-      out.push_back({{rx, ry, rz}, {0.025f, 0.55f, 0.025f}, 0.0f, {0.68f, 0.80f, 0.96f}, 0.14f});
-    }
-  }
+  // Note: Rain Streaks, Ground Splash Ripples & Wind-Swirling Snowflakes are now rendered
+  // via world-space toroidal GPU HDR ribbons/billboards in VfxSystem (zero camera-locked box lines!).
 
   if (inVehicle() && (leftTurnSignal_ || rightTurnSignal_)) {
     if (const auto* cv = currentVehicle()) {

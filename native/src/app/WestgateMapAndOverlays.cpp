@@ -1689,6 +1689,15 @@ void drawMenuDossierPanel(
     if (ImGui::Button("Cycle Time of Day [T]")) session.cycleTimeOfDay();
     ImGui::SameLine();
     if (ImGui::Button("Cycle Weather [Y]")) session.cycleWeather();
+    if (ImGui::Button("Clear")) session.setWeatherPreset(WeatherPreset::Clear);
+    ImGui::SameLine();
+    if (ImGui::Button("Overcast")) session.setWeatherPreset(WeatherPreset::Overcast);
+    ImGui::SameLine();
+    if (ImGui::Button("Rain")) session.setWeatherPreset(WeatherPreset::Rain);
+    ImGui::SameLine();
+    if (ImGui::Button("Thunderstorm")) session.setWeatherPreset(WeatherPreset::Thunderstorm);
+    ImGui::SameLine();
+    if (ImGui::Button("Snow")) session.setWeatherPreset(WeatherPreset::Snow);
     ImGui::TextDisabled("Current Sky: %s   •   Weather: %s", session.timeOfDayLabel().c_str(), session.weatherLabel().c_str());
   }
 

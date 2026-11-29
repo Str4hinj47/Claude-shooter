@@ -23,6 +23,10 @@ const char* shortDistrictForPhone(const glm::vec3& p, const WorldData& world) {
 }
 
 int computeCelsiusTemp(float todHours, const std::string& weatherLbl) {
+  if (weatherLbl.find("Snow") != std::string::npos) {
+    const float dayWave = std::sin(((todHours - 8.0f) / 24.0f) * 6.2831853f);
+    return static_cast<int>(std::round(-2.0f + dayWave * 2.5f));
+  }
   const float dayWave = std::sin(((todHours - 8.0f) / 24.0f) * 6.2831853f);
   int base = static_cast<int>(std::round(27.0f + dayWave * 5.0f));
   if (weatherLbl.find("Storm") != std::string::npos) base -= 7;
@@ -85,6 +89,16 @@ void drawSquircleTile(ImDrawList* dl, ImVec2 p0, ImVec2 p1, float rounding, ImU3
 
 void drawSunOrMoonIcon(ImDrawList* dl, ImVec2 c, float r, float todHours, const std::string& wx) {
   const bool night = (todHours < 6.0f || todHours >= 19.5f);
+  if (wx.find("Snow") != std::string::npos) {
+    // Crisp 6-spoke crystal snowflake
+    const ImU32 snowCol = IM_COL32(236, 248, 255, 255);
+    for (int i = 0; i < 6; ++i) {
+      const float a = static_cast<float>(i) * (6.2831853f / 6.0f);
+      dl->AddLine(c, {c.x + std::cos(a) * r * 0.92f, c.y + std::sin(a) * r * 0.92f}, snowCol, 1.9f);
+    }
+    dl->AddCircleFilled(c, r * 0.22f, snowCol, 12);
+    return;
+  }
   if (wx.find("Rain") != std::string::npos || wx.find("Storm") != std::string::npos) {
     // Cloud + rain streaks
     dl->AddCircleFilled({c.x - r * 0.35f, c.y}, r * 0.48f, IM_COL32(238, 246, 255, 245));
@@ -1267,6 +1281,32 @@ void updateAndDrawPhoneOs(
           const float ry = fc0.y + 38.0f + si * 26.0f;
           dl->AddText(fBody, 13.0f, {fc0.x + 16.0f, ry}, IM_COL32(255, 255, 255, 245), slots[si]);
           dl->AddText(fMono, 13.0f, {fc1.x - 104.0f, ry}, IM_COL32(254, 240, 138, 250), temps[si]);
+        }
+
+        // Quick Atmospheric Control Pills (Clear / Overcast / Rain / Storm / Snow)
+        const char* wxNames[5] = {"Clear", "Cloud", "Rain", "Storm", "Snow"};
+        const WeatherPreset wxPresets[5] = {
+          WeatherPreset::Clear, WeatherPreset::Overcast, WeatherPreset::Rain, WeatherPreset::Thunderstorm, WeatherPreset::Snow
+        };
+        const float pillY = fc1.y + 14.0f;
+        const float pillW = (bodyW - 16.0f) / 5.0f;
+        for (int wi = 0; wi < 5; ++wi) {
+          const ImVec2 p0(bodyX + wi * (pillW + 4.0f), pillY);
+          const ImVec2 p1(p0.x + pillW, pillY + 30.0f);
+          ImGui::SetCursorScreenPos(p0);
+          char idBuf[32];
+          std::snprintf(idBuf, sizeof(idBuf), "##WxPill%d", wi);
+          const bool clk = ImGui::InvisibleButton(idBuf, {pillW, 30.0f});
+          const bool active = (session.weatherPreset() == wxPresets[wi]);
+          const ImU32 bg = active ? IM_COL32(255, 255, 255, 235) : (ImGui::IsItemHovered() ? IM_COL32(255, 255, 255, 78) : IM_COL32(255, 255, 255, 42));
+          const ImU32 fg = active ? IM_COL32(14, 116, 224, 255) : IM_COL32(255, 255, 255, 245);
+          dl->AddRectFilled(p0, p1, bg, 10.0f);
+          const ImVec2 lsz = fBody->CalcTextSizeA(11.5f, pillW, 0.0f, wxNames[wi]);
+          dl->AddText(fBody, 11.5f, {p0.x + (pillW - lsz.x) * 0.5f, p0.y + 8.0f}, fg, wxNames[wi]);
+          if (clk) {
+            session.setWeatherPreset(wxPresets[wi]);
+            if (audio) audio->playUiClick();
+          }
         }
       }
     }

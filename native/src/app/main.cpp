@@ -639,7 +639,8 @@ int main(int argc, char** argv) {
   if (!weatherOverride.empty()) {
     if (weatherOverride == "overcast") session.setWeatherPreset(westgate::WeatherPreset::Overcast);
     else if (weatherOverride == "rain") session.setWeatherPreset(westgate::WeatherPreset::Rain);
-    else if (weatherOverride == "storm") session.setWeatherPreset(westgate::WeatherPreset::Thunderstorm);
+    else if (weatherOverride == "storm" || weatherOverride == "thunderstorm") session.setWeatherPreset(westgate::WeatherPreset::Thunderstorm);
+    else if (weatherOverride == "snow") session.setWeatherPreset(westgate::WeatherPreset::Snow);
     else session.setWeatherPreset(westgate::WeatherPreset::Clear);
   }
 

@@ -202,6 +202,13 @@ struct VfxSystem::Impl {
   std::vector<GroundDecal> decals;
   std::vector<GroundDecal> skidmarks;
   std::vector<TransientFlashLight> flashLights;
+
+  float precipRain01 = 0.0f;
+  float precipSnow01 = 0.0f;
+  float precipWindX = 0.0f;
+  float precipTimeSec = 0.0f;
+  float precipGroundY = 0.0f;
+  bool precipSheltered = false;
   size_t nextDecalRingIdx = 0;
   size_t nextSkidRingIdx = 0;
   uint32_t rng = 0xA511E9B3u;
@@ -961,6 +968,129 @@ void VfxSystem::buildRenderBatches(
       fl.peakIntensity * fade
     });
   }
+
+  // 5. World-Space Toroidal Rain Streaks, Puddle Splash Rings & Wind-Swirling Snowflakes
+  if (!impl_->precipSheltered && (impl_->precipRain01 > 0.03f || impl_->precipSnow01 > 0.03f)) {
+    auto hashU32 = [](uint32_t x) -> float {
+      x ^= x >> 16;
+      x *= 0x7feb352du;
+      x ^= x >> 15;
+      x *= 0x846ca68bu;
+      x ^= x >> 16;
+      return static_cast<float>(x & 0xFFFFFFu) / static_cast<float>(0x1000000u);
+    };
+    auto wrapToroid = [](float worldCoord, float centerCoord, float span) -> float {
+      float rel = std::fmod(worldCoord - centerCoord, span);
+      if (rel < -span * 0.5f) rel += span;
+      if (rel >  span * 0.5f) rel -= span;
+      return centerCoord + rel;
+    };
+
+    const float tSec = impl_->precipTimeSec;
+    const float wind = impl_->precipWindX;
+
+    if (impl_->precipRain01 > 0.03f) {
+      const int rainDrops = static_cast<int>(std::clamp(impl_->precipRain01, 0.0f, 1.0f) * 380.0f);
+      const glm::vec3 streakDir = glm::normalize(glm::vec3(wind * 0.14f, -1.0f, 0.045f));
+      constexpr float kSpanXZ = 42.0f;
+      constexpr float kSpanY = 22.0f;
+
+      for (int i = 0; i < rainDrops; ++i) {
+        const uint32_t seed = static_cast<uint32_t>(i) * 747796405u + 2891336453u;
+        const float wx0 = hashU32(seed) * kSpanXZ;
+        const float wz0 = hashU32(seed + 1u) * kSpanXZ;
+        const float wy0 = hashU32(seed + 2u) * kSpanY;
+        const float fallSpd = 18.5f + hashU32(seed + 3u) * 7.5f;
+
+        const float wx = wrapToroid(wx0 + wind * tSec * 2.4f, camPos.x, kSpanXZ);
+        const float wz = wrapToroid(wz0 + tSec * 0.8f, camPos.z, kSpanXZ);
+        const float wy = wrapToroid(wy0 - tSec * fallSpd, camPos.y + 3.0f, kSpanY);
+        if (wy < impl_->precipGroundY + 0.15f) continue;
+
+        const float dCam = glm::distance(glm::vec3(wx, wy, wz), camPos);
+        if (dCam < 1.15f) continue; // never stick near camera lens!
+        const float edgeFade = (1.0f - std::clamp((dCam - 13.0f) / 8.0f, 0.0f, 1.0f)) *
+                               std::clamp((dCam - 1.15f) / 1.4f, 0.0f, 1.0f);
+        if (edgeFade <= 0.02f) continue;
+
+        VfxQuadInstance q{};
+        q.posAndMode = glm::vec4(wx, wy, wz, static_cast<float>(VfxQuadMode::AxisRibbon));
+        q.axisU = glm::vec4(streakDir * (0.36f + 0.16f * impl_->precipRain01), 0.011f);
+        q.color = glm::vec4(0.68f, 0.78f, 0.94f, (0.14f + 0.12f * impl_->precipRain01) * edgeFade);
+        q.params = glm::vec4(static_cast<float>(VfxTexLayer::SoftGlowStreak), 0.0f, 0.0f, 1.0f);
+        outAdditiveQuads.push_back(q);
+      }
+
+      // Ground raindrop splash ripples around player/camera
+      const int splashes = static_cast<int>(impl_->precipRain01 * 42.0f);
+      for (int i = 0; i < splashes; ++i) {
+        const uint32_t seed = static_cast<uint32_t>(i) * 1597334677u + 97u;
+        const float rate = 2.4f + hashU32(seed + 4u) * 1.4f;
+        const float cycle = tSec * rate + hashU32(seed + 5u) * 10.0f;
+        const uint32_t epoch = static_cast<uint32_t>(std::floor(cycle));
+        const float u = cycle - std::floor(cycle);
+        const float sx0 = hashU32(seed ^ (epoch * 2654435761u)) * 22.0f;
+        const float sz0 = hashU32((seed + 13u) ^ (epoch * 2246822519u)) * 22.0f;
+        const float sx = wrapToroid(sx0, camPos.x, 22.0f);
+        const float sz = wrapToroid(sz0, camPos.z, 22.0f);
+        const float rad = 0.05f + u * 0.22f;
+        const float alpha = (1.0f - u) * (1.0f - u) * 0.28f * impl_->precipRain01;
+        VfxQuadInstance sq{};
+        sq.posAndMode = glm::vec4(sx, impl_->precipGroundY + 0.04f, sz, static_cast<float>(VfxQuadMode::WorldQuad));
+        sq.axisU = glm::vec4(rad, 0.0f, 0.0f, 0.0f);
+        sq.axisV = glm::vec4(0.0f, 0.0f, rad, 0.0f);
+        sq.color = glm::vec4(0.75f, 0.85f, 0.98f, alpha);
+        sq.params = glm::vec4(static_cast<float>(VfxTexLayer::ShockwaveRing), 0.0f, 0.0f, 1.0f);
+        outAdditiveQuads.push_back(sq);
+      }
+    }
+
+    if (impl_->precipSnow01 > 0.03f) {
+      const int flakes = static_cast<int>(std::clamp(impl_->precipSnow01, 0.0f, 1.0f) * 620.0f);
+      constexpr float kSpanXZ = 44.0f;
+      constexpr float kSpanY = 20.0f;
+
+      for (int i = 0; i < flakes; ++i) {
+        const uint32_t seed = static_cast<uint32_t>(i) * 3266489917u + 668265263u;
+        const float wx0 = hashU32(seed) * kSpanXZ;
+        const float wz0 = hashU32(seed + 1u) * kSpanXZ;
+        const float wy0 = hashU32(seed + 2u) * kSpanY;
+        const float fallSpd = 1.65f + hashU32(seed + 3u) * 1.35f;
+        const float phase = hashU32(seed + 4u) * 6.2831853f;
+        const float flakeSz = 0.024f + hashU32(seed + 5u) * 0.032f;
+
+        const float swirlX = std::sin(tSec * 1.35f + phase) * 0.85f + wind * tSec * 1.55f;
+        const float swirlZ = std::cos(tSec * 1.12f + phase * 1.3f) * 0.85f + tSec * 0.45f;
+        const float wx = wrapToroid(wx0 + swirlX, camPos.x, kSpanXZ);
+        const float wz = wrapToroid(wz0 + swirlZ, camPos.z, kSpanXZ);
+        const float wy = wrapToroid(wy0 - tSec * fallSpd, camPos.y + 2.5f, kSpanY);
+        if (wy < impl_->precipGroundY + 0.06f) continue;
+
+        const float dCam = glm::distance(glm::vec3(wx, wy, wz), camPos);
+        if (dCam < 0.95f) continue;
+        const float edgeFade = (1.0f - std::clamp((dCam - 14.0f) / 8.0f, 0.0f, 1.0f)) *
+                               std::clamp((dCam - 0.95f) / 1.2f, 0.0f, 1.0f);
+        if (edgeFade <= 0.02f) continue;
+
+        const float roll = tSec * (0.8f + hashU32(seed + 6u)) + phase;
+        VfxQuadInstance fq{};
+        fq.posAndMode = glm::vec4(wx, wy, wz, static_cast<float>(VfxQuadMode::CameraBillboard));
+        fq.axisU = glm::vec4(flakeSz, flakeSz, std::cos(roll), std::sin(roll));
+        fq.color = glm::vec4(0.92f, 0.96f, 1.0f, (0.48f + 0.34f * impl_->precipSnow01) * edgeFade);
+        fq.params = glm::vec4(static_cast<float>(VfxTexLayer::SoftGlowStreak), 0.0f, 0.0f, 1.0f);
+        outAdditiveQuads.push_back(fq);
+      }
+    }
+  }
+}
+
+void VfxSystem::setPrecipitationState(float rain01, float snow01, float windX, float timeSec, float groundNearY, bool sheltered) {
+  impl_->precipRain01 = std::clamp(rain01, 0.0f, 1.0f);
+  impl_->precipSnow01 = std::clamp(snow01, 0.0f, 1.0f);
+  impl_->precipWindX = windX;
+  impl_->precipTimeSec = timeSec;
+  impl_->precipGroundY = groundNearY;
+  impl_->precipSheltered = sheltered;
 }
 
 bool VfxSystem::effekseerInitialized() const {

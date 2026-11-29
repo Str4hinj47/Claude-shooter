@@ -28,7 +28,9 @@ enum class WeatherPreset : uint8_t {
   Overcast = 1,
   Rain = 2,
   Thunderstorm = 3,
+  Snow = 4,
 };
+static constexpr int kWeatherPresetCount = 5;
 
 enum class VehicleModelKind : uint8_t {
   PoliceCruiser = 0,
@@ -215,6 +217,8 @@ struct SkyLightingState {
   float rainIntensity = 0.0f;
   float wetness = 0.0f;
   float lightningFlash = 0.0f;
+  float snowCover = 0.0f;
+  float cameraRollRad = 0.0f;
 };
 
 struct WeaponSlotState {
@@ -1079,10 +1083,24 @@ public:
     std::vector<WorldMarkerBox>& out
   );
 
-  // Full On-Foot First-Person Mode & Smooth ADS / Reload State
+  // Full On-Foot & Vehicle First-Person Mode & Smooth ADS / Reload State
   bool firstPersonMode() const { return firstPersonMode_; }
-  void setFirstPersonMode(bool enabled) { firstPersonMode_ = enabled; }
-  void toggleFirstPersonMode() { firstPersonMode_ = !firstPersonMode_; }
+  void setFirstPersonMode(bool enabled) {
+    firstPersonMode_ = enabled;
+    if (inVehicle()) driveCamMode_ = enabled ? 2 : 0;
+  }
+  void toggleFirstPersonMode() {
+    if (inVehicle()) {
+      driveCamMode_ = (driveCamMode_ == 2) ? 0 : 2;
+      firstPersonMode_ = (driveCamMode_ == 2);
+      cockpitLookYawRad_ = 0.0f;
+      cockpitLookPitchRad_ = 0.0f;
+    } else {
+      firstPersonMode_ = !firstPersonMode_;
+    }
+  }
+  float snowIntensity() const { return snowIntensity_; }
+  float snowCover() const { return snowCover_; }
   float adsBlend() const { return adsBlend_; }
   float reloadProgress01() const;
 
@@ -1361,8 +1379,16 @@ private:
   WeatherPreset weatherPreset_ = WeatherPreset::Clear;
   float rainIntensity_ = 0.0f;
   float wetness_ = 0.0f;
+  float snowIntensity_ = 0.0f;
+  float snowCover_ = 0.0f;
   float lightningFlash_ = 0.0f;
   float thunderCooldown_ = 6.0f;
+  int reloadFoleyStage_ = 0;
+  int prevAudioGear_ = 1;
+  bool prevBlinkerTickPhase_ = false;
+  float cockpitLookYawRad_ = 0.0f;
+  float cockpitLookPitchRad_ = 0.0f;
+  float cockpitLookIdleTimer_ = 0.0f;
   glm::vec3 lastCamFocus_{0.0f};
 
   std::string contextPrompt_;

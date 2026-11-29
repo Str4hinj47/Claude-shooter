@@ -34,6 +34,10 @@ struct SkinUniforms {
 
 @group(3) @binding(0) var shadowMap : texture_depth_2d_array;
 @group(3) @binding(1) var shadowSampler : sampler_comparison;
+@group(3) @binding(2) var worldAlbedoArr : texture_2d_array<f32>;
+@group(3) @binding(3) var worldNormalArr : texture_2d_array<f32>;
+@group(3) @binding(4) var worldOrmArr    : texture_2d_array<f32>;
+@group(3) @binding(5) var worldSurfSampler : sampler;
 
 struct TerrainVSIn {
   @location(0) pos    : vec3<f32>,
@@ -217,8 +221,17 @@ fn skinMatrix(joints : vec4<u32>, weights : vec4<f32>) -> mat4x4<f32> {
          uSkin.bones[j3] * weights.w;
 }
 
+// Sin-free David Hoskins hashes (immune to float32 sin() precision striping across large world coords)
 fn hash21(p : vec2<f32>) -> f32 {
-  return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453);
+  var p3 = fract(vec3<f32>(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
+
+fn hash31(p : vec3<f32>) -> f32 {
+  var p3 = fract(p * 0.1031);
+  p3 += dot(p3, p3.zyx + 31.32);
+  return fract((p3.x + p3.y) * p3.z);
 }
 
 fn noise2D(p : vec2<f32>) -> f32 {
@@ -299,9 +312,9 @@ fn fsSky(in : SkyVSOut) -> @location(0) vec4<f32> {
   let disc = smoothstep(0.9992, 0.9997, sunCos) * (1.0 - 0.75 * deepNight) * (1.0 - rain * 0.85);
   sky += sunLin * (halo + disc * 5.0);
 
-  if (deepNight > 0.22 && rayDir.y > 0.04 && rain < 0.75) {
+  if (deepNight > 0.22 && rayDir.y > 0.04 && rain < 0.75 && uFrame.sunColor.w < 0.45) {
     let cell = floor(rayDir * 260.0);
-    let h = fract(sin(dot(cell, vec3<f32>(12.9898, 78.233, 37.719))) * 43758.5453);
+    let h = hash31(cell);
     if (h > 0.9935) {
       let twinkle = 0.65 + 0.35 * sin(tSec * 2.8 + h * 120.0);
       sky += vec3<f32>(0.75, 0.86, 1.10) * (deepNight * (1.0 - rain * 0.8) * twinkle * smoothstep(0.04, 0.25, rayDir.y));
@@ -309,22 +322,24 @@ fn fsSky(in : SkyVSOut) -> @location(0) vec4<f32> {
   }
 
   if (rayDir.y > 0.02) {
+    let snowAmt = clamp(uFrame.sunColor.w, 0.0, 1.0);
     let planeUV = rayDir.xz / (rayDir.y + 0.16);
     let driftA = vec2<f32>(tSec * 0.018, tSec * 0.009);
     let driftB = vec2<f32>(tSec * 0.031, -tSec * 0.012);
     let n1 = fbmClouds(planeUV * 1.15 + driftA);
     let n2 = fbmClouds(planeUV * 2.35 + driftB);
     let cloudDensity = n1 * 0.68 + n2 * 0.32;
-    let coverage = mix(0.56, 0.26, clamp(rain + uFrame.weatherParams.y * 0.45, 0.0, 1.0));
+    let coverage = mix(0.56, 0.22, clamp(rain + snowAmt * 0.85 + uFrame.weatherParams.y * 0.45, 0.0, 1.0));
     let alpha = smoothstep(coverage, coverage + 0.28, cloudDensity) * smoothstep(0.02, 0.18, rayDir.y);
 
-    let cloudLit = mix(vec3<f32>(0.92, 0.89, 0.85), vec3<f32>(0.06, 0.08, 0.12), rain * 0.85) *
+    let baseCloudLit = mix(vec3<f32>(0.92, 0.89, 0.85), vec3<f32>(0.06, 0.08, 0.12), rain * 0.85);
+    let cloudLit = mix(baseCloudLit, vec3<f32>(0.58, 0.64, 0.74), snowAmt * 0.78) *
                    mix(1.0, 0.08, nightFactor) +
                    vec3<f32>(0.90, 1.05, 1.45) * (lightning * 1.8 * (1.0 - n2 * 0.5));
     let cloudDark = mix(vec3<f32>(0.16, 0.21, 0.30), vec3<f32>(0.015, 0.020, 0.030), max(rain, nightFactor));
-    let sunScatter = pow(sunCos, 6.0) * (1.0 - rain * 0.6) * 0.55;
+    let sunScatter = pow(sunCos, 6.0) * (1.0 - max(rain, snowAmt) * 0.6) * 0.55;
     let cloudCol = mix(cloudDark, cloudLit, clamp(0.45 + 0.55 * n1, 0.0, 1.0)) + sunLin * sunScatter;
-    sky = mix(sky, cloudCol, alpha * mix(0.75, 0.94, rain));
+    sky = mix(sky, cloudCol, alpha * mix(0.75, 0.94, max(rain, snowAmt)));
   }
 
   return vec4<f32>(sky, 1.0);
@@ -490,9 +505,16 @@ fn vsInstanced(in : InstancedVSIn) -> VSOut {
 
   if (in.instMatOvrd.x <= -10.0) {
     // Procedural Textured 3D Firearm / Viewmodel Mesh (4-map PBR + per-instance Roughness & Metallic)
+    let isViewmodel = in.instMatOvrd.y >= 15.0;
+    let rawMetal = select(in.instMatOvrd.y, in.instMatOvrd.y - 20.0, isViewmodel);
+    if (isViewmodel) {
+      // Compress 1st-person viewmodel clip depth into [0..0.08*w] so gun & gloves NEVER clip into walls
+      // while preserving 100% accurate internal Z-ordering between receiver, optics, mag & fingers!
+      out.clipPos.z = out.clipPos.z * 0.08;
+    }
     out.color = in.vtxCol * in.instColEm.rgb;
     out.surfaceKind = 4.0;
-    out.pbrParams = vec2<f32>(clamp(in.instMatOvrd.y, 0.0, 1.0), clamp(-in.instMatOvrd.x - 10.0, 0.05, 0.98));
+    out.pbrParams = vec2<f32>(clamp(rawMetal, 0.0, 1.0), clamp(-in.instMatOvrd.x - 10.0, 0.05, 0.98));
     out.uv = in.uv;
     out.emissiveBoost = in.instColEm.w;
     return out;
@@ -664,6 +686,66 @@ fn cookTorranceDirect(N : vec3<f32>, V : vec3<f32>, L : vec3<f32>, albedo : vec3
   return (kD * albedo / PI + spec) * lightCol * ndotl;
 }
 
+struct WorldSurfSample {
+  detailMul : vec3<f32>,
+  normal    : vec3<f32>,
+  ao        : f32,
+  roughness : f32,
+  metallic  : f32,
+};
+
+fn sampleWorldPbr(
+  layer : i32,
+  worldPos : vec3<f32>,
+  geomN : vec3<f32>,
+  dp1 : vec3<f32>,
+  dp2 : vec3<f32>,
+  scale : f32,
+  bumpStrength : f32
+) -> WorldSurfSample {
+  let an = abs(geomN);
+  var uv : vec2<f32>;
+  var g1 : vec2<f32>;
+  var g2 : vec2<f32>;
+  var tang : vec3<f32>;
+  var bitang : vec3<f32>;
+  if (an.y >= an.x && an.y >= an.z) {
+    uv = worldPos.xz * scale;
+    g1 = dp1.xz * scale;
+    g2 = dp2.xz * scale;
+    tang = vec3<f32>(1.0, 0.0, 0.0);
+    bitang = vec3<f32>(0.0, 0.0, 1.0);
+  } else if (an.x >= an.z) {
+    uv = vec2<f32>(worldPos.z, worldPos.y) * scale;
+    g1 = vec2<f32>(dp1.z, dp1.y) * scale;
+    g2 = vec2<f32>(dp2.z, dp2.y) * scale;
+    tang = vec3<f32>(0.0, 0.0, 1.0);
+    bitang = vec3<f32>(0.0, 1.0, 0.0);
+  } else {
+    uv = vec2<f32>(worldPos.x, worldPos.y) * scale;
+    g1 = vec2<f32>(dp1.x, dp1.y) * scale;
+    g2 = vec2<f32>(dp2.x, dp2.y) * scale;
+    tang = vec3<f32>(1.0, 0.0, 0.0);
+    bitang = vec3<f32>(0.0, 1.0, 0.0);
+  }
+
+  let alb = textureSampleGrad(worldAlbedoArr, worldSurfSampler, uv, layer, g1, g2).rgb;
+  let nrm = textureSampleGrad(worldNormalArr, worldSurfSampler, uv, layer, g1, g2).xyz * 2.0 - vec3<f32>(1.0);
+  let orm = textureSampleGrad(worldOrmArr, worldSurfSampler, uv, layer, g1, g2).rgb;
+
+  let tOrtho = normalize(tang - geomN * dot(geomN, tang));
+  let bOrtho = normalize(bitang - geomN * dot(geomN, bitang));
+  let perturbedN = normalize(geomN + (tOrtho * nrm.x + bOrtho * nrm.y) * bumpStrength);
+
+  var res : WorldSurfSample;
+  res.detailMul = clamp(alb * 2.0, vec3<f32>(0.42), vec3<f32>(1.65));
+  res.normal = perturbedN;
+  res.ao = clamp(orm.r, 0.35, 1.0);
+  res.roughness = clamp(orm.g, 0.08, 0.98);
+  res.metallic = clamp(orm.b, 0.0, 1.0);
+  return res;
+}
+
 @fragment
 fn fsMain(in : VSOut) -> @location(0) vec4<f32> {
   // All texture samples & screen-space derivatives MUST execute in uniform control flow
@@ -699,6 +781,9 @@ fn fsMain(in : VSOut) -> @location(0) vec4<f32> {
   var emissive = vec3<f32>(0.0);
   let nightFactor = clamp(uFrame.fogColor.w, 0.0, 1.0);
   let wetness = clamp(uFrame.weatherParams.y, 0.0, 1.0);
+  let snowCover = clamp(uFrame.sunColor.w, 0.0, 1.0);
+  var roadPlowClear = 0.0;
+  var allowSnow = true;
 
   // Apply tangent-space normal map on textured GLBs, vehicles, weapons & characters
   if (in.surfaceKind > 3.5 && in.surfaceKind < 16.5 && in.uv.x > -500.0) {
@@ -709,27 +794,37 @@ fn fsMain(in : VSOut) -> @location(0) vec4<f32> {
       N = perturbCotangentNormal(N, dp1, dp2, duv1, duv2, boostedN);
     }
   }
+  if (in.surfaceKind > 3.5 && in.surfaceKind < 6.5 && length(in.worldPos - uFrame.camPos.xyz) < 1.2) {
+    // Never frost the player's held 1st-person viewmodel weapon/gloves
+    allowSnow = false;
+  }
 
   if (in.surfaceKind >= 19.5) {
     // Native Custom World Meshes (westgate_meshes.bin) + Procedural Architecture (PackedArchBox)
     let fam = round(in.surfaceKind - 20.0);
     if (fam < 0.5) {
-      // 0: Painted plaster / stucco / generic architectural panel
-      let stucco = noise2D(in.worldPos.xz * 6.5 + vec2<f32>(in.worldPos.y * 6.5, 0.0));
-      albedo = vtxLin * (0.93 + 0.14 * stucco) * mix(1.0, 0.72, wetness * 0.5);
-      roughness = mix(roughness, 0.28, wetness * 0.55);
+      // 0: Painted plaster / stucco / roof shingle on sloped roofs
+      let isSlopedRoof = N.y > 0.45 && N.y < 0.96 && in.worldPos.y > 4.0;
+      let surf = sampleWorldPbr(select(0, 7, isSlopedRoof), in.worldPos, N, dp1, dp2, select(0.42, 0.55, isSlopedRoof), 0.52);
+      N = surf.normal;
+      texAo = surf.ao;
+      albedo = vtxLin * surf.detailMul * mix(1.0, 0.72, wetness * 0.5);
+      roughness = mix(mix(roughness, surf.roughness, 0.45), 0.28, wetness * 0.55);
       emissive = vtxLin * (in.emissiveBoost * (0.45 + 0.95 * nightFactor));
     } else if (fam < 1.5) {
-      // 1: Asphalt roadway, roundabout & bridge deck asphalt
-      let gCoarse = noise2D(in.worldPos.xz * 2.2);
-      let gFine = hash21(floor(in.worldPos.xz * 26.0));
-      albedo = vtxLin * (0.84 + 0.22 * gCoarse + 0.12 * gFine) * mix(1.0, 0.44, wetness);
+      // 1: Genuine 512x512 Photoreal Road Asphalt + Aggregate Normal Map
+      let surf = sampleWorldPbr(1, in.worldPos, N, dp1, dp2, 0.36, 0.68 * (1.0 - wetness * 0.55));
+      N = surf.normal;
+      texAo = surf.ao;
+      let macroPatch = 0.90 + 0.20 * noise2D(in.worldPos.xz * 0.085);
+      albedo = vtxLin * surf.detailMul * macroPatch * mix(1.0, 0.44, wetness);
       var paintMask = 0.0;
       if (in.surfaceKind > 21.2) {
         // Roadway ribbon (in.uv.x = [0..1] across carriageway, in.uv.y = s / 16m along road)
         let u = clamp(in.uv.x, 0.0, 1.0);
         let vMeters = in.uv.y * 16.0;
         let tireWear = exp(-pow((abs(u - 0.5) - 0.24) * 14.0, 2.0));
+        roadPlowClear = clamp(tireWear * 1.15, 0.0, 0.92);
         albedo *= 1.0 - 0.16 * tireWear;
 
         let dCenter = abs(u - 0.5);
@@ -739,24 +834,23 @@ fn fsMain(in : VSOut) -> @location(0) vec4<f32> {
         let dashMask = smoothstep(0.40, 0.35, dashPhase) * smoothstep(0.02, 0.07, dashPhase);
         let laneDash = smoothstep(0.009, 0.005, min(abs(u - 0.265), abs(u - 0.735))) * dashMask;
         let whitePaint = clamp(edgeLine + laneDash, 0.0, 1.0);
-        let bead = 0.92 + 0.14 * gFine;
-        albedo = mix(albedo, vec3<f32>(0.76, 0.50, 0.045) * bead, yellowLine);
-        albedo = mix(albedo, vec3<f32>(0.72, 0.74, 0.77) * bead, whitePaint);
+        albedo = mix(albedo, vec3<f32>(0.76, 0.50, 0.045) * surf.detailMul, yellowLine);
+        albedo = mix(albedo, vec3<f32>(0.72, 0.74, 0.77) * surf.detailMul, whitePaint);
         paintMask = max(yellowLine, whitePaint);
       }
       let puddle = smoothstep(0.38, 0.78, noise2D(in.worldPos.xz * 0.14)) * wetness * (1.0 - paintMask * 0.65);
+      N = normalize(mix(N, vec3<f32>(0.0, 1.0, 0.0), puddle * 0.88));
       let roadFres = pow(1.0 - max(dot(N, V), 0.0), 4.0);
-      albedo = mix(albedo, fogLin * 0.62, puddle * roadFres * 0.65);
+      albedo = mix(albedo, fogLin * 0.64, puddle * roadFres * 0.68);
       metallic = 0.02;
-      roughness = mix(mix(clamp(roughness, 0.78, 0.95), 0.44, paintMask), 0.09, puddle);
+      roughness = mix(mix(surf.roughness, 0.44, paintMask), 0.065, puddle);
     } else if (fam < 2.5) {
       // 2: Concrete sidewalk, curb, plaza, median & brutalist concrete
-      let jx = smoothstep(0.0, 0.028, abs(fract(in.worldPos.x * 0.55) - 0.5));
-      let jz = smoothstep(0.0, 0.028, abs(fract(in.worldPos.z * 0.55) - 0.5));
-      let seam = mix(0.76, 1.0, min(jx, jz));
-      let grain = noise2D(in.worldPos.xz * 7.5 + vec2<f32>(in.worldPos.y * 4.0, 0.0));
-      albedo = vtxLin * seam * (0.91 + 0.16 * grain) * mix(1.0, 0.60, wetness * 0.75);
-      roughness = mix(roughness, 0.24, wetness * 0.7);
+      let surf = sampleWorldPbr(2, in.worldPos, N, dp1, dp2, 0.34, 0.58);
+      N = surf.normal;
+      texAo = surf.ao;
+      albedo = vtxLin * surf.detailMul * mix(1.0, 0.60, wetness * 0.75);
+      roughness = mix(surf.roughness, 0.22, wetness * 0.7);
       emissive = vtxLin * (in.emissiveBoost * (0.45 + 0.95 * nightFactor));
     } else if (fam < 3.5) {
       // 3: Thermoplastic road lane stripe, crosswalk, stop bar & runway marking
@@ -764,40 +858,43 @@ fn fsMain(in : VSOut) -> @location(0) vec4<f32> {
       albedo = vtxLin * (0.94 + 0.12 * bead);
       metallic = 0.05;
       roughness = mix(0.42, 0.18, wetness);
+      roadPlowClear = 0.65;
     } else if (fam < 4.5) {
-      // 4: Masonry: brick, limestone, granite & cobblestone
-      let row = floor(in.worldPos.y * 4.2);
-      let hCoord = (in.worldPos.x + in.worldPos.z) * 1.65 + (row % 2.0) * 0.5;
-      let mortarY = smoothstep(0.0, 0.09, fract(in.worldPos.y * 4.2));
-      let mortarX = smoothstep(0.0, 0.06, fract(hCoord));
-      let mortar = mix(0.74, 1.0, min(mortarX, mortarY));
-      let brickVar = hash21(vec2<f32>(floor(hCoord), row));
-      albedo = vtxLin * mortar * (0.90 + 0.20 * brickVar) * mix(1.0, 0.68, wetness * 0.6);
-      roughness = mix(roughness, 0.28, wetness * 0.55);
+      // 4: Masonry: running-bond brick, limestone, granite & cobblestone
+      let surf = sampleWorldPbr(4, in.worldPos, N, dp1, dp2, 0.48, 0.75);
+      N = surf.normal;
+      texAo = surf.ao;
+      albedo = vtxLin * surf.detailMul * mix(1.0, 0.68, wetness * 0.6);
+      roughness = mix(surf.roughness, 0.28, wetness * 0.55);
     } else if (fam < 5.5) {
-      // 5: Wood planks, pier timber, roof shingles, water towers & crates
-      let plank = smoothstep(0.0, 0.06, fract((in.worldPos.x + in.worldPos.z) * 3.6));
-      let grain = noise2D(vec2<f32>(in.worldPos.x * 14.0, in.worldPos.z * 2.2 + in.worldPos.y * 5.0));
-      albedo = vtxLin * mix(0.78, 1.0, plank) * (0.88 + 0.22 * grain) * mix(1.0, 0.62, wetness * 0.7);
-      roughness = mix(roughness, 0.30, wetness * 0.6);
+      // 5: Wood planks, pier timber, boardwalk, water towers & crates
+      let surf = sampleWorldPbr(5, in.worldPos, N, dp1, dp2, 0.46, 0.68);
+      N = surf.normal;
+      texAo = surf.ao;
+      albedo = vtxLin * surf.detailMul * mix(1.0, 0.62, wetness * 0.7);
+      roughness = mix(surf.roughness, 0.30, wetness * 0.6);
     } else if (fam < 6.5) {
-      // 6: Architectural & structural metal (mullions, bridge cables/towers, HVAC, streetlights, brass)
-      let brush = noise2D(vec2<f32>((in.worldPos.x + in.worldPos.z) * 18.0, in.worldPos.y * 18.0));
-      albedo = vtxLin * (0.94 + 0.12 * brush);
-      metallic = max(metallic, 0.68);
-      roughness = clamp(mix(roughness, 0.16, wetness * 0.5), 0.08, 0.62);
+      // 6: Architectural & structural metal (mullions, bridge cables/towers, HVAC, containers)
+      let surf = sampleWorldPbr(6, in.worldPos, N, dp1, dp2, 0.52, 0.55);
+      N = surf.normal;
+      texAo = surf.ao;
+      albedo = vtxLin * surf.detailMul;
+      metallic = max(metallic, max(0.68, surf.metallic));
+      roughness = clamp(mix(min(roughness, surf.roughness), 0.16, wetness * 0.5), 0.08, 0.62);
       emissive = vtxLin * (in.emissiveBoost * (0.50 + 0.90 * nightFactor));
     } else if (fam < 7.5) {
       // 7: Park turf, median grass & planter foliage
-      let lush = noise2D(in.worldPos.xz * 1.4);
-      let blade = noise2D(in.worldPos.xz * 11.0);
-      albedo = vtxLin * (0.82 + 0.24 * lush + 0.14 * blade) * mix(1.0, 0.68, wetness * 0.5);
+      let surf = sampleWorldPbr(8, in.worldPos, N, dp1, dp2, 0.45, 0.62);
+      N = surf.normal;
+      texAo = surf.ao;
+      let lush = 0.88 + 0.24 * noise2D(in.worldPos.xz * 0.28);
+      albedo = vtxLin * surf.detailMul * lush * mix(1.0, 0.68, wetness * 0.5);
       metallic = 0.0;
-      roughness = mix(0.88, 0.44, wetness);
+      roughness = mix(surf.roughness, 0.42, wetness);
     } else {
       // 8 & 9: Architectural Curtainwall / Storefront Glass, Park Reflecting Ponds & Swimming Pool Water
+      allowSnow = false;
       if (N.y > 0.85) {
-        // Animated Park Pond, Fountain Basin & Infinity Pool Water: layered breeze ripples, Fresnel sky reflection & sun glints
         let r1 = sin(in.worldPos.x * 1.65 + tSec * 1.95) * cos(in.worldPos.z * 1.45 - tSec * 1.55);
         let r2 = sin(in.worldPos.x * 3.80 - tSec * 2.55 + in.worldPos.z * 3.10);
         let r3 = noise2D(in.worldPos.xz * 2.10 + vec2<f32>(tSec * 0.52, -tSec * 0.41)) * 2.0 - 1.0;
@@ -809,7 +906,6 @@ fn fsMain(in : VSOut) -> @location(0) vec4<f32> {
         roughness = 0.038;
         emissive = vtxLin * (in.emissiveBoost * (0.12 + 0.65 * nightFactor));
       } else {
-        // Curtainwall / Storefront Glass: sleek daytime sky reflections + warm interior glow at dusk/night
         let roomVar = 0.80 + 0.35 * noise2D(vec2<f32>((in.worldPos.x + in.worldPos.z) * 0.9, in.worldPos.y * 0.7));
         let isLitWindow = in.emissiveBoost > 0.15;
         let nightGlow = smoothstep(0.06, 0.68, nightFactor);
@@ -917,7 +1013,7 @@ fn fsMain(in : VSOut) -> @location(0) vec4<f32> {
         albedo = mix(albedo, vec3<f32>(0.010, 0.025, 0.055), 0.78);
         metallic = 0.25;
         roughness = 0.12;
-        let winHash = fract(sin(dot(vec2<f32>(cellX, cellY), vec2<f32>(12.9898, 78.233))) * 43758.5453);
+        let winHash = hash21(vec2<f32>(cellX, cellY));
         if (winHash > 0.50 && nightFactor > 0.05) {
           let warm = mix(vec3<f32>(0.22, 0.65, 1.15), vec3<f32>(1.45, 0.78, 0.18), step(0.66, winHash));
           emissive += warm * (nightFactor * 1.35);
@@ -927,32 +1023,38 @@ fn fsMain(in : VSOut) -> @location(0) vec4<f32> {
       roughness = mix(roughness, 0.18, wetness * 0.60);
     }
   } else if (in.surfaceKind > 2.5 && in.surfaceKind < 3.5) {
-    let tile = fract(in.worldPos.x * 0.5) * fract(in.worldPos.z * 0.5);
-    let slabSeam = step(0.03, fract(in.worldPos.x * 0.35)) * step(0.03, fract(in.worldPos.z * 0.35));
-    albedo = albedo * (0.86 + 0.14 * tile) * mix(0.75, 1.0, slabSeam);
+    let surf = sampleWorldPbr(2, in.worldPos, N, dp1, dp2, 0.34, 0.58);
+    N = surf.normal;
+    texAo = surf.ao;
+    albedo = albedo * surf.detailMul * mix(1.0, 0.62, wetness * 0.7);
     metallic = 0.04;
-    roughness = mix(0.78, 0.28, wetness);
+    roughness = mix(surf.roughness, 0.24, wetness);
   } else if (in.surfaceKind > 1.5 && in.surfaceKind < 2.5) {
     let roadU = in.uv.x;
     let roadDist = in.uv.y;
-    let grain = hash21(floor(in.worldPos.xz * 3.5));
-    albedo = albedo * (0.88 + 0.24 * grain) * mix(1.0, 0.42, wetness);
+    let surf = sampleWorldPbr(1, in.worldPos, N, dp1, dp2, 0.36, 0.65 * (1.0 - wetness * 0.55));
+    N = surf.normal;
+    texAo = surf.ao;
+    roadPlowClear = clamp(exp(-pow((abs(roadU - 0.5) - 0.24) * 14.0, 2.0)) * 1.15, 0.0, 0.92);
+    albedo = albedo * surf.detailMul * mix(1.0, 0.42, wetness);
     if (abs(roadU - 0.5) > 0.012 && abs(roadU - 0.5) < 0.032) {
-      albedo = vec3<f32>(0.76, 0.43, 0.015);
+      albedo = vec3<f32>(0.76, 0.43, 0.015) * surf.detailMul;
     } else if (roadU < 0.045 || roadU > 0.955) {
-      albedo = vec3<f32>(0.68, 0.72, 0.76);
+      albedo = vec3<f32>(0.68, 0.72, 0.76) * surf.detailMul;
     } else if (abs(roadU - 0.25) < 0.012 || abs(roadU - 0.75) < 0.012) {
       if (fract(roadDist * 0.12) < 0.42) {
-        albedo = vec3<f32>(0.65, 0.68, 0.72);
+        albedo = vec3<f32>(0.65, 0.68, 0.72) * surf.detailMul;
       }
     }
-    let puddle = smoothstep(0.35, 0.80, sin(in.worldPos.x * 0.18) * cos(in.worldPos.z * 0.19) * 0.5 + 0.5) * wetness;
+    let puddle = smoothstep(0.35, 0.80, noise2D(in.worldPos.xz * 0.16)) * wetness;
+    N = normalize(mix(N, vec3<f32>(0.0, 1.0, 0.0), puddle * 0.88));
     let roadFresnel = pow(1.0 - max(dot(N, V), 0.0), 4.0);
     albedo = mix(albedo, fogLin * 0.65, puddle * roadFresnel * 0.65);
     metallic = 0.02;
-    roughness = mix(0.72, 0.10, puddle);
+    roughness = mix(surf.roughness, 0.08, puddle);
   } else if (in.surfaceKind > 0.5 && in.surfaceKind < 1.5) {
     // Pacific Ocean, Westgate River, East Seaport Harbor, Venice Canals & Mirror Park Lake
+    allowSnow = false;
     let w1 = sin(in.worldPos.x * 0.22 + tSec * 1.65) * cos(in.worldPos.z * 0.18 - tSec * 1.15);
     let w2 = sin(in.worldPos.x * 0.54 - tSec * 2.15 + in.worldPos.z * 0.47);
     let w3 = noise2D(in.worldPos.xz * 0.85 + vec2<f32>(tSec * 0.45, -tSec * 0.35)) * 2.0 - 1.0;
@@ -974,20 +1076,41 @@ fn fsMain(in : VSOut) -> @location(0) vec4<f32> {
     roughness = mix(0.065, 0.42, foamMask);
     texAo = 1.0;
   } else {
-    // Multi-biome Westgate Bay terrain splatting & steep cliff strata (rolling grassy hills stay 100% band-free!)
-    let macroVar = noise2D(in.worldPos.xz * 0.055) * 0.18 - 0.09;
-    let midVar = noise2D(in.worldPos.xz * 0.38) * 0.14 - 0.07;
-    let fineVar = noise2D(in.worldPos.xz * 3.4) * 0.10 - 0.05;
-    let bladeMicro = (noise2D(in.worldPos.xz * 14.5) - 0.5) * 0.08 * smoothstep(0.66, 0.88, N.y);
-    let cliffMask = 1.0 - smoothstep(0.46, 0.66, N.y);
-    let strata = sin(in.worldPos.y * 1.4 + noise2D(in.worldPos.xz * 0.14) * 5.0) * 0.12 * cliffMask;
-    let rockCol = vec3<f32>(0.115, 0.108, 0.098);
-    albedo = mix(albedo, rockCol, cliffMask * 0.72);
-    albedo = clamp(albedo * (1.0 + macroVar + midVar + fineVar + bladeMicro + strata), vec3<f32>(0.004), vec3<f32>(1.0));
+    // Multi-biome Westgate Bay terrain with 512x512 Grass, Coastal Sand & Cliff Granite PBR layers!
+    let cliffMask = 1.0 - smoothstep(0.48, 0.70, N.y);
+    let beachMask = (1.0 - smoothstep(1.1, 4.2, in.worldPos.y)) * (1.0 - cliffMask);
+    let grassSurf = sampleWorldPbr(8, in.worldPos, N, dp1, dp2, 0.38, 0.62);
+    let sandSurf  = sampleWorldPbr(9, in.worldPos, N, dp1, dp2, 0.44, 0.50);
+    let rockSurf  = sampleWorldPbr(3, in.worldPos, N, dp1, dp2, 0.24, 0.88);
+
+    let detMul = mix(mix(grassSurf.detailMul, sandSurf.detailMul, beachMask), rockSurf.detailMul, cliffMask);
+    N = normalize(mix(mix(grassSurf.normal, sandSurf.normal, beachMask), rockSurf.normal, cliffMask));
+    texAo = mix(mix(grassSurf.ao, sandSurf.ao, beachMask), rockSurf.ao, cliffMask);
+    let baseRough = mix(mix(grassSurf.roughness, sandSurf.roughness, beachMask), rockSurf.roughness, cliffMask);
+
+    let macroVar = 0.90 + 0.20 * noise2D(in.worldPos.xz * 0.045);
+    let rockCol = vec3<f32>(0.125, 0.118, 0.108);
+    albedo = mix(albedo, rockCol, cliffMask * 0.74);
+    albedo = clamp(albedo * detMul * macroVar, vec3<f32>(0.004), vec3<f32>(1.0));
     albedo *= mix(1.0, 0.62, wetness * 0.6);
     metallic = 0.0;
-    roughness = mix(mix(0.90, 0.76, cliffMask), 0.38, wetness);
-    texAo = 1.0;
+    roughness = mix(baseRough, 0.36, wetness);
+  }
+
+  // Physical Winter Snow Accumulation & Frosting across upward-facing open-world surfaces
+  if (snowCover > 0.02 && allowSnow && in.worldPos.y > 0.55 && length(emissive) < 0.25) {
+    let drift = noise2D(in.worldPos.xz * 0.22) * 0.28 + noise2D(in.worldPos.xz * 1.45) * 0.14;
+    let upMask = smoothstep(0.34, 0.76, N.y + (drift - 0.18) * 0.45);
+    let vehScale = select(1.0, 0.42, in.surfaceKind > 4.5 && in.surfaceKind < 15.5);
+    let snowAmt = clamp(snowCover * upMask * (1.0 - roadPlowClear) * vehScale, 0.0, 0.95);
+    if (snowAmt > 0.01) {
+      let sparkle = step(0.985, hash21(floor(in.worldPos.xz * 38.0 + V.xz * 5.0))) * 0.35;
+      let snowAlb = vec3<f32>(0.80, 0.85, 0.93) + vec3<f32>(sparkle);
+      albedo = mix(albedo, snowAlb, snowAmt);
+      roughness = mix(roughness, 0.72 - sparkle * 0.35, snowAmt);
+      metallic = mix(metallic, 0.02, snowAmt);
+      N = normalize(mix(N, vec3<f32>(0.0, 1.0, 0.0), snowAmt * 0.42));
+    }
   }
 
   let ndotl = max(dot(N, L), 0.0);

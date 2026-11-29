@@ -41,32 +41,52 @@ public:
   /** Update 3D listener transform (player/camera world position + yaw in radians). */
   virtual void setListener(const glm::vec3& pos, float yawRad);
 
-  /** Triggered by PlayerController footstep cadence (click-free raised-cosine envelope). */
-  virtual void playFootstep(float intensity = 0.7f, bool inWater = false);
+  /** Triggered by PlayerController footstep cadence (dry pavement, wet splash, or snow crunch). */
+  virtual void playFootstep(float intensity = 0.7f, bool inWater = false, bool onSnow = false);
 
   /** Triggered by melee hits in the Iron Pit or world combat. */
   virtual void playImpact(float strength = 0.8f);
   virtual void playSpatialImpact(const glm::vec3& worldPos, float strength = 0.8f);
 
-  /** Triggered by firearms (suppressed crisp thwip vs loud gunshot crack). */
+  /** Triggered by firearms (per-caliber punch + mechanical tail or suppressed subsonic thwip). */
   virtual void playGunshot(bool suppressed, float pitch = 1.0f);
+  virtual void playWeaponFire(const std::string& weaponId, bool suppressed);
   virtual void playSpatialGunshot(const glm::vec3& worldPos, bool suppressed, float pitch = 1.0f);
+  virtual void playReloadStage(int stage); // 0 = mag release, 1 = mag lock, 2 = bolt/slide rack
+  virtual void playHeadshotPing();
 
-  /** Triggered by contract/race/shop payouts. */
+  /** Triggered by contract/race/shop payouts & UI actions. */
   virtual void playCashChime();
+  virtual void playUiClick();
 
-  /** Triggered by nearby pursuing police cruiser siren. */
+  /** Triggered by nearby pursuing police cruiser siren or civilian dual-tone car horn. */
   virtual void playSirenPulse();
   virtual void playSpatialSiren(const glm::vec3& worldPos);
+  virtual void playCarHorn(bool sporty = false);
+  virtual void playTurnSignalTick(bool highTick = true);
+  virtual void playGearShiftPop();
 
   /** Iron Pit bell ring & crowd roar. */
   virtual void playPitBell(bool roundEnd = false);
   virtual void playCrowdCheer(float intensity = 0.85f);
 
-  /** Vehicle impact & continuous engine RPM rumble. */
+  /** Vehicle impact, explosions & continuous multi-harmonic engine/tire/rotor synthesis. */
   virtual void playVehicleCrash(float strength = 0.8f);
   virtual void playExplosion(const glm::vec3& worldPos);
   virtual void setEngineState(bool inVehicle, float speedRatio);
+  // archetype: 0 = I4 Sedan, 1 = V8 Muscle/Truck, 2 = V10 Exotic, 3 = Marine Boat, 4 = Helicopter Rotor
+  virtual void setVehicleAudioState(
+    bool inVehicle,
+    float rpmNorm01,
+    float throttle01,
+    float speedRatio,
+    float tireSlip01,
+    int archetype
+  );
+
+  /** Continuous Rain Patter, Winter/Storm Wind Rush & Rolling Thunderclap. */
+  virtual void setWeatherAudioState(float rainIntensity01, float windIntensity01);
+  virtual void playThunderclap(float intensity = 0.9f);
 
   /** Real-time AAA audio bus mixer & simulation pause mute. */
   void setMixVolumes(float master, float sfx, float voice, float music);
@@ -100,15 +120,33 @@ private:
   std::atomic<float> listenerY_{0.0f};
   std::atomic<float> listenerZ_{0.0f};
   std::atomic<float> listenerYaw_{0.0f};
+
   std::atomic<float> engineGain_{0.0f};
   std::atomic<float> engineSpeedRatio_{0.0f};
+  std::atomic<float> engineRpmNorm_{0.15f};
+  std::atomic<float> engineThrottle_{0.0f};
+  std::atomic<float> tireSlipGain_{0.0f};
+  std::atomic<int> engineArchetype_{0};
+
+  std::atomic<float> weatherRainGain_{0.0f};
+  std::atomic<float> weatherWindGain_{0.0f};
+
   std::atomic<float> masterVolume_{0.90f};
   std::atomic<float> sfxVolume_{0.90f};
   std::atomic<float> voiceVolume_{1.00f};
   std::atomic<float> musicVolume_{0.70f};
   std::atomic<bool> paused_{false};
+
   double enginePhaseA_ = 0.0;
   double enginePhaseB_ = 0.0;
+  double enginePhaseC_ = 0.0;
+  double skidPhaseA_ = 0.0;
+  double skidPhaseB_ = 0.0;
+  uint32_t ambientRng_ = 0x9E3779B9u;
+  float rainFilterLpL_ = 0.0f;
+  float rainFilterLpR_ = 0.0f;
+  float windFilterLp_ = 0.0f;
+
   std::vector<ActiveGrain> grains_;
   double sampleRate_ = 48000.0;
 
