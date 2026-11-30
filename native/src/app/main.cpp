@@ -147,6 +147,7 @@ void applyLiveClientSettings(
 
 int main(int argc, char** argv) {
   std::string headlessShotPath;
+  std::string headlessStageNpcs;   // --stage-npcs kind[:variant],...  (character review line-up)
   int headlessFrames = 20;
   bool headlessWalkForward = false;
   bool headlessShowPhone = false;
@@ -294,6 +295,8 @@ int main(int argc, char** argv) {
         camOverridePos = {cx, cy, cz};
         camOverrideTarget = {tx, ty, tz};
       }
+    } else if (arg == "--stage-npcs" && i + 1 < argc) {
+      headlessStageNpcs = argv[++i];
     } else if (arg == "--tod" && i + 1 < argc) {
       todOverride = argv[++i];
     } else if (arg == "--weather" && i + 1 < argc) {
@@ -398,6 +401,21 @@ int main(int argc, char** argv) {
   const bool hasSpt = westgate::GltfAssetLoader::loadGlb(resolveAsset("characters/sports.glb").string(), sptModel, true, nullptr);
   const bool hasDel = westgate::GltfAssetLoader::loadGlb(resolveAsset("characters/delivery.glb").string(), delModel, true, nullptr);
   const bool hasFir = westgate::GltfAssetLoader::loadGlb(resolveAsset("characters/firefighter.glb").string(), firModel, true, nullptr);
+  if (std::getenv("WESTGATE_CHAR_STATS")) {
+    {
+      westgate::GltfModel probe;
+      std::string perr;
+      const bool ok = westgate::GltfAssetLoader::loadGlb(resolveAsset("characters/civilian.glb").string(), probe, true, &perr);
+      std::fprintf(stderr, "[chars] probe path=%s ok=%d prims=%zu err=%s\n",
+                   resolveAsset("characters/civilian.glb").string().c_str(), static_cast<int>(ok),
+                   probe.primitives.size(), perr.c_str());
+    }
+    std::fprintf(stderr, "[chars] load biz=%d civ=%d pol=%d sec=%d mil=%d con=%d spt=%d del=%d fir=%d fighter=%d/%d/%d\n",
+                 static_cast<int>(hasBiz), static_cast<int>(hasCiv), static_cast<int>(hasPol),
+                 static_cast<int>(hasSec), static_cast<int>(hasMil), static_cast<int>(hasCon),
+                 static_cast<int>(hasSpt), static_cast<int>(hasDel), static_cast<int>(hasFir),
+                 static_cast<int>(hasBody), static_cast<int>(hasShorts), static_cast<int>(hasHair));
+  }
 
   // Polish vertex normals + orthonormalize MikkTSpace-style tangents across all city/tactical character meshes
   if (hasCiv) westgate::CharacterTailor::polishCharacterModel(civModel);
@@ -1579,11 +1597,87 @@ int main(int argc, char** argv) {
       21.0f + std::cos(menuSweep * 0.7f) * 2.4f,
       -52.0f + std::cos(menuSweep) * 12.0f
     );
+    if (!headlessStageNpcs.empty()) {
+      // Re-staged every frame: session start/reset rebuilds the NPC list, so a one-shot stage
+      // silently disappears before the frame is drawn.
+      session.clearReviewStagedNpcs();
+      // Character review line-up: place each requested NPC kind/variant in a row in front of the
+      // review camera, facing it, so every character asset can be judged on its own.
+      glm::vec3 eye = hasCamOverride ? camOverridePos
+                                     : (hasTeleportOverride ? teleportOverridePos + glm::vec3(0.0f, 1.7f, 0.0f)
+                                                            : glm::vec3(0.0f, 6.0f, 0.0f));
+      glm::vec3 fwd(0.0f, 0.0f, 1.0f);
+      float lineDist = 4.5f;
+      if (hasCamOverride) {
+        const glm::vec3 d = camOverrideTarget - camOverridePos;
+        const float len = glm::length(d);
+        if (len > 0.001f) {
+          fwd = d / len;
+          lineDist = std::clamp(len * 0.55f, 2.6f, 13.0f);
+        }
+      }
+      const glm::vec3 right = glm::normalize(glm::cross(fwd, glm::vec3(0.0f, 1.0f, 0.0f)) + glm::vec3(1e-5f, 0.0f, 0.0f));
+      struct StageEntry { westgate::NpcModelKind kind; uint8_t variant; };
+      std::vector<StageEntry> entries;
+      {
+        std::string token;
+        std::istringstream ss(headlessStageNpcs);
+        while (std::getline(ss, token, ',')) {
+          if (token.empty()) continue;
+          std::string kindName = token;
+          int variant = 0;
+          const size_t colon = token.find(':');
+          if (colon != std::string::npos) {
+            kindName = token.substr(0, colon);
+            variant = std::atoi(token.substr(colon + 1).c_str());
+          }
+          westgate::NpcModelKind kind = westgate::NpcModelKind::Civilian;
+          if (kindName == "business") kind = westgate::NpcModelKind::Business;
+          else if (kindName == "police") kind = westgate::NpcModelKind::Police;
+          else if (kindName == "security") kind = westgate::NpcModelKind::Security;
+          else if (kindName == "military" || kindName == "soldier") kind = westgate::NpcModelKind::Military;
+          else if (kindName == "construction") kind = westgate::NpcModelKind::Construction;
+          else if (kindName == "sports") kind = westgate::NpcModelKind::Sports;
+          else if (kindName == "delivery") kind = westgate::NpcModelKind::Delivery;
+          else if (kindName == "firefighter") kind = westgate::NpcModelKind::Firefighter;
+          entries.push_back({kind, static_cast<uint8_t>(std::clamp(variant, 0, 15))});
+        }
+      }
+      // NPC render culling is anchored on the player, so stand the player under the review camera
+      // (the camera itself is overridden, this only affects which characters stream in).
+      session.teleportTo(glm::vec3(eye.x, world.heightfield.sampleHeight(eye.x, eye.z) + 0.25f, eye.z),
+                         0.0f, player);
+      const float count = static_cast<float>(entries.size());
+      for (size_t si = 0; si < entries.size(); ++si) {
+        const float lateral = (static_cast<float>(si) - (count - 1.0f) * 0.5f) * 1.15f;
+        glm::vec3 pos = eye + fwd * lineDist + right * lateral;
+        // The rendered street surface sits ~1.72 m above the sampled heightfield (the same offset
+      // the review cameras use), so place feet on the drawn pavement rather than in the terrain.
+      pos.y = world.heightfield.sampleHeight(pos.x, pos.z) + 1.72f;
+        const float faceYaw = std::atan2(eye.x - pos.x, eye.z - pos.z);
+        session.stageReviewNpc(entries[si].kind, entries[si].variant, pos, faceYaw);
+      }
+      if (std::getenv("WESTGATE_CHAR_STATS")) {
+      std::fprintf(stderr, "[stage-npcs] staged %zu characters\n", entries.size());
+    }
+    }
+
     const glm::vec3 cullOrigin = (ui.screen == westgate::AppScreen::MainMenu) ? glm::vec3(menuCamPos.x, 4.5f, menuCamPos.z - 40.0f) : pPos;
+    if (std::getenv("WESTGATE_CHAR_STATS") && headlessStep < 3) {
+      std::fprintf(stderr, "[chars] frame pPos=(%.1f,%.1f,%.1f)\n", cullOrigin.x, cullOrigin.y, cullOrigin.z);
+      for (const auto& nq : session.npcs()) {
+        if (nq.id > 1400) {
+          std::fprintf(stderr, "[chars] staged id=%d kind=%d pos=(%.1f,%.1f,%.1f) dist=%.1f\n",
+                       nq.id, static_cast<int>(nq.kind), nq.pos.x, nq.pos.y, nq.pos.z,
+                       glm::distance(cullOrigin, nq.pos));
+        }
+      }
+    }
     std::vector<std::pair<float, size_t>> sortedNpcs;
     sortedNpcs.reserve(session.npcs().size());
     for (size_t i = 0; i < session.npcs().size(); ++i) {
       if (session.npcs()[i].bodyHidden) continue;
+      if (session.npcs()[i].reviewStaged) { sortedNpcs.emplace_back(0.0f, i); continue; }
       const float d = glm::distance(cullOrigin, session.npcs()[i].pos);
       if (d < 168.0f) sortedNpcs.emplace_back(d, i);
     }
@@ -1936,6 +2030,16 @@ int main(int argc, char** argv) {
           dynLights.push_back({camTgt + glm::vec3(3.2f, 2.0f, 2.8f), 11.0f, glm::vec3(0.45f, 0.82f, 1.0f), 2.2f});
         }
 
+        if (std::getenv("WESTGATE_CHAR_STATS") && headlessStep < 2) {
+          std::fprintf(stderr, "[chars] cam=(%.1f,%.1f,%.1f) renderChars=%zu\n",
+                       camPos.x, camPos.y, camPos.z, renderChars.size());
+          for (size_t ci = 0; ci < renderChars.size() && ci < 4; ++ci) {
+            std::fprintf(stderr, "[chars]   rc pos=(%.1f,%.1f,%.1f) part=%d var=%d\n",
+                         renderChars[ci].position.x, renderChars[ci].position.y,
+                         renderChars[ci].position.z,
+                         static_cast<int>(renderChars[ci].part), static_cast<int>(renderChars[ci].variantIdx));
+          }
+        }
         renderer.render(
           gpu,
           world,
@@ -1966,7 +2070,8 @@ int main(int argc, char** argv) {
           std::fprintf(stderr, "saveOffscreenPng failed: %s\n", err.c_str());
           running = false;
         } else {
-          std::printf("[headless-shot] Wrote %ux%u PNG -> %s (GPU: %s, visChunks=%u, bldgs=%u, props=%u, veh=%u, chars=%u, sessionVeh=%zu)\n",
+          std::printf("[headless-shot] renderChars=%zu npcs=%zu\n", renderChars.size(), session.npcs().size());
+        std::printf("[headless-shot] Wrote %ux%u PNG -> %s (GPU: %s, visChunks=%u, bldgs=%u, props=%u, veh=%u, chars=%u, sessionVeh=%zu)\n",
                       gpu.width(), gpu.height(), headlessShotPath.c_str(), gpu.adapterName().c_str(),
                       renderer.telemetry().visibleChunks, renderer.telemetry().drawnBuildings,
                       renderer.telemetry().drawnProps, renderer.telemetry().drawnVehicles,

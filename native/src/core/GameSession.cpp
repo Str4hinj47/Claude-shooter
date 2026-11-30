@@ -2142,6 +2142,35 @@ void GameSession::setGpsWaypoint(const glm::vec3& pos, const std::string& label)
   waypointLabel_ = label;
 }
 
+void GameSession::clearReviewStagedNpcs() {
+  npcs_.erase(std::remove_if(npcs_.begin(), npcs_.end(),
+                             [](const NpcEntity& n) { return n.reviewStaged; }),
+              npcs_.end());
+}
+
+void GameSession::stageReviewNpc(NpcModelKind kind, uint8_t variant, const glm::vec3& pos,
+                                 float yawRad) {
+  NpcEntity n;
+  n.id = nextNpcId_++;
+  n.kind = kind;
+  n.variantIdx = variant;
+  n.pos = pos;
+  n.homePos = pos;
+  n.yawRad = yawRad;
+  n.animClip = "Idle";
+  if (const char* stageClip = std::getenv("WESTGATE_STAGE_CLIP")) n.animClip = stageClip;
+  n.animTime = 0.0f;
+  n.walkSpeed = 0.0f;
+  n.sidewalkOffset = 0.0f;
+  n.activity = CivilianActivity::CheckingPhone;
+  n.maxHp = 100.0f;
+  n.hp = 100.0f;
+  n.alive = true;
+  n.isPolice = (kind == NpcModelKind::Police);
+  n.reviewStaged = true;
+  npcs_.push_back(n);
+}
+
 void GameSession::teleportTo(const glm::vec3& pos, float yawDeg, PlayerController& player) {
   if (activeVehicleIdx_ >= 0 && activeVehicleIdx_ < static_cast<int>(vehicles_.size())) {
     vehicles_[static_cast<size_t>(activeVehicleIdx_)].occupiedByPlayer = false;

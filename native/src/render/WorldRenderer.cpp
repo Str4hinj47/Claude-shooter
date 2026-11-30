@@ -1161,19 +1161,29 @@ bool WorldRenderer::init(
   }
   buildPropAndVehicleBatches(ctx, world, assets.assetsRoot);
 
+  // Geometry must come from the BASE model. The recolour variants are stripped down to materials +
+  // textures to save memory (main.cpp stripRedundantVariantGeom clears their vertices and indices),
+  // so building the mesh from variants[0] produced submeshes with no geometry at all and every
+  // archetype that had variants - civilians, business, construction, sports, delivery, firefighters -
+  // drew nothing. Metrics/police had no variants, which is why only those three ever appeared.
   auto buildSkinnedWithVariants = [&](const GltfModel* fallbackModel,
                                       const std::vector<const GltfModel*>& variants,
                                       SkinnedMeshGpu& gpuMesh) {
-    if (!variants.empty() && variants[0]) {
-      buildSkinnedMesh(ctx, *variants[0], gpuMesh);
-      for (auto& sub : gpuMesh.submeshes) {
-        sub.variantBindGroups.push_back(sub.texBindGroup);
+    const GltfModel* geom = fallbackModel;
+    if (!geom || geom->primitives.empty() || geom->primitives[0].vertices.empty()) {
+      geom = nullptr;
+      for (const GltfModel* cand : variants) {
+        if (cand && !cand->primitives.empty() && !cand->primitives[0].vertices.empty()) { geom = cand; break; }
       }
-      for (size_t vi = 1; vi < variants.size(); ++vi) {
-        if (variants[vi]) addSkinnedMeshVariant(ctx, *variants[vi], gpuMesh);
-      }
-    } else if (fallbackModel) {
-      buildSkinnedMesh(ctx, *fallbackModel, gpuMesh);
+    }
+    if (!geom) return;
+    buildSkinnedMesh(ctx, *geom, gpuMesh);
+    if (gpuMesh.submeshes.empty()) return;
+    for (auto& sub : gpuMesh.submeshes) sub.variantBindGroups.push_back(sub.texBindGroup);
+    // Variant 0 supplies the base textures already (see main.cpp), so only 1..n are appended, which
+    // keeps variantIdx N pointing at variant N.
+    for (size_t vi = 1; vi < variants.size(); ++vi) {
+      if (variants[vi] && variants[vi] != geom) addSkinnedMeshVariant(ctx, *variants[vi], gpuMesh);
     }
   };
 

@@ -369,6 +369,7 @@ struct NpcEntity {
   bool fleeing = false;
   bool isPolice = false;
   bool isContractTarget = false;
+  bool reviewStaged = false;   // --stage-npcs line member: always rendered, ignores distance culling
   bool isContractGuard = false;
   EnemyRole role = EnemyRole::Civilian;
   float suspicion = 0.0f;      // 0..1 stealth awareness meter (? above 0.18, ! at 1.0)
@@ -1450,6 +1451,10 @@ public:
 
   const std::vector<VehicleEntity>& vehicles() const { return vehicles_; }
   const std::vector<NpcEntity>& npcs() const { return npcs_; }
+  // Model-review harness: drop an idle NPC of a chosen kind/variant at a fixed pose so each
+  // character asset can be inspected on its own (see --stage-npcs).
+  void stageReviewNpc(NpcModelKind kind, uint8_t variant, const glm::vec3& pos, float yawRad);
+  void clearReviewStagedNpcs();
   const IronPitState& ironPit() const { return ironPit_; }
   const std::vector<IronPitFighterDef>& pitRoster() const { return pitRoster_; }
   const std::vector<IronPitCardMatch>& pitCard() const { return pitCard_; }
