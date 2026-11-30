@@ -3569,6 +3569,7 @@ void buildRealUrbanArchitecture(WorldData& world) {
   // Kerbside parking budget: a boulevard with empty gutters reads as a diorama no matter how
   // good the facades are. Cars are cheap proxy meshes, so cap them and prioritise the core.
   int parkedCarsLeft = 460;
+  int sidewalkFurniturePlaced = 0;
   const Mat curbMat = kConcrete;
   for (const auto& seg : world.roads) {
     if (seg.samples.size() < 3 || seg.isBridge) continue;
@@ -3678,6 +3679,73 @@ void buildRealUrbanArchitecture(WorldData& world) {
             B.markRect(px2, pz2, yaw, 2.15f, 4.65f);
             --parkedCarsLeft;
             ++st.kerbsideParkedCarCount;
+          }
+        }
+        // --- sidewalk furniture -------------------------------------------
+        // Kerbside cars gave the street its first sense of occupancy, but the walk itself was
+        // still bare: no bins, no benches, nowhere to lock a bike. Everything sits tight to the
+        // property line so the walking lane stays clear, on a hashed rotation so the same object
+        // never repeats down the block.
+        if (coreDistrict && (i % 7) == 5 && !nearX) {
+          const float fOff = innerOff + walkW - 0.68f;
+          const float fx = a.pos.x + p.x * fOff * static_cast<float>(side);
+          const float fz = a.pos.z + p.y * fOff * static_cast<float>(side);
+          const float fy = world.heightfield.sampleHeight(fx, fz);
+          if (fy > 1.9f) {
+            const uint32_t roll = static_cast<uint32_t>(
+              hashf(static_cast<uint32_t>(i * 37 + side * 19 + static_cast<int>(seg.width * 5.0f))) * 6.99f);
+            switch (roll % 7u) {
+              case 0: {  // slatted bench facing the street
+                B.box(fx, fy + 0.44f, fz, 1.78f, 0.07f, 0.48f, yaw, kWood);
+                B.box(fx, fy + 0.70f, fz - 0.19f, 1.78f, 0.42f, 0.06f, yaw, kWood);
+                for (int sx = -1; sx <= 1; sx += 2) {
+                  B.box(fx + d.x * 0.68f * static_cast<float>(sx), fy + 0.22f,
+                        fz + d.y * 0.68f * static_cast<float>(sx), 0.08f, 0.44f, 0.44f, yaw, kSteelDark);
+                }
+                B.markRect(fx, fz, yaw, 1.90f, 0.60f);
+                ++sidewalkFurniturePlaced;
+                break;
+              }
+              case 1: {  // municipal litter bin
+                B.box(fx, fy + 0.46f, fz, 0.52f, 0.92f, 0.52f, yaw, kSteelDark);
+                B.box(fx, fy + 0.95f, fz, 0.58f, 0.08f, 0.58f, yaw, kSteel);
+                B.box(fx, fy + 0.10f, fz, 0.30f, 0.20f, 0.30f, yaw, kSteelDark);
+                B.markRect(fx, fz, yaw, 0.70f, 0.70f);
+                ++sidewalkFurniturePlaced;
+                break;
+              }
+              case 2: {  // concrete planter with clipped shrub
+                B.box(fx, fy + 0.26f, fz, 1.06f, 0.52f, 0.52f, yaw, kConcrete);
+                B.box(fx, fy + 0.53f, fz, 0.94f, 0.06f, 0.42f, yaw, kWoodDark);
+                B.box(fx, fy + 0.72f, fz, 0.86f, 0.36f, 0.36f, yaw, kHedge);
+                B.markRect(fx, fz, yaw, 1.20f, 0.70f);
+                ++sidewalkFurniturePlaced;
+                break;
+              }
+              case 3: {  // inverted-U bike rack
+                for (int sz = -1; sz <= 1; sz += 2) {
+                  B.box(fx + d.x * 0.62f * static_cast<float>(sz), fy + 0.44f,
+                        fz + d.y * 0.62f * static_cast<float>(sz), 0.07f, 0.88f, 0.07f, yaw, kGalv);
+                }
+                B.box(fx, fy + 0.86f, fz, 1.34f, 0.07f, 0.07f, yaw, kGalv);
+                B.markRect(fx, fz, yaw, 1.50f, 0.40f);
+                ++sidewalkFurniturePlaced;
+                break;
+              }
+              default: {  // newspaper boxes in a row
+                static const Mat kBoxPaint[3] = {matHex(0x8e2226, 0.62f, 0.08f, 2),
+                                                 matHex(0x1c3d63, 0.62f, 0.08f, 2),
+                                                 matHex(0x6d5a1c, 0.62f, 0.08f, 2)};
+                for (int nb = 0; nb < 3; ++nb) {
+                  const float bo = (static_cast<float>(nb) - 1.0f) * 0.46f;
+                  B.box(fx + d.x * bo, fy + 0.52f, fz + d.y * bo, 0.42f, 1.04f, 0.42f, yaw,
+                        kBoxPaint[(roll + static_cast<uint32_t>(nb)) % 3u]);
+                }
+                B.markRect(fx, fz, yaw, 1.50f, 0.60f);
+                ++sidewalkFurniturePlaced;
+                break;
+              }
+            }
           }
         }
         // street trees in the planting strip behind the kerb, every ~11 m
@@ -4283,7 +4351,8 @@ void buildRealUrbanArchitecture(WorldData& world) {
   }
 
   if (std::getenv("WESTGATE_URBAN_STATS")) {
-    std::fprintf(stderr, "[street] kerbside parked cars=%u\n", st.kerbsideParkedCarCount);
+    std::fprintf(stderr, "[street] kerbside parked cars=%u sidewalk furniture=%d\n",
+                 st.kerbsideParkedCarCount, sidewalkFurniturePlaced);
   }
 }
 
