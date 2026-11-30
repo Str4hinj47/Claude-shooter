@@ -2809,6 +2809,22 @@ void detailExistingBuilding(Builder& B, const WorldData& W, const GrammarBuildin
       }
     }
   }
+  // Crown: a tall tower gets a stepped upper mass. Without it the skyline is a field of flat
+  // lids at roughly the same height, which reads as extruded boxes rather than buildings.
+  if (gb.h >= 26.0f) {
+    const float cw = gb.w * (0.58f + 0.10f * hashf(seed * 5u));
+    const float cd = gb.d * (0.58f + 0.10f * hashf(seed * 7u));
+    const float ch = 2.2f + 2.8f * hashf(seed * 13u);
+    B.lbox(o, yaw, 0.0f, gb.h + ch * 0.5f, 0.0f, cw, ch, cd, kConcreteDk);
+    B.lbox(o, yaw, 0.0f, gb.h + ch + 0.16f, 0.0f, cw + 0.52f, 0.32f, cd + 0.52f, kCutStone);
+    // crown plant room + parapet rail so the step is not a bare slab
+    B.lbox(o, yaw, cw * 0.18f, gb.h + ch + 1.15f, -cd * 0.16f, cw * 0.42f, 1.70f, cd * 0.40f, kConcrete);
+    B.lbox(o, yaw, cw * 0.18f, gb.h + ch + 2.08f, -cd * 0.16f, cw * 0.48f, 0.16f, cd * 0.46f, kCutStone);
+    if (hashf(seed * 17u) > 0.45f) {
+      B.cylinderY(o, yaw, -cw * 0.26f, gb.h + ch + 2.30f, cd * 0.22f, 0.09f, 4.20f, kGalv, 5);
+      B.lbox(o, yaw, -cw * 0.26f, gb.h + ch + 4.45f, cd * 0.22f, 0.24f, 0.24f, 0.24f, kLampAmber);
+    }
+  }
   // Rooftop plant additions (mechanical penthouse / water tank)
   if (gb.h >= 14.0f && index % 3u == 0u) {
     const float ry = gb.h + 0.20f;
