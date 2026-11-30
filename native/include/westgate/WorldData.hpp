@@ -243,6 +243,7 @@ struct UrbanArchitectureStats {
   uint32_t laneArrowCount = 0;
   uint32_t suburbanHouseCount = 0;
   uint32_t medianIslandCount = 0;
+  uint32_t kerbsideParkedCarCount = 0;
   uint32_t streetNameSignCount = 0;
   uint32_t trafficSignCount = 0;
   uint32_t signalGantryCount = 0;

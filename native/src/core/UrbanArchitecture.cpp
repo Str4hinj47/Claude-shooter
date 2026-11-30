@@ -101,9 +101,9 @@ const Mat kRoofGravel   = matHex(0x8d897d, 0.95f, 0.02f, 2);
 const Mat kRoofRust     = matHex(0x6b4a3c, 0.92f, 0.03f, 2);
 const Mat kRoofTarEdge  = matHex(0x1d1e20, 0.93f, 0.03f, 1);
 const Mat kCutStone    = matHex(0xc8c2b3, 0.80f, 0.02f, 9);
-const Mat kGrass       = matHex(0x396d2c, 0.94f, 0.00f, 7);
-const Mat kGrassDeep   = matHex(0x2b5622, 0.95f, 0.00f, 7);
-const Mat kHedge       = matHex(0x285024, 0.92f, 0.00f, 7);
+const Mat kGrass       = matHex(0x415f36, 0.94f, 0.00f, 7);
+const Mat kGrassDeep   = matHex(0x33492b, 0.95f, 0.00f, 7);
+const Mat kHedge       = matHex(0x2f4a29, 0.92f, 0.00f, 7);
 const Mat kSteel       = matHex(0x39424c, 0.40f, 0.74f, 6);
 const Mat kSteelDark   = matHex(0x22282e, 0.44f, 0.70f, 6);
 const Mat kGalv        = matHex(0x9aa3ab, 0.42f, 0.66f, 6);
@@ -3499,6 +3499,9 @@ void buildRealUrbanArchitecture(WorldData& world) {
   };
 
   // --- 5. Raised grass median islands, verges, lights & signs ------------
+  // Kerbside parking budget: a boulevard with empty gutters reads as a diorama no matter how
+  // good the facades are. Cars are cheap proxy meshes, so cap them and prioritise the core.
+  int parkedCarsLeft = 460;
   const Mat curbMat = kConcrete;
   for (const auto& seg : world.roads) {
     if (seg.samples.size() < 3 || seg.isBridge) continue;
@@ -3587,6 +3590,28 @@ void buildRealUrbanArchitecture(WorldData& world) {
         // paving joints every few metres
         if ((i % 2) == 0) {
           B.box(wx, wy + 0.095f, wz, walkW - 0.3f, 0.02f, 0.09f, yaw, kConcreteDk);
+        }
+        // Kerbside parked cars in the parking lane, aligned with the kerb, with colour variance
+        const bool coreDistrict = (dist == District::Downtown || dist == District::Midtown ||
+                                   dist == District::OldQuarter || dist == District::Coastal);
+        if (coreDistrict && parkedCarsLeft > 0 && (i % 3) == 1 && !nearX) {
+          const float pkOff = innerOff - 1.32f;
+          const float px2 = a.pos.x + p.x * pkOff * static_cast<float>(side);
+          const float pz2 = a.pos.z + p.y * pkOff * static_cast<float>(side);
+          // The parking lane sits on reserved roadway cells, so no occupancy test can pass here;
+          // spacing comes from the sample rhythm and a hashed gap instead.
+          const float gapRoll = hashf(static_cast<uint32_t>(i * 53 + side * 11 + 7));
+          if (world.heightfield.sampleHeight(px2, pz2) > 1.9f && gapRoll > 0.34f) {
+            static const uint32_t kCarPaint[8] = {0x9d1f24, 0x1c1f26, 0xb9bcc0, 0x2b4a7d,
+                                                  0x86321f, 0x3d5c46, 0xd8d3c6, 0x6b6f76};
+            const uint32_t pick = static_cast<uint32_t>(
+              hashf(static_cast<uint32_t>(i * 17 + side * 5 + static_cast<int>(seg.width * 3.0f))) * 7.99f);
+            const Mat body = matHex(kCarPaint[pick & 7u], 0.34f, 0.46f, 6);
+            addSimpleCar(B, glm::vec3(px2, wy, pz2), 0.0f, 0.0f, 0.0f, yaw, body, false);
+            B.markRect(px2, pz2, yaw, 2.15f, 4.65f);
+            --parkedCarsLeft;
+            ++st.kerbsideParkedCarCount;
+          }
         }
         // street trees in the planting strip behind the kerb, every ~11 m
         if ((i % 4) == 1) {
@@ -4190,6 +4215,9 @@ void buildRealUrbanArchitecture(WorldData& world) {
     }
   }
 
+  if (std::getenv("WESTGATE_URBAN_STATS")) {
+    std::fprintf(stderr, "[street] kerbside parked cars=%u\n", st.kerbsideParkedCarCount);
+  }
 }
 
 } // namespace westgate

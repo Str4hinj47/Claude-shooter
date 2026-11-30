@@ -1002,7 +1002,7 @@ fn fsMain(in : VSOut) -> @location(0) vec4<f32> {
       let soil = noise2D(p * 0.021 + vec2<f32>(41.0, 17.0));
       let turfTone = mix(vec3<f32>(0.78, 0.86, 0.66), vec3<f32>(1.08, 1.02, 0.84), soil);
       let dry = smoothstep(0.62, 0.92, noise2D(p * 0.035 + vec2<f32>(-9.0, 22.0)));
-      albedo = vtxLin * surf.detailMul * clump * blade * fine * stripes * turfTone *
+      albedo = vtxLin * 0.84 * surf.detailMul * clump * blade * fine * stripes * turfTone *
                mix(vec3<f32>(1.0), vec3<f32>(1.16, 1.02, 0.72), dry * 0.55) *
                mix(1.0, 0.66, wetness * 0.5);
       metallic = 0.0;
