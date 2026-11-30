@@ -1125,6 +1125,23 @@ fn fsMain(in : VSOut) -> @location(0) vec4<f32> {
       roughness = mix(roughness, 0.13, shopGlass);
       let fascia = shopMask * cellBand((hUp - groundH) * 0.85, -0.98, -0.55);
       albedo = mix(albedo, albedo * 0.58, fascia * 0.75);
+      // Cornice, parapet shadow, plinth and belt courses: masonry buildings are banded
+      // horizontally and that banding is what reads as "building" from street level.
+      let cornice = 1.0 - smoothstep(0.02, 0.20, abs(hUp - (H - 1.05)));
+      let parapetTop = smoothstep(H - 1.05, H - 0.85, hUp);
+      albedo = mix(albedo, albedo * 1.22 + vec3<f32>(0.018), cornice * 0.75);
+      albedo = mix(albedo, albedo * 0.72, parapetTop * 0.55);
+      let underCornice = (1.0 - smoothstep(0.0, 0.30, abs(hUp - (H - 1.18)))) *
+                         step(hUp, H - 1.18);
+      albedo *= 1.0 - 0.28 * underCornice;
+      let plinth = 1.0 - smoothstep(0.0, 0.06, abs(hUp - 1.15));
+      albedo = mix(albedo, albedo * 0.66, plinth * 0.8);
+      if (fam > 0.5 && fam < 2.5 || fam > 3.5 && fam < 5.5) {
+        // string course every third floor on masonry / plaster facades
+        let belt = 1.0 - smoothstep(0.03, 0.16, abs(fract(vLocal * 0.3333) - 0.02));
+        albedo = mix(albedo, albedo * 1.16, belt * 0.35 * belowRoof);
+        albedo *= 1.0 - 0.16 * (1.0 - smoothstep(0.0, 0.12, abs(fract(vLocal * 0.3333) - 0.055))) * belowRoof;
+      }
       // Night: a share of the units are lit, storefronts brighter than offices.
       if (nightFactor > 0.04) {
         let lit = step(0.46, hash21(cellId * 1.7 + vec2<f32>(3.0, 7.0)));
@@ -1447,6 +1464,17 @@ fn fsMain(in : VSOut) -> @location(0) vec4<f32> {
                         clamp(parcel * blockTone, 0.0, 1.0)) *
                     paveDetail * slabGrain * joint;
       albedo = mix(albedo, paveCol, urban);
+      // Slab joints, patched repairs, drainage staining and tyre-darkened wheel paths: without
+      // these the paved core is one blank sheet at eye level.
+      let jg = vec2<f32>(fract(pv.x * 0.58), fract(pv.y * 0.58));
+      let jd = min(min(jg.x, 1.0 - jg.x), min(jg.y, 1.0 - jg.y));
+      let jointMask = (1.0 - smoothstep(0.0, 0.022, jd)) * urban;
+      albedo *= 1.0 - 0.24 * jointMask;
+      let patchPick = hash21(floor(pv / 9.0));
+      let patchMask = step(0.87, patchPick) * urban;
+      albedo = mix(albedo, albedo * 0.72 + vec3<f32>(0.005), patchMask * 0.75);
+      let stain = noise2D(pv * 0.11 + vec2<f32>(21.0, 5.0));
+      albedo *= mix(1.0, 0.90 + 0.18 * stain, urban);
       N = normalize(mix(N, normalize(mix(N, paving.normal, 0.50)), urban));
       texAo = mix(texAo, paving.ao, urban);
       roughness = mix(roughness, mix(0.82, 0.34, wetness), urban);
