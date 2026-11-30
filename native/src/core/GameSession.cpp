@@ -3009,7 +3009,7 @@ void GameSession::setShowcaseOrbitOpen(bool open) {
 void GameSession::orbitShowcase(float dYawRad, float dPitchRad, float dZoom) {
   showcaseYaw_ += dYawRad;
   showcasePitch_ = std::clamp(showcasePitch_ + dPitchRad, -0.08f, 0.85f);
-  showcaseZoom_ = std::clamp(showcaseZoom_ + dZoom, 1.8f, 11.0f);
+  showcaseZoom_ = std::clamp(showcaseZoom_ + dZoom, 1.8f, 24.0f);
 }
 
 bool GameSession::objectiveNavigation() const {
