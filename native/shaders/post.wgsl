@@ -122,9 +122,12 @@ fn fsSSAO(in : FullscreenOut) -> @location(0) vec4<f32> {
   let halfPx = floor(in.uv * uPost.screenSize.xy * 0.5);
   let angNoise = interleavedGradientNoise(halfPx) * 3.14159265;
 
-  let radiusPx = clamp((uPost.projParams.z * 2.2) / max(centerZ, 2.4), 2.5, 13.0);
-  let maxThickness = clamp(0.42 + centerZ * 0.025, 0.45, 1.35);
-  let minConcavity = 0.035 + centerZ * 0.0035;
+  // Screen-space radius has to cover a real world corner (kerb, wall base, car sill). At the old
+  // 2.2x scale a 10 m pixel got a 3.5 px radius, which never reached the wall it was standing next
+  // to, so corners produced no occlusion at all.
+  let radiusPx = clamp((uPost.projParams.z * 4.2) / max(centerZ, 2.4), 3.0, 22.0);
+  let maxThickness = clamp(0.55 + centerZ * 0.045, 0.55, 2.10);
+  let minConcavity = 0.028 + centerZ * 0.0030;
 
   var occ = 0.0;
   for (var i = 0; i < 4; i = i + 1) {
@@ -140,21 +143,22 @@ fn fsSSAO(in : FullscreenOut) -> @location(0) vec4<f32> {
 
     let zP = linearizeDepth(rawP);
     let zN = linearizeDepth(rawN);
-    if (abs(zP - centerZ) > maxThickness || abs(zN - centerZ) > maxThickness) {
-      continue;
-    }
-
-    let avgNeighborZ = 0.5 * (zP + zN);
-    let concavity = centerZ - avgNeighborZ;
+    // One-sided test: a corner has the occluder on ONE side of the tap pair and open space on the
+    // other, so requiring both samples to sit within a thin band rejected exactly the geometry
+    // (wall bases, kerbs, under cars) that ambient occlusion exists for.
+    let zNear = min(zP, zN);
+    let concavity = centerZ - zNear;
     if (concavity > minConcavity) {
-      let w = smoothstep(minConcavity, minConcavity + 0.24, concavity) *
-              (1.0 - smoothstep(maxThickness * 0.55, maxThickness, concavity));
+      let w = smoothstep(minConcavity, minConcavity + 0.20, concavity) *
+              (1.0 - smoothstep(maxThickness * 1.5, maxThickness * 5.0, concavity));
       occ += w;
     }
   }
 
   let distFade = 1.0 - smoothstep(140.0, 220.0, centerZ);
-  let ao = clamp(1.0 - (occ / 4.0) * uPost.projParams.w * distFade, 0.48, 1.0);
+  // Weight the taps slightly above 1/n: a corner typically registers on only one or two of the
+  // four pairs, so a strict 1/n normalisation left contact shading almost invisible.
+  let ao = clamp(1.0 - (occ / 3.1) * uPost.projParams.w * distFade, 0.26, 1.0);
   return vec4<f32>(ao, ao, ao, 1.0);
 }
 
