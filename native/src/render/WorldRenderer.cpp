@@ -1223,6 +1223,27 @@ void WorldRenderer::buildTerrainAndOceanBuffers(WgpuContext& ctx, const WorldDat
     }
   }
 
+  // --- Urban hardscape mask -------------------------------------------------
+  // A downtown does not sit on a lawn. The ground plane under the core blocks is baked as paved:
+  // the mask rides in on the surface-kind channel as a 0..0.2 fraction (anything below 0.5 still
+  // takes the terrain shading branch) and the shader blends in concrete/asphalt detail with it.
+  // Parks, the beach, the hillsides and the outer suburbs stay soft.
+  auto urbanPavedMask = [](float x, float z, float h) -> float {
+    // The city platform sits at roughly y = 2, so the beach/water cutoff has to stay below it.
+    if (h > 12.5f || h < 1.30f) return 0.0f;
+    const float ax = std::fabs(x);
+    float m = 0.0f;
+    if (z > -345.0f && z < 170.0f) {
+      m = std::clamp((446.0f - ax) / 30.0f, 0.0f, 1.0f);
+      m *= std::clamp((170.0f - z) / 20.0f, 0.0f, 1.0f);
+      m *= std::clamp((z + 345.0f) / 26.0f, 0.0f, 1.0f);
+    }
+    // Seaport apron east of the river
+    if (x > 420.0f && z < -30.0f) m = std::max(m, std::clamp((560.0f - x) / 40.0f, 0.0f, 1.0f) * 0.85f);
+    if (h > 9.0f) m *= std::clamp((13.0f - h) / 3.5f, 0.0f, 1.0f);
+    return std::clamp(m, 0.0f, 1.0f);
+  };
+
   for (uint32_t iz = 0; iz < N; ++iz) {
     const float z = world.worldMin + static_cast<float>(iz) * step;
     const uint32_t izM = (iz > 0) ? (iz - 1) : 0;
@@ -1262,7 +1283,17 @@ void WorldRenderer::buildTerrainAndOceanBuffers(WgpuContext& ctx, const WorldDat
         col = glm::vec3(0.26f, 0.36f, 0.22f); // Downtown / Midtown manicured park & boulevard turf
       }
 
-      verts.push_back(StaticVertex{x, y, z, n.x, n.y, n.z, col.r, col.g, col.b, x * 0.05f, z * 0.05f, 0.0f});
+      const float urban = urbanPavedMask(x, z, rawY);
+      if (urban > 0.0f) {
+        // Asphalt-to-concrete patchwork so the paved core is not one flat grey value.
+        const float patch = 0.5f + 0.5f * std::sin(x * 0.041f + std::cos(z * 0.037f) * 2.1f);
+        const glm::vec3 pave = glm::mix(glm::vec3(0.225f, 0.222f, 0.216f),
+                                       glm::vec3(0.320f, 0.314f, 0.302f), patch);
+        col = glm::mix(col, pave, urban);
+      }
+
+      verts.push_back(StaticVertex{x, y, z, n.x, n.y, n.z, col.r, col.g, col.b, x * 0.05f, z * 0.05f,
+                                   urban * 0.2f});
     }
   }
 

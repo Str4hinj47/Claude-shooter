@@ -82,6 +82,20 @@ const Mat kConcreteDk  = matHex(0x7c7a75, 0.90f, 0.03f, 2);
 const Mat kAsphalt     = matHex(0x2b2d30, 0.92f, 0.02f, 1);
 const Mat kAsphaltDk   = matHex(0x212327, 0.94f, 0.02f, 1);
 const Mat kPavers      = matHex(0xa9a396, 0.82f, 0.02f, 10);
+// Service yards, rear lots and parking aprons inside the core are asphalt or darkened concrete,
+// not the bright plaza pavers used for sidewalks: paving the whole fabric in pavement-white is
+// what made downtown read as a washed-out board.
+const Mat kYardAsphalt = matHex(0x33363a, 0.93f, 0.02f, 1);
+const Mat kYardConcrete= matHex(0x6f6d68, 0.90f, 0.02f, 2);
+const Mat kYardPavers  = matHex(0x7d786e, 0.87f, 0.02f, 10);
+// Flat roofs read as one uniform pale slab from any distance, which is why a downtown looked like
+// a tray of grey boxes. Real roofs are tar, weathered membrane, gravel ballast or a rust-stained
+// deck, and each building keeps its own - so the material is chosen per building seed.
+const Mat kRoofTar      = matHex(0x2b2c2e, 0.94f, 0.03f, 1);
+const Mat kRoofMembrane = matHex(0x5f5c56, 0.91f, 0.02f, 2);
+const Mat kRoofGravel   = matHex(0x8d897d, 0.95f, 0.02f, 2);
+const Mat kRoofRust     = matHex(0x6b4a3c, 0.92f, 0.03f, 2);
+const Mat kRoofTarEdge  = matHex(0x1d1e20, 0.93f, 0.03f, 1);
 const Mat kCutStone    = matHex(0xc8c2b3, 0.80f, 0.02f, 9);
 const Mat kGrass       = matHex(0x396d2c, 0.94f, 0.00f, 7);
 const Mat kGrassDeep   = matHex(0x2b5622, 0.95f, 0.00f, 7);
@@ -1244,7 +1258,23 @@ void buildTectonicBuilding(Builder& B, const BldgSpec& s) {
     B.lbox(o, yaw, 0.0f, detailTop + ph * 0.5f, -d * 0.5f + 0.18f, w + 0.30f, ph, 0.36f, s.wall);
     B.lbox(o, yaw, -w * 0.5f + 0.18f, detailTop + ph * 0.5f, 0.0f, 0.36f, ph, d + 0.30f, s.wall);
     B.lbox(o, yaw, w * 0.5f - 0.18f, detailTop + ph * 0.5f, 0.0f, 0.36f, ph, d + 0.30f, s.wall);
-    B.lbox(o, yaw, 0.0f, detailTop + 0.06f, 0.0f, w - 0.40f, 0.12f, d - 0.40f, kConcreteDk);
+    const Mat roofDeck = (s.seed % 5u == 0u)   ? kRoofTar
+                       : (s.seed % 5u == 1u)   ? kRoofMembrane
+                       : (s.seed % 5u == 2u)   ? kRoofGravel
+                       : (s.seed % 5u == 3u)   ? kRoofMembrane
+                                                : kRoofRust;
+    B.lbox(o, yaw, 0.0f, detailTop + 0.06f, 0.0f, w - 0.40f, 0.12f, d - 0.40f, roofDeck);
+    // ballast/apron strip against the parapet, and a tar flashing line a little further in
+    B.lbox(o, yaw, 0.0f, detailTop + 0.11f, 0.0f, w - 0.90f, 0.05f, d - 0.90f,
+           matShade(roofDeck, (s.seed & 1u) ? 1.22f : 0.84f));
+    B.lbox(o, yaw, 0.0f, detailTop + 0.135f, 0.0f, w - 1.6f, 0.04f, d - 1.6f, kRoofTarEdge);
+    // corners: hatches and a pair of vents so every roof has something to read besides a lid
+    B.lbox(o, yaw, w * 0.30f, detailTop + 0.35f, -d * 0.30f, 1.15f, 0.42f, 0.95f, kGalv);
+    B.lbox(o, yaw, w * 0.30f, detailTop + 0.58f, -d * 0.30f, 1.25f, 0.08f, 1.05f, kSteel);
+    for (int v = 0; v < 2; ++v) {
+      B.cylinderY(o, yaw, -w * 0.30f + static_cast<float>(v) * 0.9f, detailTop + 0.36f,
+                  d * 0.31f, 0.20f, 0.62f, kSteelDark, 6);
+    }
     B.lbox(o, yaw, 0.0f, detailTop + ph + 0.05f, d * 0.5f - 0.18f, w + 0.46f, 0.10f, 0.50f, s.trim);
     B.lbox(o, yaw, 0.0f, detailTop + ph + 0.05f, -d * 0.5f + 0.18f, w + 0.46f, 0.10f, 0.50f, s.trim);
   }
@@ -4000,7 +4030,8 @@ void buildRealUrbanArchitecture(WorldData& world) {
   }
   std::sort(bldCands.begin(), bldCands.end(),
             [](const BldCand& a, const BldCand& b) { return a.score < b.score; });
-  int infillLeft = 170;
+  // A core needs fabric, not landmarks: the old budget left whole block interiors empty.
+  int infillLeft = 420;
   for (size_t i = 0; i < bldCands.size() && infillLeft > 0; ++i) {
     const BldCand& c = bldCands[i];
     const District d = districtAt(c.x, c.z);
@@ -4018,7 +4049,7 @@ void buildRealUrbanArchitecture(WorldData& world) {
   // Grass between two downtown towers reads as a vacant lot, not a city block.
   // Every open cell close to a street becomes a paved court: concrete apron,
   // plaza pavers or asphalt service yard, chosen by hashed district tone.
-  int paveLeft = 1400;
+  int paveLeft = 2600;
   for (float gx = -600.0f; gx <= 600.0f && paveLeft > 0; gx += 17.0f) {
     for (float gz = -600.0f; gz <= 600.0f && paveLeft > 0; gz += 17.0f) {
       const float jx = gx + (hashf(static_cast<uint32_t>(gx * 7.1f + 5.0f)) - 0.5f) * 5.0f;
@@ -4049,7 +4080,7 @@ void buildRealUrbanArchitecture(WorldData& world) {
       if (!B.terrainFlat(jx, jz, yawP, sz, sz, 2.2f)) continue;
       if (!B.rectFreeMass(jx, jz, yawP, sz, sz, 0.4f)) continue;
       const float r = hashf(seed * 11u);
-      const Mat surf = (r < 0.52f) ? kConcrete : (r < 0.84f) ? kPavers : kAsphalt;
+      const Mat surf = (r < 0.50f) ? kYardAsphalt : (r < 0.82f) ? kYardConcrete : kYardPavers;
       B.box(jx, gy + 0.035f, jz, sz, 0.07f, sz, yawP, surf);
       // joint/kerb line so neighbouring cells read as separate parcels
       if (hashf(seed * 13u) > 0.45f) {

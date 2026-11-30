@@ -588,6 +588,17 @@ fn vsInstanced(in : InstancedVSIn) -> VSOut {
     out.pbrParams = vec2<f32>(instMetal, clamp(in.instMatOvrd.x, 0.05, 0.98));
     out.uv = vec2<f32>(worldPos.x * 0.25, worldPos.z * 0.25);
     out.emissiveBoost = in.instColEm.w;
+    // Facade frame for the procedural window grammar: (metres from the face centre along the
+    // wall, metres above the box base, box height, half width of this face). Packed through the
+    // otherwise-unused vehicle damage channel; the fragment stage only reads it for arch boxes.
+    let hy = in.instScale.y * 0.5;
+    let lq = vec4<f32>(-in.instQuat.x, -in.instQuat.y, -in.instQuat.z, in.instQuat.w);
+    let localP = rotateByQuat(worldPos - in.instPos, lq);
+    let localN = rotateByQuat(rotNorm, lq);
+    let alongX = abs(localN.x) > abs(localN.z);
+    let along = select(localP.z, localP.x, alongX);
+    let halfAlong = select(in.instScale.z, in.instScale.x, alongX) * 0.5;
+    out.vehDamage = vec4<f32>(along, localP.y + hy, in.instScale.y, halfAlong);
     return out;
   }
 
@@ -822,6 +833,12 @@ fn sampleWorldPbr(
   res.roughness = clamp(orm.g, 0.08, 0.98);
   res.metallic = clamp(orm.b, 0.0, 1.0);
   return res;
+}
+
+// Anti-aliased window rect coverage in [lo,hi] of a repeating cell.
+fn cellBand(x : f32, lo : f32, hi : f32) -> f32 {
+  let w = max(fwidth(x), 0.0007);
+  return smoothstep(lo - w, lo + w, x) * (1.0 - smoothstep(hi - w, hi + w, x));
 }
 
 @fragment
@@ -1067,6 +1084,55 @@ fn fsMain(in : VSOut) -> @location(0) vec4<f32> {
     metallic = 0.02;
     roughness = mix(surf.roughness, 0.30, wetness * 0.6);
     }
+
+    // --- Procedural facade grammar ----------------------------------------
+    // The authored city massing ships as flat-shaded boxes, so every block read as a painted
+    // cuboid. Windows, spandrels, sill bands, storefront bays and lit units are generated here
+    // in metres from the box frame (packed through vehDamage by the vertex stage), which gives
+    // the whole downtown a real floor and bay grid without a single extra triangle.
+    if (in.vehDamage.z > 8.0 && in.vehDamage.w > 3.0 && abs(N.y) < 0.9 && fam > 0.5 && fam < 8.5) {
+      let u = in.vehDamage.x;
+      let hUp = in.vehDamage.y;
+      let H = in.vehDamage.z;
+      let halfW = in.vehDamage.w;
+      let groundH = clamp(min(4.3, H * 0.26), 0.0, 6.0);
+      let bays = max(1.0, round((halfW * 2.0) / 3.25));
+      let bw = (halfW * 2.0) / bays;
+      let floorH = 3.55;
+      let uLocal = (u + halfW) / bw;
+      let vLocal = (hUp - groundH) / floorH;
+      let inBay = cellBand(fract(uLocal), 0.17, 0.83);
+      let inFloor = cellBand(fract(vLocal), 0.30, 0.86);
+      let aboveGround = smoothstep(groundH - 0.15, groundH + 0.25, hUp);
+      let belowRoof = 1.0 - smoothstep(H - 1.2, H - 0.45, hUp);
+      let edgeFade = smoothstep(0.0, 0.85, halfW - abs(u));
+      let winMask = inBay * inFloor * aboveGround * belowRoof * edgeFade;
+      let spandrel = (1.0 - inFloor) * aboveGround * belowRoof * edgeFade;
+      let cellId = vec2<f32>(floor(uLocal), floor(vLocal));
+      let paneVar = hash21(cellId + vec2<f32>(in.worldPos.x * 0.11, in.worldPos.z * 0.11));
+      let glassTint = mix(vec3<f32>(0.030, 0.048, 0.066), vec3<f32>(0.082, 0.112, 0.140), paneVar);
+      let skyMix = clamp(0.14 + 0.55 * pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 4.0), 0.0, 0.70);
+      albedo = mix(albedo, mix(glassTint, fogLin * 0.90, skyMix), winMask);
+      metallic = mix(metallic, 0.62, winMask);
+      roughness = mix(roughness, mix(0.07, 0.17, paneVar), winMask);
+      albedo = mix(albedo, albedo * 1.10 + vec3<f32>(0.012), spandrel * 0.45);
+      // Storefront base: taller glazing behind piers, with a dark fascia band above it.
+      let shopMask = (1.0 - aboveGround) * edgeFade;
+      let pier = cellBand(fract((u + halfW) / 4.4), 0.055, 0.945);
+      let shopGlass = shopMask * pier * step(0.85, hUp) * step(hUp, max(1.6, groundH - 0.85));
+      albedo = mix(albedo, vec3<f32>(0.052, 0.060, 0.070), shopGlass * 0.88);
+      metallic = mix(metallic, 0.34, shopGlass);
+      roughness = mix(roughness, 0.13, shopGlass);
+      let fascia = shopMask * cellBand((hUp - groundH) * 0.85, -0.98, -0.55);
+      albedo = mix(albedo, albedo * 0.58, fascia * 0.75);
+      // Night: a share of the units are lit, storefronts brighter than offices.
+      if (nightFactor > 0.04) {
+        let lit = step(0.46, hash21(cellId * 1.7 + vec2<f32>(3.0, 7.0)));
+        emissive += vec3<f32>(1.0, 0.84, 0.60) * winMask * lit * nightFactor * 1.55;
+        emissive += vec3<f32>(0.95, 0.86, 0.70) * shopGlass * nightFactor * 1.20;
+      }
+    }
+
   } else if (in.surfaceKind > 14.5) {
     let sirenOn = (u32(round(max(0.0, in.emissiveBoost))) & 2u) != 0u;
     let pulseRed = select(0.06, 0.35 + 1.85 * max(0.0, sin(tSec * 16.0)), sirenOn);
@@ -1358,6 +1424,34 @@ fn fsMain(in : VSOut) -> @location(0) vec4<f32> {
     albedo *= mix(1.0, 0.62, wetness * 0.6);
     metallic = 0.0;
     roughness = mix(baseRough, 0.36, wetness);
+
+    // --- Urban hardscape -------------------------------------------------
+    // The terrain under the core blocks is baked as paved (mask rides in surfaceKind as 0..0.2).
+    // Grass/cliff detail layered over it made the whole downtown read as towers standing in a
+    // park; swap in concrete/asphalt structure with block-scale patching, kerb grain and a wet
+    // sheen while leaving parks, beaches and hills untouched.
+    let urban = clamp(in.surfaceKind * 5.0, 0.0, 1.0);
+    if (urban > 0.005) {
+      let paving = sampleWorldPbr(2, in.worldPos, N, dp1, dp2, 0.30, 0.62);
+      let pv = in.worldPos.xz;
+      // Parcel-scale tint: each lot/yard keeps its own asphalt-concrete-concrete-paver tone,
+      // which is what breaks a paved core up when you look down on it.
+      let parcel = hash21(floor(pv / 26.0));
+      let blockTone = 0.82 + 0.30 * noise2D(pv * 0.032 + vec2<f32>(13.0, 7.0));
+      let slabGrain = 0.90 + 0.20 * noise2D(pv * 1.15);
+      let joint = 1.0 - 0.20 * smoothstep(0.88, 1.0, abs(sin(pv.x * 0.55)) * abs(sin(pv.y * 0.55)));
+      // detailMul carries the texture's value term up to 1.7x; on a paved yard that would land
+      // asphalt in mid-grey, so the grain is applied with a compressed range.
+      let paveDetail = clamp(paving.detailMul, vec3<f32>(0.58), vec3<f32>(1.20));
+      let paveCol = mix(vec3<f32>(0.052, 0.051, 0.050), vec3<f32>(0.170, 0.166, 0.158),
+                        clamp(parcel * blockTone, 0.0, 1.0)) *
+                    paveDetail * slabGrain * joint;
+      albedo = mix(albedo, paveCol, urban);
+      N = normalize(mix(N, normalize(mix(N, paving.normal, 0.50)), urban));
+      texAo = mix(texAo, paving.ao, urban);
+      roughness = mix(roughness, mix(0.82, 0.34, wetness), urban);
+      metallic = mix(metallic, 0.02, urban);
+    }
   }
 
   // Physical Winter Snow Accumulation & Frosting across upward-facing open-world surfaces

@@ -3002,6 +3002,14 @@ void GameSession::setShowcaseOrbitOpen(bool open) {
     showcaseOrbitOpen_ = false;
     return;
   }
+  if (open && !showcaseOrbitOpen_) {
+    // Frame whatever is being inspected: a fixed pivot sat inside the cab of every truck.
+    float len = 4.6f;
+    if (activeVehicleIdx_ >= 0 && activeVehicleIdx_ < static_cast<int>(vehicles_.size())) {
+      len = vehicleSpec(vehicles_[static_cast<size_t>(activeVehicleIdx_)].kind).length;
+    }
+    showcaseZoom_ = std::clamp(1.9f + len * 0.55f, 3.5f, 24.0f);
+  }
   showcaseOrbitOpen_ = open;
   if (open) binocularsOpen_ = false;
 }
@@ -6476,8 +6484,17 @@ glm::vec3 GameSession::cameraPosition(const PlayerController& player) const {
     const float yaw = player.yaw();
     const float pitch = player.pitch();
     const glm::vec3 fwd(std::sin(yaw) * std::cos(pitch), std::sin(pitch), std::cos(yaw) * std::cos(pitch));
-    const float dist = v.isAircraft ? 12.0f : (driveCamMode_ == 1 ? (8.8f + sp.length * 0.38f) : (5.8f + sp.length * 0.28f));
-    const float upH = v.isAircraft ? 3.2f : (driveCamMode_ == 1 ? (2.35f + sp.height * 0.35f) : (1.65f + sp.height * 0.28f));
+    // Chase distance has to grow with the vehicle's bulk, not just its length: a hauler that is
+    // three times taller than a coupe would otherwise fill the whole screen from a fixed pivot.
+    // Only stretch the chase rig for genuinely bulky vehicles, so sports cars keep the tight
+    // camera they were tuned with.
+    const float tall = std::max(0.0f, sp.height - 1.45f);
+    const float dist = v.isAircraft ? (9.5f + sp.length * 0.72f)
+                                    : (driveCamMode_ == 1 ? (7.6f + sp.length * 0.42f + tall * 1.25f)
+                                                          : (4.9f + sp.length * 0.58f + tall * 1.50f));
+    const float upH = v.isAircraft ? (2.4f + sp.height * 0.55f)
+                                   : (driveCamMode_ == 1 ? (2.05f + sp.height * 0.34f + tall * 0.55f)
+                                                         : (1.50f + sp.height * 0.26f + tall * 0.85f));
     return v.pos + glm::vec3(0.0f, upH + v.suspHeave * 0.45f, 0.0f) - fwd * dist;
   }
   const glm::vec3 leanRight(-std::cos(player.yaw()), 0.0f, std::sin(player.yaw()));
