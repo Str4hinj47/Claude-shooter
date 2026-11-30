@@ -2141,9 +2141,11 @@ bool WorldRenderer::loadVehicleAsset(
         encodedMetallic = -3.0f; roughness = 0.05f; matCol = glm::vec3(0.10f, 0.14f, 0.20f);
       } else {
         if (startsWith(mn, "chrome__")) {
-          metallic = 1.0f; roughness = 0.08f;
+          metallic = 0.92f; roughness = 0.16f;
         } else if (startsWith(mn, "rim__") || mn == "other__Wheel-nuts") {
-          metallic = 0.88f; roughness = 0.18f;
+          // Powder-coated alloy, not a mirror dish. At 0.88/0.18 the rims read as flat chrome
+          // saucers and dominated the silhouette of every car.
+          metallic = 0.58f; roughness = 0.34f;
           isSpinningWheelMat = true;
         } else if (startsWith(mn, "brake__") || containsCI(mn, "disk brake")) {
           const bool isDisc = containsCI(mn, "disc") || containsCI(mn, "disk") || containsCI(mn, "pad2") || containsCI(mn, "brake-discs");

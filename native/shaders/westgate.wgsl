@@ -1116,7 +1116,10 @@ fn fsMain(in : VSOut) -> @location(0) vec4<f32> {
     roughness = select(0.10, 0.68, lightBroken);
     emissive = select(vec3<f32>(2.25, 2.20, 2.05) * (0.28 + max(nightFactor * 1.35, select(0.0, 0.95, lightsOn))), vec3<f32>(0.0), lightBroken);
   } else if (in.surfaceKind > 9.5) {
-    albedo = vtxLin * texLin;
+    // Base coat under the clearcoat: a paint chip is authored for daylight viewing, and used raw
+    // as a linear albedo it pushes saturated colours into the tonemapper's shoulder, which is
+    // exactly where crimson turns salmon. Darken the base coat so the hue survives.
+    albedo = vtxLin * texLin * 0.55;
     metallic = clamp(in.pbrParams.x * mrTexSample.b, 0.0, 1.0);
     roughness = mix(clamp(in.pbrParams.y * mrTexSample.g, 0.06, 0.98), 0.06, 0.45 + wetness * 0.35);
     let crushAmt = in.vehDamage.x;
@@ -1428,12 +1431,29 @@ fn fsMain(in : VSOut) -> @location(0) vec4<f32> {
   // Automotive polyurethane clearcoat layer (mirror mip 0.25 reflection + sharp sun glint)
   if (in.surfaceKind > 9.5 && in.surfaceKind < 10.5) {
     let clearF = fresnelSchlick(ndotv, vec3<f32>(0.04));
-    let ccDay   = textureSampleLevel(iblDayCube,    iblSampler, R, 0.35).rgb;
-    let ccDusk  = textureSampleLevel(iblSunsetCube, iblSampler, R, 0.35).rgb;
-    let ccNight = textureSampleLevel(iblNightCube,  iblSampler, R, 0.35).rgb;
-    let ccEnv = (ccDay * dayWeight + ccDusk * duskWeight + ccNight * nightWeight) * wNorm * overcastDim;
-    lit += ccEnv * clearF * (0.68 * iblStrength * specAo);
+    // A crisp reflection is what sells car paint: sampling the cube at a very blurred mip turned
+    // the coat into a flat white sheet at grazing angles, which is what read as "pink plastic".
+    let ccDay   = textureSampleLevel(iblDayCube,    iblSampler, R, 0.08).rgb;
+    let ccDusk  = textureSampleLevel(iblSunsetCube, iblSampler, R, 0.08).rgb;
+    let ccNight = textureSampleLevel(iblNightCube,  iblSampler, R, 0.08).rgb;
+    var ccEnv = (ccDay * dayWeight + ccDusk * duskWeight + ccNight * nightWeight) * wNorm * overcastDim;
+    // Metallic flake layers tint their own reflection. Untinted, a coat reflecting the saturated
+    // blue zenith over red paint turns the whole top surface magenta; tinting the reflection with
+    // the paint hue keeps the car the colour it was painted and still shows a bright sky sheen.
+    let hueMax = max(max(albedo.r, albedo.g), max(albedo.b, 0.02));
+    let paintHue = clamp(albedo / hueMax, vec3<f32>(0.0), vec3<f32>(1.0));
+    ccEnv = ccEnv * mix(vec3<f32>(0.82), paintHue, 0.62);
+    lit += ccEnv * clearF * (0.48 * iblStrength * specAo);
+    // Replace the generic dielectric sky reflection with a paint-tinted, attenuated one. The
+    // generic term reflects the saturated blue zenith at full strength, which is what pushed a
+    // crimson car's upper surfaces towards magenta.
+    let paintSpec = specularIBL * iblStrength * mix(vec3<f32>(1.0), paintHue, 0.55) * 0.55;
+    lit = lit - specularIBL * iblStrength + paintSpec;
     lit += cookTorranceDirect(N, V, L, vec3<f32>(0.04), 0.0, 0.045, sunLin * 1.15) * shadow;
+    // The additive sky reflection plus the tonemapper's shoulder desaturate a deep paint colour
+    // (a crimson car turns salmon). Restore the chroma the paint was chosen for, post-lighting.
+    let paintLuma = dot(lit, vec3<f32>(0.2126, 0.7152, 0.0722));
+    lit = max(vec3<f32>(0.0), mix(vec3<f32>(paintLuma), lit, 1.45));
   }
   lit += emissive;
 
