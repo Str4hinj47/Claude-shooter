@@ -113,9 +113,9 @@ struct FacadePresetCpp {
 };
 
 FacadePresetCpp getFacadePreset(const std::string& style) {
-  if (style == "glass_teal")   return {"curtainwall", 6, 0x2c4b57, 6, 0x3b6778, 0x202c35, 0x4b7f96, 0xbfe7ff, "regular",   0.72f, 4.1f, 3.8f, 2, 4, 0.18f, true,  0.75f, 0x16242d};
+  if (style == "glass_teal")   return {"curtainwall", 6, 0x384c46, 6, 0x44594f, 0x252d2a, 0x4f6860, 0xd4e6dc, "regular",   0.72f, 4.1f, 3.8f, 2, 4, 0.18f, true,  0.75f, 0x1a211d};
   if (style == "glass_navy")   return {"curtainwall", 6, 0x22364d, 4, 0x394b61, 0x1c2530, 0x355c82, 0xaed4ff, "alternate", 0.74f, 4.2f, 3.8f, 2, 4, 0.18f, true,  0.85f, 0x131d29};
-  if (style == "glass_gold")   return {"curtainwall", 6, 0x6b583d, 4, 0x8a7554, 0x362b1c, 0x8a7446, 0xffe4a3, "group",     0.70f, 4.1f, 3.9f, 2, 4, 0.18f, true,  0.80f, 0x241d13};
+  if (style == "glass_gold")   return {"curtainwall", 6, 0x5c4c38, 4, 0x73634a, 0x2f271c, 0x76663f, 0xf2ddb0, "group",     0.70f, 4.1f, 3.9f, 2, 4, 0.18f, true,  0.80f, 0x241d13};
   if (style == "glass_slate")  return {"louver",      6, 0x3a4652, 6, 0x566472, 0x1f252c, 0x42586b, 0xd4e8ff, "regular",   0.68f, 4.0f, 3.7f, 2, 3, 0.20f, true,  0.75f, 0x181e24};
   if (style == "limestone")    return {"classical",   4, 0xd4ccb9, 4, 0xbfb6a2, 0x4d483f, 0x2c4050, 0xffe6b5, "regular",   0.56f, 4.0f, 3.6f, 1, 3, 0.16f, true,  0.85f, 0x2a2722};
   if (style == "granite_dark") return {"classical",   4, 0x4b5058, 4, 0x626872, 0x24282e, 0x263747, 0xffdba1, "alternate", 0.58f, 4.0f, 3.7f, 1, 3, 0.16f, true,  0.80f, 0x1b1e22};
