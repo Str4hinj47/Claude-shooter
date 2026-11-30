@@ -2183,8 +2183,13 @@ bool WorldRenderer::loadVehicleAsset(
     const bool isHeliMainRotor = spec.isAircraft && hasNodeAncestor(prim.nodeIndex, "Cube004");
     const bool isHeliTailRotor = spec.isAircraft && !isHeliMainRotor && hasNodeAncestor(prim.nodeIndex, "Cube002");
 
+    // Cheap baked ambient occlusion: real cars go dark at the rockers, wheel arches and underbody
+    // and stay bright on the roof line. Without it every vehicle reads as a flat pasted-on toy.
+    const float vehHeight = std::max(0.2f, (rotMax.y - minY) * scale);
     auto toModelVert = [&](const GltfVertex& gv) -> ModelVertex {
-      const glm::vec3 col = glm::vec3(gv.color) * matCol;
+      const float yNorm = std::clamp(((gv.position.y - minY) * scale) / vehHeight, 0.0f, 1.0f);
+      const float ao = glm::mix(0.58f, 1.0f, glm::smoothstep(0.02f, 0.55f, yNorm));
+      const glm::vec3 col = glm::vec3(gv.color) * matCol * ao;
       const float rxRaw = gv.position.x * cosY + gv.position.z * sinY;
       const float rzRaw = -gv.position.x * sinY + gv.position.z * cosY;
       const float lx = (rxRaw - cx) * scale;
