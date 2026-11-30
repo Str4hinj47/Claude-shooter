@@ -123,6 +123,12 @@ const Mat kSignBrown   = matHex(0x5a3b1e, 0.66f, 0.04f, 11);
 const Mat kMarkerWhite = matHex(0xe9e6dc, 0.62f, 0.03f, 3);
 const Mat kMarkerYellow= matHex(0xe0b023, 0.64f, 0.03f, 3);
 const Mat kWoodDark    = matHex(0x4d3822, 0.88f, 0.02f, 5);
+// Masts and antennas: matte galvanised steel with aviation bands and a red obstruction beacon.
+// Bare kGalv needles at 9 cm radius read as thin glowing rods against the sky, because the
+// metalness term reflects the sky on sub-pixel geometry.
+const Mat kMastSteel   = matHex(0x63686c, 0.62f, 0.20f, 6);
+const Mat kAviationRed = matHex(0x8f3028, 0.66f, 0.04f, 2);
+const Mat kBeaconRed   = matHex(0xa8241d, 0.50f, 0.03f, 2);
 
 // ---------------------------------------------------------------------------
 // Stroke font (4 x 6 glyph grid) used for genuine 3D sign + address lettering
@@ -1413,8 +1419,10 @@ void buildTectonicBuilding(Builder& B, const BldgSpec& s) {
       B.cylinderY(o, yaw, wx, ry + 5.42f, wz, 1.55f, 0.22f, kSteelDark, 10);
       B.cylinderY(o, yaw, wx, ry + 5.72f, wz, 0.45f, 0.40f, kSteelDark, 6);
     }
-    // lightning rod / antenna
-    B.cylinderY(o, yaw, w * 0.06f, ry + 4.60f, -d * 0.06f, 0.09f, 5.70f, kGalv, 5);
+    // lightning rod / antenna: matte mast, banded, with an obstruction beacon
+    B.cylinderY(o, yaw, w * 0.06f, ry + 4.60f, -d * 0.06f, 0.16f, 5.70f, kMastSteel, 6);
+    B.cylinderY(o, yaw, w * 0.06f, ry + 6.70f, -d * 0.06f, 0.17f, 0.40f, kAviationRed, 6);
+    B.lbox(o, yaw, w * 0.06f, ry + 7.50f, -d * 0.06f, 0.24f, 0.24f, 0.24f, kBeaconRed);
   }
 }
 
@@ -1968,7 +1976,7 @@ void buildTaxiDepot(Builder& B, float x, float z, float yaw, uint32_t seed) {
   }
   // radio mast with dish + yard lighting
   B.lbox(o, yaw, 11.0f, 0.40f, -8.0f, 0.90f, 0.80f, 0.90f, kConcreteDk);
-  B.cylinderY(o, yaw, 11.0f, 6.0f, -8.0f, 0.14f, 11.6f, kGalv, 6);
+  B.cylinderY(o, yaw, 11.0f, 6.0f, -8.0f, 0.20f, 11.6f, kMastSteel, 6);
   B.boxLocalQ(o, yaw, 11.0f, 11.2f, -8.0f, 1.10f, 1.10f, 0.12f,
               glm::angleAxis(0.6f, glm::vec3(1.0f, 0.0f, 0.0f)), kWhite);
   B.lbox(o, yaw, 11.0f, 11.9f, -8.0f, 0.14f, 1.40f, 0.14f, kSignRed, 0.0f);
@@ -2872,8 +2880,9 @@ void detailExistingBuilding(Builder& B, const WorldData& W, const GrammarBuildin
     B.lbox(o, yaw, cw * 0.18f, gb.h + ch + 1.15f, -cd * 0.16f, cw * 0.42f, 1.70f, cd * 0.40f, kConcrete);
     B.lbox(o, yaw, cw * 0.18f, gb.h + ch + 2.08f, -cd * 0.16f, cw * 0.48f, 0.16f, cd * 0.46f, kCutStone);
     if (hashf(seed * 17u) > 0.45f) {
-      B.cylinderY(o, yaw, -cw * 0.26f, gb.h + ch + 2.30f, cd * 0.22f, 0.09f, 4.20f, kGalv, 5);
-      B.lbox(o, yaw, -cw * 0.26f, gb.h + ch + 4.45f, cd * 0.22f, 0.24f, 0.24f, 0.24f, kLampAmber);
+      B.cylinderY(o, yaw, -cw * 0.26f, gb.h + ch + 2.30f, cd * 0.22f, 0.17f, 4.20f, kMastSteel, 6);
+      B.cylinderY(o, yaw, -cw * 0.26f, gb.h + ch + 3.60f, cd * 0.22f, 0.18f, 0.34f, kAviationRed, 6);
+      B.lbox(o, yaw, -cw * 0.26f, gb.h + ch + 4.45f, cd * 0.22f, 0.26f, 0.26f, 0.26f, kBeaconRed);
     }
   }
   // Rooftop plant additions (mechanical penthouse / water tank)
@@ -2886,8 +2895,9 @@ void detailExistingBuilding(Builder& B, const WorldData& W, const GrammarBuildin
     const glm::vec3 l2 = faceToLocal(f, -span * 0.12f, ry + 2.78f, -0.2f);
     B.lbox(o, yaw, l2.x, l2.y, l2.z, uw + 0.24f, 0.16f, ud + 0.24f, kCutStone);
     if (tall) {
-      B.cylinderY(o, yaw, gb.w * 0.22f, ry + 4.20f, -gb.d * 0.10f, 0.10f, 7.40f, kGalv, 5);
-      B.lbox(o, yaw, gb.w * 0.22f, gb.h + 8.2f, -gb.d * 0.10f, 0.40f, 0.40f, 0.40f, kLampAmber);
+      B.cylinderY(o, yaw, gb.w * 0.22f, ry + 4.20f, -gb.d * 0.10f, 0.18f, 7.40f, kMastSteel, 6);
+      B.cylinderY(o, yaw, gb.w * 0.22f, ry + 6.60f, -gb.d * 0.10f, 0.19f, 0.42f, kAviationRed, 6);
+      B.lbox(o, yaw, gb.w * 0.22f, gb.h + 8.2f, -gb.d * 0.10f, 0.34f, 0.34f, 0.34f, kBeaconRed);
     }
   }
 }
