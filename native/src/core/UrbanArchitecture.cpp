@@ -88,6 +88,10 @@ const Mat kPavers      = matHex(0xa9a396, 0.82f, 0.02f, 10);
 const Mat kYardAsphalt = matHex(0x33363a, 0.93f, 0.02f, 1);
 const Mat kYardConcrete= matHex(0x6f6d68, 0.90f, 0.02f, 2);
 const Mat kYardPavers  = matHex(0x7d786e, 0.87f, 0.02f, 10);
+// Sidewalk paving: flagstone tone with the paver family so the walk reads as slabs and joints
+// instead of a plain concrete ribbon.
+const Mat kSidewalk     = matHex(0x8e897f, 0.84f, 0.02f, 10);
+const Mat kGutter       = matHex(0x2e3033, 0.93f, 0.02f, 1);
 // Flat roofs read as one uniform pale slab from any distance, which is why a downtown looked like
 // a tray of grey boxes. Real roofs are tar, weathered membrane, gravel ballast or a rust-stained
 // deck, and each building keeps its own - so the material is chosen per building seed.
@@ -3571,11 +3575,15 @@ void buildRealUrbanArchitecture(WorldData& world) {
         if (world.heightfield.sampleHeight(wx, wz) < 1.9f) continue;
         if (onCarriageway(wx, wz, &seg)) continue;
         const float wy = a.pos.y;
-        B.box(wx, wy + 0.045f, wz, walkW, 0.09f, len + 0.5f, yaw, kConcrete);
+        B.box(wx, wy + 0.045f, wz, walkW, 0.09f, len + 0.5f, yaw, kSidewalk);
         // kerb face
         B.box(a.pos.x + p.x * (innerOff - 0.06f) * static_cast<float>(side),
               wy + 0.075f, a.pos.z + p.y * (innerOff - 0.06f) * static_cast<float>(side),
               0.22f, 0.15f, len + 0.5f, yaw, kConcreteDk);
+        // gutter: the strip against the kerb stays wet, dirty asphalt on every real street
+        B.box(a.pos.x + p.x * (innerOff - 0.34f) * static_cast<float>(side),
+              wy + 0.022f, a.pos.z + p.y * (innerOff - 0.34f) * static_cast<float>(side),
+              0.40f, 0.05f, len + 0.5f, yaw, kGutter);
         // paving joints every few metres
         if ((i % 2) == 0) {
           B.box(wx, wy + 0.095f, wz, walkW - 0.3f, 0.02f, 0.09f, yaw, kConcreteDk);

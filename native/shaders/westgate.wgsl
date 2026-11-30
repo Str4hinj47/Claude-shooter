@@ -1035,9 +1035,28 @@ fn fsMain(in : VSOut) -> @location(0) vec4<f32> {
         // Fresnel sky reflection: at grazing angles a window mirrors the sky, which
         // is what makes real glass read as glass instead of a dark painted panel.
         let glassFres = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 5.0);
-        let skyUp = mix(fogLin, vec3<f32>(0.40, 0.56, 0.82), 0.42);
-        let reflAmt = clamp(0.10 + 0.80 * glassFres, 0.0, 0.82) * (1.0 - nightGlow * 0.86);
-        albedo = mix(albedo, skyUp * (0.92 + 0.22 * winVar), reflAmt);
+        // A real curtain wall is mostly dark glass with cool grey reflections; mixing straight
+        // toward a saturated sky blue is what made every tower read as cyan plastic.
+        let skyUp = mix(fogLin, vec3<f32>(0.26, 0.35, 0.47), 0.36);
+        let reflAmt = clamp(0.08 + 0.62 * glassFres, 0.0, 0.60) * (1.0 - nightGlow * 0.86);
+        albedo = mix(albedo, skyUp * (0.88 + 0.20 * winVar), reflAmt);
+        // Mullion grid and spandrel bands, aligned to the box frame when it is available.
+        if (in.vehDamage.z > 8.0 && in.vehDamage.w > 3.0) {
+          let bu = in.vehDamage.x;
+          let bh = in.vehDamage.y;
+          let bH = in.vehDamage.z;
+          let bhW = in.vehDamage.w;
+          let mFrac = abs(fract((bu + bhW) / 1.62) - 0.5) * 2.0;
+          let mullion = (1.0 - smoothstep(0.88, 0.99, mFrac)) * smoothstep(0.0, 0.7, bhW - abs(bu));
+          let fFrac = fract(bh / 3.55);
+          let spandrel = smoothstep(0.70, 0.77, fFrac) * (1.0 - smoothstep(0.95, 0.995, fFrac));
+          albedo = mix(albedo, albedo * 0.34 + vec3<f32>(0.010, 0.012, 0.014), mullion * 0.9);
+          albedo = mix(albedo, vec3<f32>(0.048, 0.055, 0.066), spandrel * 0.85);
+          roughness = mix(roughness, 0.52, spandrel);
+          albedo *= mix(0.52, 1.0, smoothstep(0.0, 0.07, fFrac));
+          albedo = mix(albedo, albedo * 1.10 + vec3<f32>(0.010),
+                       (1.0 - smoothstep(bH - 1.1, bH - 0.8, bh)) * 0.7);
+        }
         // a vertical tint gradient sells the reflected building/sky above the street
         albedo *= mix(0.92, 1.06, clamp((in.worldPos.y - 4.0) / 60.0, 0.0, 1.0));
         if (isLitWindow) {
