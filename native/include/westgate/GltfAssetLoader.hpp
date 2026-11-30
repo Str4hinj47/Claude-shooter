@@ -38,6 +38,11 @@ struct GltfTextureData {
   uint32_t width = 0;
   uint32_t height = 0;
   std::vector<uint8_t> rgba8;
+  // Alpha-weighted mean colour of the whole image. Several vehicle GLBs ship palette/atlas
+  // textures with no TEXCOORD_0 on the mesh, so the atlas cannot be sampled meaningfully; the
+  // mean gives those materials a stable, correct-looking flat colour instead of atlas noise.
+  glm::vec3 avgColor{1.0f};
+  float avgAlpha = 1.0f;
 };
 
 struct GltfPrimitive {

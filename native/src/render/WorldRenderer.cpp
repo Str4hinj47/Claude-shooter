@@ -2079,6 +2079,58 @@ bool WorldRenderer::loadVehicleAsset(
     glm::vec3 center{0.0f};
   };
 
+  // Smooth-shade pass: these GLBs ship split vertices carrying per-face normals, so every curved
+  // panel renders as a hard facet and the cars read as folded-paper toys. Weld normals between
+  // vertices that share a position and already agree within ~35 degrees; genuine hard edges (panel
+  // gaps, bumper seams, 90-degree corners) are left sharp.
+  std::vector<glm::vec3> smoothNormals;
+  {
+    struct PosCluster { std::vector<glm::vec3> uniqueNormals; };
+    std::unordered_map<uint64_t, PosCluster> clusters;
+    auto posKey = [](const glm::vec3& p) -> uint64_t {
+      const int64_t qx = static_cast<int64_t>(std::llround(p.x * 2000.0f));
+      const int64_t qy = static_cast<int64_t>(std::llround(p.y * 2000.0f));
+      const int64_t qz = static_cast<int64_t>(std::llround(p.z * 2000.0f));
+      uint64_t h = static_cast<uint64_t>(qx) * 73856093ull ^ static_cast<uint64_t>(qy) * 19349663ull ^ static_cast<uint64_t>(qz) * 83492791ull;
+      return h;
+    };
+    for (const auto& prim : model.primitives) {
+      for (const auto& v : prim.vertices) {
+        glm::vec3 n = v.normal;
+        const float nl = glm::length(n);
+        if (nl < 1e-5f) continue;
+        n /= nl;
+        auto& cl = clusters[posKey(v.position)];
+        bool found = false;
+        for (const auto& existing : cl.uniqueNormals) {
+          if (glm::dot(existing, n) > 0.9995f) { found = true; break; }
+        }
+        if (!found && cl.uniqueNormals.size() < 12) cl.uniqueNormals.push_back(n);
+      }
+    }
+    size_t totalVerts = 0;
+    for (const auto& prim : model.primitives) totalVerts += prim.vertices.size();
+    smoothNormals.resize(totalVerts);
+    size_t vi = 0;
+    for (const auto& prim : model.primitives) {
+      for (const auto& v : prim.vertices) {
+        glm::vec3 n = v.normal;
+        const float nl = glm::length(n);
+        if (nl < 1e-5f) { smoothNormals[vi++] = n; continue; }
+        n /= nl;
+        glm::vec3 acc = n;
+        const auto it = clusters.find(posKey(v.position));
+        if (it != clusters.end()) {
+          for (const auto& other : it->second.uniqueNormals) {
+            if (glm::dot(other, n) >= 0.819f) acc += other; // ~35 degrees
+          }
+        }
+        const float al = glm::length(acc);
+        smoothNormals[vi++] = (al > 1e-5f) ? (acc / al) : n;
+      }
+    }
+  }
+
   std::vector<TriItem> chassisTris;
   std::vector<TriItem> mainRotorTris;
   std::vector<TriItem> tailRotorTris;
@@ -2087,7 +2139,10 @@ bool WorldRenderer::loadVehicleAsset(
   const float maxWheelCenterY = (rotMax.y - minY) * scale * 0.56f;
   const float minWheelAbsX = (rotMax.x - rotMin.x) * scale * 0.17f;
 
+  size_t primVertBase = 0;
   for (const auto& prim : model.primitives) {
+    const size_t primBase = primVertBase;
+    primVertBase += prim.vertices.size();
     glm::vec3 matCol(1.0f);
     float metallic = 0.05f;
     float roughness = 0.62f;
@@ -2104,6 +2159,23 @@ bool WorldRenderer::loadVehicleAsset(
       hasTexture = (mat.baseColorTexIndex >= 0 && static_cast<size_t>(mat.baseColorTexIndex) < model.textures.size());
       texBg = getPbrBg(mat.baseColorTexIndex, mat.normalTexIndex, mat.metallicRoughnessTexIndex, mat.emissiveTexIndex);
       if (hasTexture) matCol = glm::vec3(1.0f);
+      // Livery/palette textures on these vehicles are atlas or palette images and the meshes ship
+      // no UVs, so sampling them sprays random atlas patches over the bodywork. Fall back to the
+      // image's mean colour: a clean flat livery colour instead of camouflage.
+      if (hasTexture && containsCI(mat.name, "livery")) {
+        const auto& tex = model.textures[static_cast<size_t>(mat.baseColorTexIndex)];
+        if (tex.width > 0) {
+          matCol = tex.avgColor;
+          hasTexture = false;
+          texBg = defaultWhiteTex_.bindGroup;
+        }
+        // Branded vehicles have a known livery colour; the atlas mean of a white body with red
+        // graphics lands on washed-out pink, which is worse than a clean flat panel colour.
+        const std::string sid = (spec.id != nullptr) ? spec.id : "";
+        if (sid == "firetruck") matCol = glm::vec3(0.62f, 0.024f, 0.030f);
+        else if (sid == "ambulance") matCol = glm::vec3(0.90f, 0.91f, 0.93f);
+        else if (sid == "delivery") matCol = glm::vec3(0.84f, 0.86f, 0.89f);
+      }
 
       const std::string& mn = mat.name;
       if (startsWith(mn, "paint__") || mn == "paint" || startsWith(mn, "Paint__")) {
@@ -2195,11 +2267,13 @@ bool WorldRenderer::loadVehicleAsset(
       const float lx = (rxRaw - cx) * scale;
       const float ly = (gv.position.y - minY) * scale;
       const float lz = (rzRaw - cz) * scale;
-      const float nx = gv.normal.x * cosY + gv.normal.z * sinY;
-      const float nz = -gv.normal.x * sinY + gv.normal.z * cosY;
+      const size_t gvi = primBase + static_cast<size_t>(&gv - prim.vertices.data());
+      const glm::vec3 gn = (gvi < smoothNormals.size()) ? smoothNormals[gvi] : gv.normal;
+      const float nx = gn.x * cosY + gn.z * sinY;
+      const float nz = -gn.x * sinY + gn.z * cosY;
       return ModelVertex{
         lx, ly, lz,
-        nx, gv.normal.y, nz,
+        nx, gn.y, nz,
         gv.uv.x, gv.uv.y,
         col.r, col.g, col.b,
         encodedMetallic, roughness

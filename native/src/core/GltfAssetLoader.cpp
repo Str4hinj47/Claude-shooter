@@ -432,6 +432,25 @@ bool GltfAssetLoader::loadGlb(const std::string& path, GltfModel& outModel, bool
         outModel.textures[ii].width = static_cast<uint32_t>(w);
         outModel.textures[ii].height = static_cast<uint32_t>(h);
         outModel.textures[ii].rgba8.assign(rgba, rgba + static_cast<size_t>(w) * h * 4);
+        {
+          // Straight (non-premultiplied) mean over visible texels: used as a flat fallback colour
+          // for materials on meshes that carry no UVs.
+          double sr = 0.0, sg = 0.0, sb = 0.0, sa = 0.0, wsum = 0.0;
+          const size_t px = static_cast<size_t>(w) * static_cast<size_t>(h);
+          for (size_t pi = 0; pi < px; ++pi) {
+            const double a = rgba[pi * 4 + 3] / 255.0;
+            if (a <= 0.02) continue;
+            sr += (rgba[pi * 4 + 0] / 255.0) * a;
+            sg += (rgba[pi * 4 + 1] / 255.0) * a;
+            sb += (rgba[pi * 4 + 2] / 255.0) * a;
+            sa += a;
+            wsum += a;
+          }
+          if (wsum > 1e-6) {
+            outModel.textures[ii].avgColor = glm::vec3(static_cast<float>(sr / wsum), static_cast<float>(sg / wsum), static_cast<float>(sb / wsum));
+            outModel.textures[ii].avgAlpha = static_cast<float>(sa / static_cast<double>(px));
+          }
+        }
         stbi_image_free(rgba);
       }
     }
