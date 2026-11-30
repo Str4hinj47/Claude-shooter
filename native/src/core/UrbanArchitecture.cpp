@@ -2742,6 +2742,45 @@ void detailExistingBuilding(Builder& B, const WorldData& W, const GrammarBuildin
     const glm::vec3 l3 = faceToLocal(f, 0.0f, 3.98f, 0.24f);
     B.lbox(o, yaw, l3.x, l3.y, l3.z, 0.9f, 0.30f, 0.10f, kSteelDark, faceYaw);
   }
+  // --- Street-level shopfronts ------------------------------------------------
+  // Only lots flagged `storefrontOverride` used to get retail geometry, so most blocks met the
+  // sidewalk with a blank wall. Dense-district buildings close to their street now get a glazed
+  // base: stone plinth, mullioned shop windows (a share lit at night), a fascia and an awning.
+  {
+    const District shopDist = districtAt(o.x, o.z);
+    const bool shopDense = (shopDist == District::Downtown || shopDist == District::Midtown ||
+                            shopDist == District::OldQuarter);
+    const float roadDist = glm::length(glm::vec2(roadPt.x - o.x, roadPt.z - o.z));
+    if (shopDense && gb.storefrontOverride == 0 && gb.h >= 6.5f && roadDist < 26.0f && span >= 6.0f) {
+      const float glassW = span * 0.92f;
+      const bool litShop = hashf(seed * 3u) > 0.62f;
+      glm::vec3 l = faceToLocal(f, 0.0f, 1.78f, 0.13f);
+      B.lbox(o, yaw, l.x, l.y, l.z, glassW, 2.60f, 0.10f, litShop ? kGlassLit : kGlass, faceYaw);
+      l = faceToLocal(f, 0.0f, 0.24f, 0.18f);
+      B.lbox(o, yaw, l.x, l.y, l.z, glassW + 0.60f, 0.48f, 0.34f, kCutStone, faceYaw);
+      const int mull = std::max(2, static_cast<int>(glassW / 2.55f) + 1);
+      for (int m = 0; m < mull; ++m) {
+        const float u = -glassW * 0.5f + glassW * static_cast<float>(m) / static_cast<float>(mull - 1);
+        l = faceToLocal(f, u, 1.78f, 0.20f);
+        B.lbox(o, yaw, l.x, l.y, l.z, 0.12f, 2.60f, 0.16f, kSteelDark, faceYaw);
+      }
+      // fascia band, colour-varied per shop
+      const Mat fasciaMat = (hashf(seed * 5u) > 0.66f) ? kSignRed
+                          : (hashf(seed * 5u) > 0.33f) ? kSignGreen : kSignBlue;
+      l = faceToLocal(f, 0.0f, 3.34f, 0.26f);
+      B.lbox(o, yaw, l.x, l.y, l.z, glassW + 0.70f, 0.56f, 0.30f, fasciaMat, faceYaw);
+      // awning: shallow canopy over the shopfront, some folded back
+      if (hashf(seed * 7u) > 0.35f) {
+        l = faceToLocal(f, 0.0f, 3.86f, 0.80f);
+        B.lbox(o, yaw, l.x, l.y, l.z, glassW * 0.86f, 0.16f, 1.44f, matShade(fasciaMat, 1.05f), faceYaw);
+        l = faceToLocal(f, 0.0f, 3.74f, 1.52f);
+        B.lbox(o, yaw, l.x, l.y, l.z, glassW * 0.86f, 0.42f, 0.10f, matShade(fasciaMat, 0.82f), faceYaw);
+      }
+      // projecting blade sign
+      l = faceToLocal(f, glassW * 0.5f - 0.75f, 4.55f, 0.62f);
+      B.lbox(o, yaw, l.x, l.y, l.z, 0.14f, 0.94f, 1.16f, kSignYellow, faceYaw);
+    }
+  }
   // Cornice + dentil band (upper terminus)
   {
     const glm::vec3 l = faceToLocal(f, 0.0f, gb.h - 0.30f, 0.14f);
@@ -2767,16 +2806,28 @@ void detailExistingBuilding(Builder& B, const WorldData& W, const GrammarBuildin
       for (int c = 0; c < cols; ++c) {
         const float u = (cols == 1) ? 0.0f : (-span * 0.24f + static_cast<float>(c) * span * 0.48f);
         const float bw = std::min(2.9f, span * 0.34f);
+        // Slab, then a solid balustrade with a coping: a thin floating glass pane with three
+        // hairline posts read as debris stuck to the wall rather than a balcony.
         const glm::vec3 l = faceToLocal(f, u, fy + 0.08f, 0.68f);
-        B.lbox(o, yaw, l.x, l.y, l.z, bw, 0.16f, 1.36f, kConcrete, faceYaw);
-        const glm::vec3 l2 = faceToLocal(f, u, fy + 0.80f, 1.30f);
-        B.lbox(o, yaw, l2.x, l2.y, l2.z, bw, 0.06f, 0.06f, kSteelDark, faceYaw);
-        const glm::vec3 l3 = faceToLocal(f, u, fy + 0.52f, 1.30f);
-        B.lbox(o, yaw, l3.x, l3.y, l3.z, bw - 0.10f, 0.52f, 0.04f, kGlass, faceYaw);
-        for (int p = 0; p < 3; ++p) {
-          const glm::vec3 lp = faceToLocal(f, u - bw * 0.5f + bw * (static_cast<float>(p) + 0.5f) / 3.0f, fy + 0.52f, 1.30f);
-          B.lbox(o, yaw, lp.x, lp.y, lp.z, 0.05f, 0.86f, 0.05f, kSteelDark, faceYaw);
+        B.lbox(o, yaw, l.x, l.y, l.z, bw, 0.18f, 1.36f, matShade(kConcrete, 0.94f), faceYaw);
+        // soffit shadow line under the slab
+        const glm::vec3 lu = faceToLocal(f, u, fy - 0.02f, 0.68f);
+        B.lbox(o, yaw, lu.x, lu.y, lu.z, bw - 0.16f, 0.06f, 1.24f, kConcreteDk, faceYaw);
+        // balustrade panel + coping + slim corner returns
+        const glm::vec3 l2 = faceToLocal(f, u, fy + 0.68f, 1.30f);
+        B.lbox(o, yaw, l2.x, l2.y, l2.z, bw, 0.94f, 0.12f, (hashf(seed * 11u) > 0.5f) ? kSteelDark : kConcrete, faceYaw);
+        const glm::vec3 l3 = faceToLocal(f, u, fy + 1.19f, 1.30f);
+        B.lbox(o, yaw, l3.x, l3.y, l3.z, bw + 0.10f, 0.09f, 0.22f, kCutStone, faceYaw);
+        for (int sr = 0; sr < 2; ++sr) {
+          const float su = (sr == 0 ? -1.0f : 1.0f) * (bw * 0.5f - 0.07f);
+          const glm::vec3 ls = faceToLocal(f, u + su, fy + 0.68f, 0.78f);
+          B.lbox(o, yaw, ls.x, ls.y, ls.z, 0.12f, 0.94f, 1.10f, (hashf(seed * 11u) > 0.5f) ? kSteelDark : kConcrete, faceYaw);
         }
+        // recessed balcony door and window behind
+        const glm::vec3 ld = faceToLocal(f, u, fy + 1.28f, 0.05f);
+        B.lbox(o, yaw, ld.x, ld.y, ld.z, bw * 0.52f, 2.10f, 0.08f, kGlass, faceYaw);
+        const glm::vec3 lw = faceToLocal(f, u + bw * 0.30f, fy + 1.35f, 0.05f);
+        B.lbox(o, yaw, lw.x, lw.y, lw.z, bw * 0.30f, 1.30f, 0.08f, kGlass, faceYaw);
       }
     }
   }
