@@ -55,3 +55,26 @@ state, where two thirds of them did not exist on screen.
 - `WESTGATE_CHAR_STATS=1` prints model-load results per archetype.
 - Capture helper must **not** delete `build/assets/characters` (the old helper did, which is why
   every earlier character shot came out empty even after the assets existed).
+
+## Variant pass (every recolour preset)
+
+Captured in rows of six on the same boulevard line-up: `variants_civilian_delivery.png` (civilian 0-5,
+delivery 0-4, business 0) and `variants_business_sports_construction.png` (business 1-4, sports 0-3,
+construction 0-2, firefighter 0).
+
+| Archetype | Variants | Verdict |
+|-----------|----------|---------|
+| Civilian | 6 | **Realistic.** Six clearly different people: skin tone, hair, jacket cut and trouser colour all vary, no two read as the same man recoloured. |
+| Delivery | 5 | **Realistic.** Plaid flannel, hoodie, crew sweatshirt and work jacket across the set, all with jeans. Reads as a workwear crowd. |
+| Construction | 3 | **Realistic.** Yellow / orange / white hard hats, plaid shirts, tool belts, jeans. |
+| Firefighter | 2 | **Realistic.** Turnout coat with reflective banding and a yellow helmet. |
+| Sports | 4 | **Realistic-ish.** Beach runners: shirtless and tank-top variants with shorts. Correct for the coastal archetype and deliberately underdressed, but there is no clothed athlete option. |
+| Business | 5 | **Flagged — reads smart-casual, not corporate.** The base model (the protagonist) is a closed suit with tie; the recolour variants paint an open jacket over a t-shirt with trousers that read as chinos or jeans. The tailor's cloth packs (banker's grey, sand linen, mid blue, taupe tweed, slate plum) are the right fabrics, but the shirt/tie region is not being tagged, so no variant keeps the tie. Needs a tie/shirt tag in the positional painting pass before these can stand in for executives. |
+
+## What is still missing from the crowd
+
+- One body mesh per archetype with only a height scalar between instances; no weight/build variation,
+  so a crowd of twelve reads as twelve copies of one body at different heights.
+- No walk-cycle variation beyond clip speed, and the staged/near-idle pose is uniformly "hands
+  clasped", which is very recognisable when several are on screen together.
+- Hands, faces and footwear as noted above — the three items that need better source models.
