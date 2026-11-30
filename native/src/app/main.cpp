@@ -51,8 +51,8 @@ std::filesystem::path findAssetsRoot(const char* argv0) {
 
 // Central display-mode application. Uses SDL3's window fullscreen-mode API instead of the old
 // "border off + resize to the desktop" trick, which silently did nothing on some Windows drivers
-// and left the window borderless-but-windowed. Also keeps the requested resolution inside the
-// display's usable area so a windowed switch can never park the window off-screen.
+// and left the window borderless-but-windowed. In windowed mode, keep the selected render size
+// exact: clamping it to the desktop's usable bounds silently changed the framebuffer resolution.
 void applyDisplayMode(SDL_Window* window, const westgate::GameSettings& settings) {
   if (!window) return;
   SDL_DisplayID display = SDL_GetDisplayForWindow(window);
@@ -94,14 +94,11 @@ void applyDisplayMode(SDL_Window* window, const westgate::GameSettings& settings
       SDL_SetWindowFullscreen(window, false);
       SDL_SetWindowFullscreenMode(window, nullptr);
       SDL_SetWindowBordered(window, true);
-      int w = settings.resolutionWidth;
-      int h = settings.resolutionHeight;
-      SDL_Rect usable{};
-      if (SDL_GetDisplayUsableBounds(display, &usable) && usable.w > 320 && usable.h > 240) {
-        w = std::min(w, usable.w - 40);
-        h = std::min(h, usable.h - 80);
-      }
-      SDL_SetWindowSize(window, std::max(640, w), std::max(420, h));
+      // Resolution settings are render-target dimensions, not a suggestion to fit the
+      // window inside the work area. Do not clamp to SDL's usable bounds here: on a 1080p
+      // desktop that reduced a selected 1920x1080 window to as little as 1920x960 (or less
+      // under desktop scaling), and WgpuContext then rendered at that smaller pixel size.
+      SDL_SetWindowSize(window, settings.resolutionWidth, settings.resolutionHeight);
       SDL_SetWindowPosition(window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
       break;
     }
