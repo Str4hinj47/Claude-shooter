@@ -1,0 +1,79 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Mission level probe</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #0a0d12; overflow: hidden; }
+      #tag { position: fixed; left: 8px; top: 8px; color: #e5e7eb; font: 12px monospace; z-index: 10; white-space: pre; }
+    </style>
+  </head>
+  <body>
+    <div id="tag">loading…</div>
+    <script type="importmap">
+      { "imports": { "three": "/node_modules/three/build/three.module.js", "three/addons/": "/node_modules/three/examples/jsm/" } }
+    </script>
+    <script type="module">
+      import * as THREE from "three";
+      import { buildLevel } from "/src/game/levels.ts";
+
+      const q = new URLSearchParams(location.search);
+      const missionId = Number(q.get("mission") ?? 1);
+      const cam = (q.get("at") ?? "0,3,18").split(",").map(Number);
+      const look = (q.get("look") ?? "0,1,0").split(",").map(Number);
+      const fov = Number(q.get("fov") ?? 62);
+
+      const renderer = new THREE.WebGLRenderer({ antialias: true });
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.setPixelRatio(1);
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 0.92;
+      renderer.shadowMap.enabled = true;
+      document.body.appendChild(renderer.domElement);
+
+      const scene = new THREE.Scene();
+      scene.background = new THREE.Color(0x8ea8c6);
+
+      // buildLevel installs the level's own sun/hemisphere/sky on `scene`; adding a second rig
+      // blows the exposure out and makes every material read washed-out.
+      const content = new THREE.Group();
+      scene.add(content);
+
+      const level = buildLevel(missionId, content, scene, renderer);
+      const hasLevelLights = scene.children.some((o) => o.isLight);
+      if (!hasLevelLights) {
+        const sun = new THREE.DirectionalLight(0xfff2dc, 2.2);
+        sun.position.set(28, 44, 20);
+        scene.add(sun);
+        scene.add(new THREE.HemisphereLight(0xd6e6ff, 0x4a463f, 1.1));
+      }
+
+      const camera = new THREE.PerspectiveCamera(fov, window.innerWidth / window.innerHeight, 0.05, 900);
+      camera.position.set(cam[0], cam[1], cam[2]);
+      camera.lookAt(look[0], look[1], look[2]);
+
+      renderer.compile(scene, camera);
+      renderer.render(scene, camera);
+
+      const info = {
+        mission: missionId,
+        objects: (() => { let n = 0; content.traverse(() => n++); return n; })(),
+        meshes: (() => { let n = 0; content.traverse((o) => { if (o.isMesh) n++; }); return n; })(),
+        tris: (() => {
+          let n = 0;
+          content.traverse((o) => {
+            if (!o.isMesh || !o.geometry) return;
+            const g = o.geometry;
+            n += g.index ? g.index.count / 3 : (g.attributes.position?.count ?? 0) / 3;
+          });
+          return Math.round(n);
+        })(),
+        destroyables: level.destroyables.length,
+        aabbs: level.aabbs.length,
+      };
+      document.getElementById("tag").textContent = JSON.stringify(info);
+      window.__ready = true;
+      window.__level = level;
+    </script>
+  </body>
+</html>

@@ -1455,10 +1455,20 @@ class Kit {
 
   container(x: number, y: number, z: number, ry = 0, color = 0x8a6a3a) {
     const c = new THREE.Color(color);
-    const mat = materialFor(color, { roughness: 0.62, metalness: 0.35, family: "metal", seed: Math.abs(Math.round(x * 7 + z * 13)) });
-    const ribMat = materialFor(c.clone().multiplyScalar(0.76).getHex(), { roughness: 0.68, metalness: 0.4 });
-    const postMat = materialFor(c.clone().multiplyScalar(0.55).getHex(), { roughness: 0.65, metalness: 0.55 });
-    const doorMat = materialFor(0x282a2e, { roughness: 0.55, metalness: 0.65 });
+    // Flat painted steel. The procedural "metal" texture tiles into wide horizontal bands at
+    // 6 m and fights the corrugation ribs, which is what made every container look striped.
+    const mat = new THREE.MeshStandardMaterial({ color, roughness: 0.58, metalness: 0.36 });
+    const ribMat = new THREE.MeshStandardMaterial({
+      color: c.clone().multiplyScalar(0.82).getHex(),
+      roughness: 0.62,
+      metalness: 0.42,
+    });
+    const postMat = new THREE.MeshStandardMaterial({
+      color: c.clone().multiplyScalar(0.58).getHex(),
+      roughness: 0.58,
+      metalness: 0.55,
+    });
+    const doorMat = new THREE.MeshStandardMaterial({ color: 0x282a2e, roughness: 0.52, metalness: 0.62 });
 
     const grp = new THREE.Group();
     grp.position.set(x, y, z);
@@ -1469,9 +1479,21 @@ class Kit {
     body.castShadow = true;
     body.receiveShadow = true;
     grp.add(body);
-    // corrugated vertical ribs along both long sides + roof
-    for (let i = -10; i <= 10; i++) {
-      grp.add(part(new THREE.BoxGeometry(0.08, 2.32, 2.54), ribMat, [i * 0.26, 1.3, 0]));
+    // corrugated vertical ribs on both long sides (alternating depth reads as real corrugation
+    // under a grazing sun, which a flat texture cannot do)
+    for (let i = -11; i <= 11; i++) {
+      const deep = i % 2 === 0;
+      grp.add(
+        part(
+          new THREE.BoxGeometry(deep ? 0.075 : 0.045, 2.3, 2.56),
+          ribMat,
+          [i * 0.248, 1.3, 0],
+        ),
+      );
+    }
+    // top and bottom side rails, plus the roof lip
+    for (const ry2 of [0.12, 2.5]) {
+      grp.add(part(new THREE.BoxGeometry(5.98, 0.12, 2.62), postMat, [0, ry2, 0]));
     }
     // corner posts & castings
     for (const [px, pz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
@@ -1491,6 +1513,63 @@ class Kit {
     for (let i = 0; i < count; i++) {
       this.container(x + i * 6.4, 0, z, ry + (i % 2 ? 0.04 : -0.04), colors[(i + Math.abs(Math.floor(x))) % colors.length]);
     }
+  }
+
+  /**
+   * Loose aggregate pile (gravel / sand / rubble). A flat-shaded cone reads as a paper party hat;
+   * an irregular dome plus scattered stones reads as material dumped on the ground.
+   */
+  gravelPile(x: number, z: number, radius = 2.4, height = 1.5, color = 0x6d665c) {
+    const mat = new THREE.MeshStandardMaterial({ color, roughness: 1, metalness: 0.02, flatShading: true });
+    const geo = new THREE.IcosahedronGeometry(1, 2);
+    const pos = geo.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      const vx = pos.getX(i);
+      const vy = pos.getY(i);
+      const vz = pos.getZ(i);
+      const n =
+        Math.sin(vx * 4.1 + z) * Math.cos(vz * 3.7 - x) * 0.5 +
+        Math.sin(vy * 7.3 + vx * 2.1) * 0.35 +
+        Math.sin(vx * 1.7 - vz * 2.3) * 0.45;
+      const k = 1 + n * 0.2;
+      pos.setXYZ(i, vx * k, vy * k, vz * k);
+    }
+    pos.needsUpdate = true;
+    geo.computeVertexNormals();
+    // Dome: flattened underneath, sloped shoulders.
+    geo.scale(radius, height * 0.92, radius);
+    geo.translate(0, height * 0.34, 0);
+    const mound = new THREE.Mesh(geo, mat);
+    mound.position.set(x, 0, z);
+    mound.rotation.y = (x * 1.7 + z * 2.3) % (Math.PI * 2);
+    mound.castShadow = true;
+    mound.receiveShadow = true;
+    this.scene.add(mound);
+
+    // A few stones that spilled off the pile.
+    const stoneGeo = new THREE.DodecahedronGeometry(0.16, 0);
+    const stones = new THREE.InstancedMesh(stoneGeo, mat, 14);
+    const m = new THREE.Matrix4();
+    const q = new THREE.Quaternion();
+    const e = new THREE.Euler();
+    const scl = new THREE.Vector3();
+    const p = new THREE.Vector3();
+    for (let i = 0; i < 14; i++) {
+      const a = (i / 14) * Math.PI * 2 + Math.sin(i * 3.1 + x) * 0.6;
+      const r = radius * (0.75 + ((i * 37) % 40) / 100);
+      p.set(x + Math.cos(a) * r, 0.07 + ((i * 13) % 7) * 0.006, z + Math.sin(a) * r);
+      e.set(i * 0.7, i * 1.3, i * 0.4);
+      q.setFromEuler(e);
+      const s0 = 0.55 + ((i * 7) % 90) / 100;
+      scl.set(s0, s0 * 0.7, s0);
+      m.compose(p, q, scl);
+      stones.setMatrixAt(i, m);
+    }
+    stones.instanceMatrix.needsUpdate = true;
+    stones.castShadow = true;
+    stones.receiveShadow = true;
+    this.scene.add(stones);
+    return mound;
   }
 
   fence(x1: number, z1: number, x2: number, z2: number) {
@@ -2961,10 +3040,9 @@ function populateConstructionCompound(K: Kit, embedded = false): void {
 
   // excavator + gravel piles + pipes
   K.excavator(-14, 4, 0.4);
-  for (const [gx, gz] of [[14, 24], [-12, 16], [6, 12]] as const) {
-    const pile = K.mesh(new THREE.MeshStandardMaterial({ color: 0x7a7268, roughness: 1, flatShading: true }), new THREE.ConeGeometry(2.4, 2.2, 8), gx, 1.1, gz);
-    content.add(pile);
-  }
+  K.gravelPile(14, 24, 2.7, 1.15, 0x584f45);
+  K.gravelPile(-12, 16, 2.3, 0.95, 0x635a4f);
+  K.gravelPile(6, 12, 1.9, 0.8, 0x4f473e);
   const pipeMat = new THREE.MeshStandardMaterial({ color: 0x8a8a8a, roughness: 0.5, metalness: 0.7 });
   for (let i = 0; i < 8; i++) {
     const pipe = K.mesh(pipeMat, new THREE.CylinderGeometry(0.3, 0.3, 4, 12), -18 + i * 1.5, 0.3, 6);

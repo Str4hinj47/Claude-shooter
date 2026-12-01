@@ -1,0 +1,104 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Guidance beacon probe</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #0a0d12; overflow: hidden; }
+      #tag { position: fixed; left: 8px; top: 8px; color: #e5e7eb; font: 12px monospace; z-index: 10; }
+    </style>
+  </head>
+  <body>
+    <div id="tag">loading…</div>
+    <script type="importmap">
+      { "imports": { "three": "/node_modules/three/build/three.module.js", "three/addons/": "/node_modules/three/examples/jsm/" } }
+    </script>
+    <script type="module">
+      import * as THREE from "three";
+      import { GuidanceBeacon } from "/src/game/fx/beacon.ts";
+
+      const q = new URLSearchParams(location.search);
+      const night = q.get("night") === "1";
+
+      const renderer = new THREE.WebGLRenderer({ antialias: true });
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.setPixelRatio(1);
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 1.0;
+      renderer.shadowMap.enabled = true;
+      document.body.appendChild(renderer.domElement);
+
+      const scene = new THREE.Scene();
+      scene.background = new THREE.Color(night ? 0x0b1220 : 0x9db4cf);
+      scene.fog = new THREE.Fog(night ? 0x0b1220 : 0x9db4cf, 40, 220);
+
+      const sun = new THREE.DirectionalLight(night ? 0x5b7bb5 : 0xfff1da, night ? 0.5 : 2.6);
+      sun.position.set(18, 26, 12);
+      sun.castShadow = true;
+      sun.shadow.mapSize.set(2048, 2048);
+      sun.shadow.bias = -0.0006;
+      sun.shadow.normalBias = 0.03;
+      const sc = sun.shadow.camera;
+      sc.left = -40; sc.right = 40; sc.top = 30; sc.bottom = -20; sc.near = 1; sc.far = 120;
+      scene.add(sun);
+      scene.add(new THREE.HemisphereLight(night ? 0x2a3b5a : 0xcfe0ff, 0x3c3a35, night ? 0.55 : 1.1));
+
+      const ground = new THREE.Mesh(
+        new THREE.PlaneGeometry(400, 400),
+        new THREE.MeshStandardMaterial({ color: night ? 0x1b2129 : 0x5f646b, roughness: 0.92 }),
+      );
+      ground.rotation.x = -Math.PI / 2;
+      ground.receiveShadow = true;
+      scene.add(ground);
+
+      // A few boxes so the column has scale reference.
+      const wallMat = new THREE.MeshStandardMaterial({ color: night ? 0x2a313c : 0x7b8290, roughness: 0.85 });
+      for (const [x, z, w, h, d] of [[-11, 4, 6, 5, 4], [12, -2, 5, 8, 5], [-2, 13, 7, 3, 3]]) {
+        const b = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), wallMat);
+        b.position.set(x, h / 2, z);
+        b.castShadow = true;
+        b.receiveShadow = true;
+        scene.add(b);
+      }
+
+      const approach = new GuidanceBeacon({ color: 0xffb020, radius: 4.6, height: 40, intensity: 0.8 });
+      approach.group.position.set(-5, 0.02, 0);
+      scene.add(approach.group);
+
+      const extract = new GuidanceBeacon({ color: 0x4ade80, radius: 3.0, height: 34, intensity: 0.85 });
+      extract.group.position.set(6, 0.02, -6);
+      scene.add(extract.group);
+
+      const rescue = new GuidanceBeacon({ color: 0xffc857, radius: 0.95, height: 5.5, intensity: 0.9 });
+      rescue.group.position.set(0, 0.02, 6);
+      scene.add(rescue.group);
+
+      const camera = new THREE.PerspectiveCamera(58, window.innerWidth / window.innerHeight, 0.1, 400);
+      const camMode = q.get("cam") || "street";
+      if (camMode === "street") {
+        camera.position.set(1.5, 1.75, 26);
+        camera.lookAt(0, 7.0, -2);
+      } else if (camMode === "close") {
+        camera.position.set(-2.4, 1.6, 5.5);
+        camera.lookAt(-5, 4.0, 0);
+      } else {
+        camera.position.set(0, 34, 46);
+        camera.lookAt(0, 4, 0);
+      }
+
+      let t = 0;
+      window.__step = (seconds) => {
+        t += seconds;
+        approach.update(seconds);
+        extract.update(seconds);
+        rescue.update(seconds);
+        renderer.render(scene, camera);
+      };
+      // Warm a frame at t=2s so the dust/band animation is mid-cycle in the screenshot.
+      window.__step(2.0);
+      document.getElementById("tag").textContent =
+        `beacon probe · cam=${camMode} · ${night ? "night" : "day"}`;
+      window.__ready = true;
+    </script>
+  </body>
+</html>

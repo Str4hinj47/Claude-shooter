@@ -47,6 +47,7 @@ import {
 } from "./launcherConfig";
 import { westgateEngine, type EngineTelemetrySnapshot } from "../engine/WestgateCore";
 import { createInteractableProp, type InteractableInstance } from "./interactables";
+import { GuidanceBeacon } from "./fx/beacon";
 import {
   APARTMENTS,
   awardDrivingCredits,
@@ -719,9 +720,8 @@ export class Game {
   private pausedRendered = false;
   private progress = 0;
   private phase: HudState["phase"] = "idle";
-  private extractRing: THREE.Mesh | null = null;
-  private extractBeacon: THREE.Mesh | null = null;
-  private rescueBeacon: THREE.Group | null = null;
+  private extractBeacon: GuidanceBeacon | null = null;
+  private rescueBeacon: GuidanceBeacon | null = null;
   private interactables: InteractableInstance[] = [];
   private activeInteract: InteractableInstance | null = null;
   private interactHoldT = 0;
@@ -769,8 +769,7 @@ export class Game {
     spawned: boolean;
   } | null = null;
   private contractGroup: THREE.Group | null = null;
-  private approachRing: THREE.Mesh | null = null;
-  private approachBeacon: THREE.Mesh | null = null;
+  private approachBeacon: GuidanceBeacon | null = null;
   private composer: EffectComposer | null = null;
   private n8aoPass: N8AOPostPass | null = null;
   private bloomEffect: BloomEffect | null = null;
@@ -1494,21 +1493,14 @@ export class Game {
     this.cinematicState = null;
     this.hangUpCall(false);
     this.destroyableHp.clear();
-    if (this.extractRing) {
-      this.missionRoot.remove(this.extractRing);
-      this.extractRing.geometry.dispose();
-      (this.extractRing.material as THREE.Material).dispose();
-      this.extractRing = null;
-    }
     if (this.extractBeacon) {
-      this.missionRoot.remove(this.extractBeacon);
-      this.extractBeacon.geometry.dispose();
-      (this.extractBeacon.material as THREE.Material).dispose();
+      this.missionRoot.remove(this.extractBeacon.group);
+      this.extractBeacon.dispose();
       this.extractBeacon = null;
     }
     if (this.rescueBeacon) {
-      this.missionRoot.remove(this.rescueBeacon);
-      disposeObject(this.rescueBeacon);
+      this.missionRoot.remove(this.rescueBeacon.group);
+      this.rescueBeacon.dispose();
       this.rescueBeacon = null;
     }
 
@@ -1722,54 +1714,31 @@ export class Game {
       }
     }
 
-    // extraction ring + vertical exfil beacon + rescue beacon
+    // Extraction and rescue markers are volumetric beacons (fx/beacon.ts): a fresnel-shaded
+    // column with drifting dust, a climbing energy band, a ground pool and a rotating dash ring.
     if (!mission.practice) {
       const ex = mission.extraction;
-      const ringGeo = new THREE.RingGeometry(ex[2] - 0.35, ex[2], 48);
-      const ringMat = new THREE.MeshBasicMaterial({ color: 0x66ff99, transparent: true, opacity: 0.5, side: THREE.DoubleSide, depthWrite: false });
-      this.extractRing = new THREE.Mesh(ringGeo, ringMat);
-      this.extractRing.rotation.x = -Math.PI / 2;
-      this.extractRing.position.set(ex[0], 0.08, ex[1]);
-      this.missionRoot.add(this.extractRing);
-
-      const exBeam = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.28, 1.15, 16, 16, 1, true),
-        new THREE.MeshBasicMaterial({
-          color: 0x34d399,
-          transparent: true,
-          opacity: 0.16,
-          side: THREE.DoubleSide,
-          depthWrite: false,
-          blending: THREE.AdditiveBlending,
-        }),
-      );
-      exBeam.position.set(ex[0], 8.0, ex[1]);
-      exBeam.visible = false;
-      this.extractBeacon = exBeam;
-      this.missionRoot.add(exBeam);
+      const extract = new GuidanceBeacon({
+        color: 0xffc247,
+        radius: Math.max(1.5, ex[2] * 1.15),
+        height: 34,
+        intensity: 0.32,
+        visible: false,
+      });
+      extract.group.position.set(ex[0], 0.02, ex[1]);
+      this.extractBeacon = extract;
+      this.missionRoot.add(extract.group);
     }
     if (mission.rescue) {
-      const grp = new THREE.Group();
-      grp.position.set(mission.rescue[0], 0, mission.rescue[1]);
-      const ringGeo = new THREE.RingGeometry(0.6, 0.78, 36);
-      const ringMat = new THREE.MeshBasicMaterial({ color: 0xffc857, transparent: true, opacity: 0.65, side: THREE.DoubleSide, depthWrite: false });
-      const ringMesh = new THREE.Mesh(ringGeo, ringMat);
-      ringMesh.rotation.x = -Math.PI / 2;
-      ringMesh.position.y = 0.07;
-      grp.add(ringMesh);
-      const beamMat = new THREE.MeshBasicMaterial({ color: 0xffd060, transparent: true, opacity: 0.16, depthWrite: false, side: THREE.DoubleSide });
-      const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.55, 3.4, 20, 1, true), beamMat);
-      beam.position.y = 1.75;
-      grp.add(beam);
-      const diamond = new THREE.Mesh(
-        new THREE.OctahedronGeometry(0.24, 0),
-        new THREE.MeshStandardMaterial({ color: 0xffd060, emissive: 0xffaa20, emissiveIntensity: 1.5, roughness: 0.2 })
-      );
-      diamond.position.y = 2.6;
-      diamond.scale.set(0.85, 1.35, 0.85);
-      grp.add(diamond);
-      this.rescueBeacon = grp;
-      this.missionRoot.add(this.rescueBeacon);
+      const rescue = new GuidanceBeacon({
+        color: 0xffc857,
+        radius: 0.95,
+        height: 5.5,
+        intensity: 0.9,
+      });
+      rescue.group.position.set(mission.rescue[0], 0.02, mission.rescue[1]);
+      this.rescueBeacon = rescue;
+      this.missionRoot.add(rescue.group);
     }
 
     // Safehouse partner presence: Sgt. Brick Horvat stands beside the Evidence Wall after Ch 06
@@ -3148,25 +3117,24 @@ export class Game {
         this.emitHud();
       }
     }
-    // extract ring fade in/out + vertical exfil beam
-    if (this.extractRing) {
+    // Extraction beacon: dormant amber halo while objectives remain, then a green column that
+    // swells as the player closes on it.
+    const allObjectivesDone = this.objectives
+      .filter((o) => o.id !== "extract" && o.id !== "travel")
+      .every((o) => o.done);
+    if (this.extractBeacon) {
       const ex = mDef.extraction;
       const [exX, , exZ] = site ? localToWorldMissionPos(site, ex[0], 0, ex[1]) : [ex[0], 0, ex[1]];
       const d = Math.hypot(p.x - exX, p.z - exZ);
-      const mat = this.extractRing.material as THREE.MeshBasicMaterial;
-      const allDone = this.objectives.filter((o) => o.id !== "extract" && o.id !== "travel").every((o) => o.done);
-      mat.opacity = 0.35 + Math.max(0, 0.25 - d / 20) + (allDone ? 0.25 : 0);
-      mat.color.setHex(allDone ? 0x34d399 : 0xffcc44);
-      if (this.extractBeacon) {
-        this.extractBeacon.visible = allDone;
-        if (allDone) {
-          (this.extractBeacon.material as THREE.MeshBasicMaterial).opacity = 0.14 + Math.sin(performance.now() * 0.0035) * 0.05;
-        }
-      }
+      const near = Math.max(0, 0.35 - d / 45);
+      this.extractBeacon.setColor(allObjectivesDone ? 0x4ade80 : 0xffc247);
+      this.extractBeacon.setIntensity((allObjectivesDone ? 0.85 : 0.3) + near);
+      this.extractBeacon.visible = allObjectivesDone || d < 60;
+      this.extractBeacon.update(dt);
     }
     if (this.rescueBeacon) {
-      this.rescueBeacon.rotation.y += dt * 1.5;
       this.rescueBeacon.visible = !this.rescued;
+      this.rescueBeacon.update(dt);
     }
   }
 
@@ -3181,33 +3149,19 @@ export class Game {
       }
     }
     this.destroyableHp.clear();
-    if (this.approachRing) {
-      this.missionRoot.remove(this.approachRing);
-      this.approachRing.geometry.dispose();
-      (this.approachRing.material as THREE.Material).dispose();
-      this.approachRing = null;
-    }
     if (this.approachBeacon) {
-      this.missionRoot.remove(this.approachBeacon);
-      this.approachBeacon.geometry.dispose();
-      (this.approachBeacon.material as THREE.Material).dispose();
+      this.missionRoot.remove(this.approachBeacon.group);
+      this.approachBeacon.dispose();
       this.approachBeacon = null;
     }
-    if (this.extractRing) {
-      this.missionRoot.remove(this.extractRing);
-      this.extractRing.geometry.dispose();
-      (this.extractRing.material as THREE.Material).dispose();
-      this.extractRing = null;
-    }
     if (this.extractBeacon) {
-      this.missionRoot.remove(this.extractBeacon);
-      this.extractBeacon.geometry.dispose();
-      (this.extractBeacon.material as THREE.Material).dispose();
+      this.missionRoot.remove(this.extractBeacon.group);
+      this.extractBeacon.dispose();
       this.extractBeacon = null;
     }
     if (this.rescueBeacon) {
-      this.missionRoot.remove(this.rescueBeacon);
-      disposeObject(this.rescueBeacon);
+      this.missionRoot.remove(this.rescueBeacon.group);
+      this.rescueBeacon.dispose();
       this.rescueBeacon = null;
     }
     if (this.contractGroup) {
@@ -3295,33 +3249,15 @@ export class Game {
       this.activityToastTimer = 4.0;
     } else {
       const gy = this.level.groundHeightAt(site.approachX, site.approachZ, 20);
-      const ringGeo = new THREE.RingGeometry(4.2, 4.85, 40);
-      const ringMat = new THREE.MeshBasicMaterial({
-        color: 0xfbbf24,
-        transparent: true,
-        opacity: 0.72,
-        side: THREE.DoubleSide,
-        depthWrite: false,
+      const approach = new GuidanceBeacon({
+        color: 0xffb020,
+        radius: 4.6,
+        height: 40,
+        intensity: 0.8,
       });
-      this.approachRing = new THREE.Mesh(ringGeo, ringMat);
-      this.approachRing.rotation.x = -Math.PI / 2;
-      this.approachRing.position.set(site.approachX, gy + 0.12, site.approachZ);
-      this.missionRoot.add(this.approachRing);
-
-      const beam = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.35, 1.35, 22, 16, 1, true),
-        new THREE.MeshBasicMaterial({
-          color: 0xfbbf24,
-          transparent: true,
-          opacity: 0.22,
-          side: THREE.DoubleSide,
-          depthWrite: false,
-          blending: THREE.AdditiveBlending,
-        }),
-      );
-      beam.position.set(site.approachX, gy + 11, site.approachZ);
-      this.approachBeacon = beam;
-      this.missionRoot.add(beam);
+      approach.group.position.set(site.approachX, gy + 0.02, site.approachZ);
+      this.approachBeacon = approach;
+      this.missionRoot.add(approach.group);
 
       this.activityToast = {
         title: `CONTRACT ACTIVE · ${def.codename}`,
@@ -3449,30 +3385,15 @@ export class Game {
       await this.npc.build(group, [0xc9b48a, 0xffe0a0]);
       if (this.disposed || seq !== this.missionSeq || this.activeContract !== ac) return;
 
-      const rGrp = new THREE.Group();
-      rGrp.position.set(rx, ry, rz);
-      const ringMesh = new THREE.Mesh(
-        new THREE.RingGeometry(0.6, 0.78, 36),
-        new THREE.MeshBasicMaterial({ color: 0xffc857, transparent: true, opacity: 0.65, side: THREE.DoubleSide, depthWrite: false }),
-      );
-      ringMesh.rotation.x = -Math.PI / 2;
-      ringMesh.position.y = 0.07;
-      rGrp.add(ringMesh);
-      const beam = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.18, 0.55, 3.4, 20, 1, true),
-        new THREE.MeshBasicMaterial({ color: 0xffd060, transparent: true, opacity: 0.16, depthWrite: false, side: THREE.DoubleSide }),
-      );
-      beam.position.y = 1.75;
-      rGrp.add(beam);
-      const diamond = new THREE.Mesh(
-        new THREE.OctahedronGeometry(0.24, 0),
-        new THREE.MeshStandardMaterial({ color: 0xffd060, emissive: 0xffaa20, emissiveIntensity: 1.5, roughness: 0.2 }),
-      );
-      diamond.position.y = 2.6;
-      diamond.scale.set(0.85, 1.35, 0.85);
-      rGrp.add(diamond);
-      this.rescueBeacon = rGrp;
-      this.missionRoot.add(rGrp);
+      const rescue = new GuidanceBeacon({
+        color: 0xffc857,
+        radius: 0.95,
+        height: 5.5,
+        intensity: 0.9,
+      });
+      rescue.group.position.set(rx, ry, rz);
+      this.rescueBeacon = rescue;
+      this.missionRoot.add(rescue.group);
     }
 
     const compDestroyables = this.level.compoundDestroyables?.get(def.id) ?? [];
@@ -3522,8 +3443,9 @@ export class Game {
 
     if (ac.stage === "travel") {
       if (this.approachBeacon) {
-        (this.approachBeacon.material as THREE.MeshBasicMaterial).opacity =
-          0.18 + Math.sin(performance.now() * 0.004) * 0.06;
+        // Swell as the player closes: the column is a distance cue, not just decoration.
+        this.approachBeacon.setIntensity(0.55 + Math.max(0, 0.5 - dApp / 400));
+        this.approachBeacon.update(_dt);
       }
       const tr = this.objectives.find((o) => o.id === "travel");
       if (tr) {
@@ -3535,16 +3457,9 @@ export class Game {
           tr.progress = 1;
           tr.label = `Arrived at ${def.name}`;
         }
-        if (this.approachRing) {
-          this.missionRoot.remove(this.approachRing);
-          this.approachRing.geometry.dispose();
-          (this.approachRing.material as THREE.Material).dispose();
-          this.approachRing = null;
-        }
         if (this.approachBeacon) {
-          this.missionRoot.remove(this.approachBeacon);
-          this.approachBeacon.geometry.dispose();
-          (this.approachBeacon.material as THREE.Material).dispose();
+          this.missionRoot.remove(this.approachBeacon.group);
+          this.approachBeacon.dispose();
           this.approachBeacon = null;
         }
         ac.stage = "infiltrate";

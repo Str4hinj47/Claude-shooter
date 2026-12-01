@@ -1,0 +1,57 @@
+# Mission mechanics sweep — guidance beacons & mission props
+
+Evidence: `test/beacon-probe.html` (day + night) and `test/level-probe.html` (any mission id,
+real `buildLevel()`, level's own lighting). Both render headlessly through `puppeteer-core` +
+`@sparticuz/chromium` on the dev server.
+
+```
+node /tmp/beaconprobe.cjs out.png "?cam=street&night=1"
+node /tmp/levelprobe.cjs out.png "?mission=2&at=0,5,24&look=0,1,0&fov=70"
+```
+
+## 1. Guidance beacons (was: flat additive cylinders)
+
+Old markers: `CylinderGeometry(0.28, 1.15, 16)` with `MeshBasicMaterial({ opacity: 0.16 })`,
+plus a `RingGeometry` lying on the ground. At any brightness they read as a translucent plastic
+tube, and on a bright sky additive blending only ever washes to white.
+
+`src/game/fx/beacon.ts` now owns the marker (`GuidanceBeacon`), used by all three markers:
+
+| marker | colour | radius | height |
+|---|---|---|---|
+| extraction | amber → green when objectives clear | `max(1.5, zone×1.15)` | 34 m |
+| contract approach | amber | 4.6 m | 40 m |
+| rescue | amber | 0.95 m | 5.5 m |
+
+Layers:
+
+* **haze shell** — normal blending, fresnel-weighted so the column is soft at the silhouette and
+  dense through the core; keeps its colour against a bright sky where additive cannot.
+* **glow shell** — additive, 55% radius, supplies the actual light reading (and feeds bloom).
+* **dust** — two scrolling fbm noise fields at different rates, so the shaft looks like dust in a
+  beam and never visibly loops.
+* **energy band** — a soft band climbing the column every ~6 s, giving direction without strobing.
+* **ground pool** — radial gradient with a hot centre, a rotating 18-segment dashed ring and a
+  1.6 s breathing pulse, so the marker still reads from directly above or at long range.
+
+Intensity is driven by gameplay: the extraction marker sits at 0.3 until every objective is done
+(amber), then flips green and swells to 0.85 + a proximity term; the approach marker swells as the
+player drives closer. Colour changes are uniform updates, no rebuilds.
+
+## 2. Mission props
+
+* **Shipping containers** (`LevelKit.container`) — were `materialFor(color, family: "metal")`,
+  whose procedural texture tiles into wide horizontal bands across a 6 m face and fights the
+  corrugation ribs (same failure as the city dumpster). Now flat painted steel with alternating
+  deep/shallow ribs, side rails and a roof lip so the corrugation reads under a grazing sun.
+* **Aggregate piles** (`LevelKit.gravelPile`) — were 8-sided `ConeGeometry` party hats in flat
+  white. Now an irregular noise-displaced dome with 14 instanced stones that spilled around the
+  base, used by the construction site (3 piles) and the dock.
+
+## 3. Open items for the next pass
+
+* The construction site ground still reads as snow-white concrete under the overcast sky; that is
+  the level's ground material, not a prop.
+* Destroyable "jammer" boxes are still flat red crates with a pole; they could take the same
+  treatment as the containers.
+* Mission 6 (citadel) and mission 5 (HQ) interior props have not been reviewed yet.
