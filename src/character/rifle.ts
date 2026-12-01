@@ -45,6 +45,8 @@ export interface WeaponSpec {
   ballisticDrag: number;
   /** how many surfaces a round can punch through */
   pierce: number;
+  /** unloaded weight in kg — drives carry speed, shouldering and sway */
+  weight: number;
 }
 
 export const WEAPONS: WeaponSpec[] = [
@@ -71,6 +73,7 @@ export const WEAPONS: WeaponSpec[] = [
     noiseRadius: 3.5,
     reloadTime: 1.55,
     muzzleVelocity: 330,
+    weight: 0.92,
     ballisticDrag: 0.0016,
     pierce: 1,
   },
@@ -97,6 +100,7 @@ export const WEAPONS: WeaponSpec[] = [
     noiseRadius: 7.0,
     reloadTime: 2.3,
     muzzleVelocity: 880,
+    weight: 3.15,
     ballisticDrag: 0.0003,
     pierce: 2,
   },
@@ -123,6 +127,7 @@ export const WEAPONS: WeaponSpec[] = [
     noiseRadius: 4.5,
     reloadTime: 1.85,
     muzzleVelocity: 395,
+    weight: 2.62,
     ballisticDrag: 0.0017,
     pierce: 1,
   },
@@ -149,6 +154,7 @@ export const WEAPONS: WeaponSpec[] = [
     noiseRadius: 9.5,
     reloadTime: 2.45,
     muzzleVelocity: 405,
+    weight: 3.72,
     ballisticDrag: 0.014,
     pierce: 1,
   },
@@ -175,6 +181,7 @@ export const WEAPONS: WeaponSpec[] = [
     noiseRadius: 7.5,
     reloadTime: 2.7,
     muzzleVelocity: 830,
+    weight: 4.65,
     ballisticDrag: 0.00034,
     pierce: 2,
   },

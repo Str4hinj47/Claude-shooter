@@ -52,6 +52,7 @@ export function GameHud({
   onBuyApartment,
 }: GameHudProps) {
   const healthPct = Math.max(0, Math.min(100, (hud.health / hud.maxHealth) * 100));
+  const loadKg = hud.load?.kg ?? 0;
 
   return (
     <>
@@ -1656,8 +1657,44 @@ export function GameHud({
               {Math.round(hud.stamina)}
             </span>
           </div>
-          {(hud.wounds?.bleeding || hud.wounds?.leg > 0.12 || hud.wounds?.arm > 0.12 || (hud.suppression ?? 0) > 0.18) && (
+          {/* What the kit in his hands actually costs him: kg on the body and the speed it eats */}
+          <div className="flex items-center justify-end gap-2.5">
+            <span
+              className={`font-mono text-[10px] font-bold uppercase tracking-[0.24em] drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)] ${
+                loadKg > 5 ? "text-[#fb923c]" : loadKg > 3.2 ? "text-[#e5c07b]" : "text-[#94a3b8]"
+              }`}
+            >
+              LOAD
+            </span>
+            <div className="relative h-1.5 w-48 border border-white/20 bg-[#080a0f]/90">
+              <div
+                className="h-full transition-all duration-200"
+                style={{
+                  width: `${Math.min(100, Math.max(2, (loadKg / 7) * 100))}%`,
+                  backgroundColor: loadKg > 5 ? "#fb923c" : loadKg > 3.2 ? "#e5c07b" : "#94a3b8",
+                }}
+              />
+              <div className="absolute inset-y-0 left-[46%] w-px bg-white/25" />
+            </div>
+            <span className="w-16 text-right font-mono text-[11px] font-bold tabular-nums text-[#e2e8f0] drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)]">
+              {loadKg.toFixed(1)}kg
+              <span className="ml-1 text-[9px] font-semibold text-[#fbbf24]/90">
+                {hud.load?.sprintSlow > 0.005 ? `−${Math.round(hud.load.sprintSlow * 100)}%` : ""}
+              </span>
+            </span>
+          </div>
+          {(hud.wounds?.bleeding || hud.wounds?.leg > 0.12 || hud.wounds?.arm > 0.12 || (hud.suppression ?? 0) > 0.18 || (hud.load?.staminaFatigue ?? 0) > 0.35 || loadKg > 5.2) && (
             <div className="flex items-center justify-end gap-1.5">
+              {loadKg > 5.2 && (
+                <span className="border border-[#fb923c]/50 bg-[#1a1006]/85 px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase tracking-[0.16em] text-[#fdba74]">
+                  HEAVY LOAD
+                </span>
+              )}
+              {(hud.load?.staminaFatigue ?? 0) > 0.35 && (
+                <span className="border border-[#f59e0b]/40 bg-[#1c1206]/85 px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase tracking-[0.16em] text-[#fcd34d]">
+                  WINDED
+                </span>
+              )}
               {(hud.suppression ?? 0) > 0.18 && (
                 <span className="border border-[#f59e0b]/50 bg-[#1c1206]/85 px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase tracking-[0.16em] text-[#fbbf24]">
                   SUPPRESSED

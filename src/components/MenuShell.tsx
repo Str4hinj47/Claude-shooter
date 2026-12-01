@@ -49,6 +49,8 @@ import {
   getUpgradeLevel,
   getWeaponCustomConfig,
   getWeaponModEffects,
+  loadSpeedPenalty,
+  swayFactor,
   previewMissionBaseReward,
   UPGRADES,
   type CurrencyKey,
@@ -58,6 +60,7 @@ import {
   type UpgradeCategory,
   type WeaponCustomConfig,
   type WeaponSlotId,
+  weaponCarryKg,
 } from "../game/progression";
 import { CARS, PAINT_COLORS, type CarId } from "../game/vehicles/catalog";
 import { BODY_STAT_DEFS, sanitizeBodyStats, xpForNextBodyLevel } from "../game/bodyStats";
@@ -278,6 +281,21 @@ export function MenuShell({
   const activeWeaponCfg = getWeaponCustomConfig(save, activeWeaponSpec.id);
   const activeSuit = getSuitPreset(save.appearance.suitPreset);
   const activeWeaponMods = getWeaponModEffects(activeWeaponCfg);
+  // the full combat load he'd carry into the field with this primary and this kit
+  const activeCarryKg = weaponCarryKg(
+    activeWeaponSpec,
+    activeWeaponCfg,
+    Math.round(activeWeaponSpec.magSize * activeWeaponMods.magMult),
+    activeWeaponSpec.reserveMax,
+  );
+  const activeSprintLoss = loadSpeedPenalty(activeCarryKg, true);
+  const activeWalkLoss = loadSpeedPenalty(activeCarryKg, false);
+  const carryKgFor = (idx: number) => {
+    const spec = WEAPONS[idx];
+    if (!spec) return 0;
+    const cfg = getWeaponCustomConfig(save, spec.id);
+    return weaponCarryKg(spec, cfg, Math.round(spec.magSize * getWeaponModEffects(cfg).magMult), spec.reserveMax);
+  };
 
   const navItems: {
     id: Exclude<Screen, "playing">;
@@ -986,6 +1004,16 @@ export function MenuShell({
                         </span>
                       </div>
                       <WeaponOutlineSvg weaponId={w.id} className="h-7 w-full" />
+                      <span className="flex w-full items-center justify-between font-mono text-[9px] tabular-nums">
+                        <span className={idx === save.selectedWeapon ? "text-[#e5a93c]" : "text-[#6b7280]"}>
+                          {carryKgFor(idx).toFixed(1)} kg
+                        </span>
+                        <span className="text-[#6b7280]">
+                          {loadSpeedPenalty(carryKgFor(idx), false) > 0.005
+                            ? `−${Math.round(loadSpeedPenalty(carryKgFor(idx), false) * 100)}% walk`
+                            : "full pace"}
+                        </span>
+                      </span>
                     </button>
                   );
                 })}
@@ -1045,6 +1073,22 @@ export function MenuShell({
                     </span>
                     <span className={activeWeaponMods.suppressed ? "text-[#2dd4bf]" : "text-[#e5a93c]"}>
                       {activeWeaponMods.suppressed ? "SUPPRESSED" : "LOUD BRAKE"}
+                    </span>
+                    <span className="text-[#8a909e]">
+                      LOAD{" "}
+                      <b className={activeCarryKg > 5 ? "text-[#fb923c]" : activeCarryKg > 3.2 ? "text-[#e5c07b]" : "text-[#f2efe9]"}>
+                        {activeCarryKg.toFixed(1)}kg
+                      </b>
+                    </span>
+                    <span className={activeSprintLoss > 0.12 ? "text-[#fb923c]" : "text-[#8a909e]"}>
+                      MOBILITY{" "}
+                      <b className="text-[#f2efe9]">
+                        −{Math.round(activeSprintLoss * 100)}% run / −{Math.round(activeWalkLoss * 100)}% walk
+                      </b>
+                    </span>
+                    <span className="text-[#8a909e]">
+                      SWAY{" "}
+                      <b className="text-[#f2efe9]">×{swayFactor(activeCarryKg).toFixed(1)}</b>
                     </span>
                   </div>
                   <div className="flex items-center gap-2">

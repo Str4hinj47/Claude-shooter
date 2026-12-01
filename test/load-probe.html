@@ -1,0 +1,231 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Load probe — what carrying weight does to a soldier</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #0a0d12; overflow: auto; }
+      #tag { padding: 14px; color: #e5e7eb; font: 12px/1.6 monospace; white-space: pre; }
+    </style>
+  </head>
+  <body>
+    <div id="tag">loading…</div>
+    <script type="importmap">
+      { "imports": { "three": "/node_modules/three/build/three.module.js", "three/addons/": "/node_modules/three/examples/jsm/" } }
+    </script>
+    <script type="module">
+      import * as THREE from "three";
+      import { SoldierRig } from "/src/character/SoldierRig.ts";
+      import { WEAPONS } from "/src/character/rifle.ts";
+      import { DEFAULT_WEAPON_CONFIGS, getWeaponModEffects, weaponCarryKg } from "/src/game/progression.ts";
+
+      const tag = document.getElementById("tag");
+
+      // a real combat load per weapon, from the shipped kit defaults
+      function combatLoad(spec) {
+        const cfg = DEFAULT_WEAPON_CONFIGS[spec.id];
+        const mag = Math.round(spec.magSize * getWeaponModEffects(cfg).magMult);
+        return weaponCarryKg(spec, cfg, mag, spec.reserveMax);
+      }
+
+      // run the rig forward for a couple of seconds and read the settled ground speed
+      function measure(rig, sprint) {
+        // move along -Z and look that way, so he is sprinting forward and not strafing
+        rig.aimYaw = Math.PI;
+        rig.sprintAllowed = true;
+        rig.input.move.set(0, 0, -1);
+        rig.input.sprint = sprint;
+        rig.input.crouch = false;
+        rig.root.position.set(0, 0, 0);
+        rig.vel.set(0, 0, 0);
+        for (let i = 0; i < 150; i++) rig.update(1 / 60, 0);
+        const speed = Math.hypot(rig.vel.x, rig.vel.z);
+        rig.input.move.set(0, 0, 0);
+        rig.input.sprint = false;
+        for (let i = 0; i < 60; i++) rig.update(1 / 60, 0);
+        return speed;
+      }
+
+      // hold the sights up and read how far they wander, in degrees: cold, then after 8 s of holding
+      function measureSway(rig) {
+        rig.input.move.set(0, 0, 0);
+        rig.input.sprint = false;
+        rig.input.ads = true;
+        rig.aimHoldT = 0;
+        rig.swayPhase = 0;
+        const deg = (v) => (v * 180) / Math.PI;
+        let cold = 0;
+        let held = 0;
+        let lo = 1e9, hi = -1e9;
+        for (let i = 0; i < 720; i++) {
+          rig.update(1 / 60, 0);
+          if (i > 45 && i <= 135) cold = Math.max(cold, Math.abs(rig.aimSwayYaw));
+          if (i > 240) {
+            lo = Math.min(lo, rig.aimSwayYaw);
+            hi = Math.max(hi, rig.aimSwayYaw);
+          }
+        }
+        held = hi - lo;
+        rig.input.ads = false;
+        return { cold: deg(cold) * 2, held: deg(held) };
+      }
+
+      const scene = new THREE.Scene();
+      const rig = await SoldierRig.load(scene, undefined);
+      rig.isPlayer = true;
+
+      const rows = [];
+      // baseline: nothing in his hands
+      rig.equipMass = 0;
+      const bareWalk = measure(rig, false);
+      const bareRun = measure(rig, true);
+      const bareSway = measureSway(rig);
+      rows.push({ label: "unarmed", kg: 0, walk: bareWalk, run: bareRun, reload: 1, sway: bareSway.cold, swayHeld: bareSway.held });
+
+      let worst = null;
+      for (const spec of WEAPONS) {
+        const kg = combatLoad(spec);
+        rig.equipMass = kg;
+        rig.staminaFatigue = 0;
+        const walk = measure(rig, false);
+        const run = measure(rig, true);
+        const sway = measureSway(rig);
+        rows.push({
+          label: spec.shortName,
+          kg,
+          walk,
+          run,
+          reload: rig.getReloadLoadMult(),
+          sway: sway.cold,
+          swayHeld: sway.held,
+        });
+        if (!worst || run < worst.run) worst = rows[rows.length - 1];
+      }
+
+      // spent lungs on top of the heaviest kit
+      rig.equipMass = worst.kg;
+      rig.staminaFatigue = 1;
+      const windedRun = measure(rig, true);
+      const windedReload = rig.getReloadLoadMult();
+
+      // long version of the table for the doc
+      const header = "kit        kg    walk m/s   run m/s   reload   sway cold / held";
+      const body = rows
+        .map(
+          (r) =>
+            `${r.label.padEnd(10)} ${r.kg.toFixed(2).padStart(5)}  ${r.walk.toFixed(2).padStart(6)}   ${r.run.toFixed(2).padStart(6)}   ${(r.reload * 100).toFixed(0).padStart(4)}%   ${r.sway.toFixed(2)}° / ${r.swayHeld.toFixed(2)}°`,
+        )
+        .join("\n");
+      const text =
+        `${header}\n${body}\n\n` +
+        `unarmed run ${bareRun.toFixed(2)} m/s → ${worst.label} ${worst.run.toFixed(2)} m/s ` +
+        `(${(((worst.run - bareRun) / bareRun) * 100).toFixed(1)}%)\n` +
+        `${worst.label} winded: run ${windedRun.toFixed(2)} m/s, reload ${(windedReload * 100).toFixed(0)}%`;
+      tag.textContent = text;
+
+      /* ---------------- figure: what each kit costs him ---------------- */
+      const W = 1240;
+      const H = 96 + rows.length * 62 + 92;
+      const cv = document.createElement("canvas");
+      cv.id = "figure";
+      cv.width = W * 2;
+      cv.height = H * 2;
+      cv.style.width = W + "px";
+      cv.style.height = H + "px";
+      cv.style.display = "block";
+      cv.style.margin = "6px 14px 18px";
+      document.body.appendChild(cv);
+      const g = cv.getContext("2d");
+      g.scale(2, 2);
+
+      g.fillStyle = "#0b0f15";
+      g.fillRect(0, 0, W, H);
+
+      const accent = "#e5a93c";
+      const mono = (size, weight = "600") => `${weight} ${size}px ui-monospace, "SF Mono", Menlo, monospace`;
+
+      g.fillStyle = "#f2efe9";
+      g.font = mono(21, "700");
+      g.fillText("COMBAT LOAD → MOBILITY", 34, 46);
+      g.fillStyle = "#7d8696";
+      g.font = mono(12);
+      g.fillText("measured ground speed over 2.5 s of held input, sights held 12 s for sway", 34, 68);
+
+      const maxRun = bareRun * 1.05;
+      const barX = 300;
+      const barW = 560;
+      const top = 92;
+
+      // baseline marker: unarmed top speed
+      const baseX = barX + (bareRun / maxRun) * barW;
+      g.strokeStyle = "rgba(226,232,240,0.55)";
+      g.setLineDash([4, 4]);
+      g.beginPath();
+      g.moveTo(baseX, top - 12);
+      g.lineTo(baseX, top + rows.length * 62 - 8);
+      g.stroke();
+      g.setLineDash([]);
+      g.fillStyle = "#cbd5e1";
+      g.font = mono(10);
+      g.fillText(`${bareRun.toFixed(2)} m/s unarmed`, baseX + 6, top - 16);
+
+      rows.forEach((r, i) => {
+        const y = top + i * 62;
+        g.fillStyle = i === 0 ? "#8b93a3" : "#f2efe9";
+        g.font = mono(14, "700");
+        g.fillText(r.label, 34, y + 20);
+        g.fillStyle = "#8b93a3";
+        g.font = mono(12);
+        g.fillText(`${r.kg.toFixed(2)} kg`, 34, y + 38);
+
+        const w = (r.run / maxRun) * barW;
+        const grad = g.createLinearGradient(barX, 0, barX + barW, 0);
+        grad.addColorStop(0, "#2dd4bf");
+        grad.addColorStop(0.62, "#e5a93c");
+        grad.addColorStop(1, "#ff5a4a");
+        g.fillStyle = grad;
+        g.fillRect(barX, y + 8, Math.max(3, w), 22);
+        g.fillStyle = "rgba(8,12,18,0.86)";
+        g.fillRect(barX, y + 8, 0, 0);
+
+        g.fillStyle = "#f2efe9";
+        g.font = mono(13, "700");
+        g.fillText(`${r.run.toFixed(2)} m/s`, barX + w + 10, y + 24);
+        g.fillStyle = r.run < bareRun - 0.5 ? "#fb923c" : "#8b93a3";
+        g.font = mono(11);
+        g.fillText(`−${Math.round((1 - r.run / bareRun) * 100)}%`, barX + w + 78, y + 24);
+
+        g.fillStyle = "#9aa4b2";
+        g.font = mono(11);
+        g.fillText(`reload ${(r.reload * 100).toFixed(0)}%`, barX + barW + 96, y + 24);
+        g.fillText(`sway ${r.sway.toFixed(2)}° / ${r.swayHeld.toFixed(2)}°`, barX + barW + 96, y + 40);
+      });
+
+      const fy = top + rows.length * 62 + 30;
+      g.strokeStyle = "rgba(255,255,255,0.12)";
+      g.beginPath();
+      g.moveTo(34, fy - 18);
+      g.lineTo(W - 34, fy - 18);
+      g.stroke();
+      g.fillStyle = accent;
+      g.font = mono(13, "700");
+      g.fillText(
+        `${worst.label} winded: ${windedRun.toFixed(2)} m/s run (${Math.round((1 - windedRun / bareRun) * 100)}% under unarmed pace), ` +
+          `reload ${(windedReload * 100).toFixed(0)}%`,
+        34,
+        fy + 8,
+      );
+      g.fillStyle = "#7d8696";
+      g.font = mono(11);
+      g.fillText("mass = gun + optic/muzzle/underbarrel/mag + loaded mag + 55% of reserve · walk slower than sprint, both scale with kg", 34, fy + 30);
+
+      window.__load = {
+        rows,
+        bare: { walk: bareWalk, run: bareRun },
+        worst: { label: worst.label, run: worst.run, windedRun, windedReload, walk: worst.walk },
+        text,
+      };
+      document.title = "load-probe done";
+    </script>
+  </body>
+</html>

@@ -117,6 +117,8 @@ export class Fighter {
   rig!: SoldierRig;
   readonly hitbox: THREE.Mesh;
   state: AIState = "idle";
+  /** 0..1 incoming-fire suppression: rounds cracking past him ruin his aim for a moment */
+  suppressed = 0;
   hp = 100;
   readonly maxHp: number;
   readonly boss: boolean;
@@ -805,7 +807,8 @@ export class Fighter {
     const diff = this.host.difficultyScale?.();
     const accBase = this.mission.enemyAccuracy * (diff?.accuracy ?? 1) * (this.role === "sniper" ? 1.15 : 1);
     const acc = Math.max(0.1, Math.min(0.95, accBase));
-    const spreadRad = (this.role === "sniper" ? 0.006 : 0.012) + (1 - acc) * 0.085;
+    // A man being shot at shoots worse: suppression widens his cone and slows his cadence.
+    const spreadRad = ((this.role === "sniper" ? 0.006 : 0.012) + (1 - acc) * 0.085) * (1 + this.suppressed * 1.6);
     const dir = this.tmp.copy(this.aimPoint).sub(muzzle);
     const baseDist = Math.max(0.5, dir.length());
     dir.divideScalar(baseDist);

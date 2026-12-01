@@ -58,6 +58,7 @@ import {
   getPlayerStats,
   getWeaponCustomConfig,
   getWeaponModEffects,
+  weaponCarryKg,
   loadSave,
   recordDiscoveredDistrict,
   SAVE_KEY,
@@ -263,6 +264,13 @@ export interface HudState {
   };
   /** 0..1 incoming-fire suppression */
   suppression: number;
+  /** carried kit: what it weighs and what that costs him */
+  load: {
+    kg: number;
+    walkSlow: number;
+    sprintSlow: number;
+    staminaFatigue: number;
+  };
   timeScale: number;
   weaponIndex: number;
   weaponName: string;
@@ -583,6 +591,8 @@ function resolveCircleVehicles(
   }
 }
 
+const UP_AXIS = new THREE.Vector3(0, 1, 0);
+const swayRightTmp = new THREE.Vector3();
 const _vaultScratch: THREE.Box3[] = [];
 function tryVaultObstacle(
   rig: SoldierRig,
@@ -1172,6 +1182,23 @@ export class Game {
   previewAppearance(app: SoldierAppearance) {
     if (!this.rig) return;
     this.rig.setAppearance(app);
+  }
+
+  /**
+   * Everything the character is carrying in his hands and on his rig: the weapon itself, its
+   * furniture, the loaded magazine and the spare ammunition. The number feeds the rig's carry
+   * speed, shouldering rate, sight wander and stamina drain.
+   */
+  private weaponLoadKg(): number {
+    const w = WEAPONS[this.weaponIdx];
+    const cfg = this.weaponConfigs[w.id] ?? getWeaponCustomConfig(loadSave(), w.id);
+    const ammo = this.weaponAmmo[this.weaponIdx];
+    return weaponCarryKg(w, cfg, ammo?.mag ?? w.magSize, Math.min(ammo?.reserve ?? 0, w.reserveMax));
+  }
+
+  /** marching with weight costs more wind */
+  private loadStaminaMult(): number {
+    return 0.86 + clamp(this.rig?.equipMass ?? 3, 0, 7) * 0.055;
   }
 
   private getActiveWeaponMods(id: WeaponId) {
@@ -4541,6 +4568,14 @@ export class Game {
     const mods = this.getActiveWeaponMods(w.id);
     const isSuppressed = w.suppressed && mods.suppressed;
     const baseDir = rig.aimPoint.clone().sub(muzzle).normalize();
+    // Sight wander is a real angular error, not just a cosmetic one: a heavy rifle held too long
+    // at the shoulder, or held by a man with no wind left, genuinely misses.
+    if (rig.aimSwayYaw !== 0 || rig.aimSwayPitch !== 0) {
+      baseDir.applyAxisAngle(UP_AXIS, rig.aimSwayYaw);
+      swayRightTmp.crossVectors(baseDir, UP_AXIS).normalize();
+      baseDir.applyAxisAngle(swayRightTmp, rig.aimSwayPitch);
+      baseDir.normalize();
+    }
     const moving = clamp(rig.speed / 4, 0, 1.2);
     const rawSpread = lerp(w.baseSpread, w.adsSpread, this.adsBlend) + moving * 0.012 + (rig.grounded ? 0 : 0.02) + (this.crouchToggle ? -0.0015 : 0);
     const spread = Math.max(0.0003, rawSpread * this.stats.spreadMult * mods.spreadMult * this.woundSpreadMult());
@@ -4671,6 +4706,8 @@ export class Game {
           if (cx * cx + cy * cy + cz * cz <= 3.2 * 3.2) {
             this.whizzed.add(round);
             e.hearSound(this.rig.root.position, 120, 0.86, "impact");
+            // pin him: rounds snapping past widen his cone and slow his cadence for a few seconds
+            e.suppressed = Math.min(1, e.suppressed + 0.55);
             break;
           }
         }
@@ -5313,6 +5350,10 @@ export class Game {
           inIntroCine || this.holstered ? 0 : (k.has("KeyQ") ? 1 : 0) - (k.has("KeyE") ? 1 : 0);
         rig.aimYaw = this.yaw;
         rig.aimPitch = this.pitch;
+        // carry weight: heavy guns and heavy ammo load actually slow him down and steady/shaky his hold
+        const loadKg = this.weaponLoadKg();
+        rig.equipMass = loadKg;
+        rig.staminaFatigue = clamp(1 - this.stamina / Math.max(1, this.maxStamina), 0, 1) ** 1.4;
 
         /* ---- character ---- */
         const garageCols = this.level?.apartments?.getGarageCarColliders(this.activeGarageId) ?? [];
@@ -5358,7 +5399,7 @@ export class Game {
             this.trainBodyStat("lung", (rig.isSprinting ? 4.4 : 2.8) * dt);
             this.trainBodyStat("stamina", 2.0 * dt);
           } else if (rig.isSprinting && moving) {
-            this.consumeStamina(13.5 * dt, 0.65);
+            this.consumeStamina(13.5 * this.loadStaminaMult() * dt, 0.65);
             this.trainBodyStat("speed", 2.4 * dt);
             this.trainBodyStat("stamina", 2.6 * dt);
           } else {
@@ -5524,7 +5565,10 @@ export class Game {
           rig.root.position;
         this.updateOpenWorldContract(dt, cPos);
       }
-      for (const e of this.enemies) e.update(dt);
+      for (const e of this.enemies) {
+        if (e.suppressed > 0) e.suppressed = Math.max(0, e.suppressed - dt / 2.4);
+        e.update(dt);
+      }
       this.ally?.update(dt);
       this.npc?.update(dt);
       this.updateGuardFlashlights();
@@ -8243,6 +8287,12 @@ export class Game {
         count: this.rig?.woundCount ?? 0,
       },
       suppression: this.suppression,
+      load: {
+        kg: this.rig?.equipMass ?? 0,
+        walkSlow: this.rig ? 1 - this.rig.getLoadSlow(false) : 0,
+        sprintSlow: this.rig ? 1 - this.rig.getLoadSlow(true) : 0,
+        staminaFatigue: this.rig?.staminaFatigue ?? 0,
+      },
       timeScale: this.timeScale,
       weaponIndex: this.weaponIdx,
       weaponName: w.name,

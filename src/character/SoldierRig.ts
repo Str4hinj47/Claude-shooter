@@ -902,6 +902,15 @@ export class SoldierRig {
   legWound = 0;
   /** whole-body speed multiplier from wounds (1 = uninjured) */
   woundSlow = 1;
+  /** kg carried in the hands: weapon + attachments + ammunition. 0.9 = pistol, 5 = DMR */
+  equipMass = 3.0;
+  /** 0..1 exhaustion from the game layer — shakes the sights */
+  staminaFatigue = 0;
+  /** current sight wander in radians, applied to the shot direction by the game */
+  aimSwayYaw = 0;
+  aimSwayPitch = 0;
+  private aimHoldT = 0;
+  private swayPhase = 0;
   private wounds: WoundSet | null = null;
   dodgeBurstMult = 1.0;
   reloadSpeedMult = 1.0;
@@ -1864,11 +1873,30 @@ export class SoldierRig {
   }
 
   private getEffectiveWalkSpeed(): number {
-    return (this.isPlayer ? Math.max(this.walkN * 2.1, 3.2) : this.walkN) * this.walkSpeedMult * this.woundSlow;
+    const winded = 1 - this.staminaFatigue * 0.035;
+    return (this.isPlayer ? Math.max(this.walkN * 2.1, 3.2) : this.walkN) * this.walkSpeedMult * this.woundSlow * this.getLoadSlow(false) * winded;
+  }
+
+  /**
+   * Carrying weight slows him down, and it slows the sprint much harder than the walk: a pistol is
+   * quicker than unarmed pace, a scoped DMR costs ~26% of his top speed before ammunition.
+   */
+  getLoadSlow(sprint: boolean): number {
+    const m = this.equipMass;
+    if (sprint) return 1.06 - clamp((m - 0.9) * 0.055, 0, 0.32);
+    return 1.03 - clamp((m - 0.9) * 0.038, 0, 0.2);
+  }
+
+  /** bulk and shot lungs both slow a magazine change */
+  getReloadLoadMult(): number {
+    const m = clamp((this.equipMass - 1.2) / 5.6, 0, 1);
+    return (1 - m * 0.2) * (1 - this.staminaFatigue * 0.26);
   }
 
   private getEffectiveRunSpeed(): number {
-    return (this.isPlayer ? Math.max(this.runN * 1.65, 7.6) : this.runN) * this.sprintSpeedMult * this.woundSlow;
+    // a hard march empties him, and empty legs cannot hold a top sprint
+    const winded = 1 - this.staminaFatigue * 0.075;
+    return (this.isPlayer ? Math.max(this.runN * 1.65, 7.6) : this.runN) * this.sprintSpeedMult * this.woundSlow * this.getLoadSlow(true) * winded;
   }
 
   private updateLocomotion(dt: number) {
@@ -1949,7 +1977,9 @@ export class SoldierRig {
 
     const desired = dir.multiplyScalar(target);
     if (this.combat.state === "dodge") {
-      const dodgeSpd = 6.8 * this.dodgeBurstMult * (1 - clamp(this.combat.stateTime / Math.max(0.1, this.combat.stateDuration), 0, 1) * 0.55);
+      // a heavy load makes the burst shorter and heavier, and spent lungs cut it further
+      const loadDodge = (1 - clamp((this.equipMass - 1.2) * 0.05, 0, 0.2)) * (1 - this.staminaFatigue * 0.18);
+      const dodgeSpd = 6.8 * this.dodgeBurstMult * loadDodge * (1 - clamp(this.combat.stateTime / Math.max(0.1, this.combat.stateDuration), 0, 1) * 0.55);
       desired.set(this.combat.dodgeDirX * dodgeSpd, 0, this.combat.dodgeDirZ * dodgeSpd);
     } else if (this.combat.state === "attack" && this.combat.currentMove) {
       const m = this.combat.currentMove;
@@ -2186,7 +2216,17 @@ export class SoldierRig {
     // ----- state smoothing
     this.aimTimer = Math.max(0, this.aimTimer - dt);
     const wantAim = !dead && (inp.ads || this.aimTimer > 0 || this.reloadT >= 0) && !this.sprinting;
-    this.aimBlend = damp(this.aimBlend, wantAim ? 1 : 0, wantAim ? 18 : 5, dt);
+    const massN = clamp((this.equipMass - 1.2) / 5.6, 0, 1);
+    // a heavy gun takes longer to bring up — shouldering rate halves from a pistol to a DMR
+    this.aimBlend = damp(this.aimBlend, wantAim ? 1 : 0, wantAim ? lerp(19, 9.5, massN) : 5.5, dt);
+    // Aim fatigue: the longer he holds the sights the less steady he gets, and a heavy rifle plus
+    // spent lungs make it worse. The wander is a real angular offset on the shot (see onShot).
+    this.aimHoldT = this.aimBlend > 0.55 ? this.aimHoldT + dt : Math.max(0, this.aimHoldT - dt * 2.6);
+    const fatigue = clamp(this.aimHoldT / 6.0, 0, 1);
+    this.swayPhase += dt * (0.85 + fatigue * 0.75);
+    const amp = (0.00055 + massN * 0.0021) * (1 + fatigue * 1.35) * (1 + this.staminaFatigue * 1.1);
+    this.aimSwayYaw = (Math.sin(this.swayPhase * 1.7) * 0.72 + Math.sin(this.swayPhase * 0.61 + 1.1) * 0.5) * amp * 2.4;
+    this.aimSwayPitch = (Math.cos(this.swayPhase * 2.1) * 0.62 + Math.sin(this.swayPhase * 0.43) * 0.44) * amp * 1.9;
     this.sprintBlend = damp(this.sprintBlend, this.sprinting ? 1 : 0, this.sprinting ? 8 : 14, dt);
     let crouchT = inp.crouch && !dead ? 1 : 0;
     this.crouchAmt = damp(this.crouchAmt, crouchT, 9, dt);
@@ -2723,8 +2763,8 @@ export class SoldierRig {
     const wpos = rShoulder.clone().add(off.applyQuaternion(aimQ));
     // organic simplex breathing + stride-synced weapon carry cadence (dampened while ADS)
     const carryBobAmt = this.locoBlend * (1 - a * 0.72) * (1 + sp * 0.55);
-    wpos.y += s.idleNoise.weaponY + Math.sin(this.phase * Math.PI * 4) * 0.011 * carryBobAmt;
-    wpos.x += s.idleNoise.weaponX + Math.cos(this.phase * Math.PI * 2) * 0.007 * carryBobAmt;
+    wpos.y += s.idleNoise.weaponY + Math.sin(this.phase * Math.PI * 4) * 0.011 * carryBobAmt + this.aimSwayPitch * 1.6;
+    wpos.x += s.idleNoise.weaponX + Math.cos(this.phase * Math.PI * 2) * 0.007 * carryBobAmt + this.aimSwayYaw * 1.4;
 
     const g = this.rifle.group;
     g.position.copy(wpos);
@@ -3604,7 +3644,7 @@ export class SoldierRig {
   /** advance reload clock with real dt (called from update via wrapper) */
   tickReload(dt: number) {
     if (this.reloadT >= 0) {
-      this.reloadT += dt * this.reloadSpeedMult * (RELOAD_TIME / Math.max(0.4, this.reloadDuration));
+      this.reloadT += dt * this.reloadSpeedMult * this.getReloadLoadMult() * (RELOAD_TIME / Math.max(0.4, this.reloadDuration));
       if (this.reloadT >= RELOAD_TIME) {
         this.reloadT = -1;
         this.rifle.mag.position.copy(RIFLE.magRest);

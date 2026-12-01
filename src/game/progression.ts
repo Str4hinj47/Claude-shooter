@@ -1,3 +1,4 @@
+import type { WeaponId, WeaponSpec } from "../character/rifle";
 import { CARS, isCarId, type CarId } from "./vehicles/catalog";
 import { getStoryChapterForMission, getStoryChapterForSurveillance, STORYLINE_CHAPTERS } from "./story";
 import type { SuitPresetId } from "./characters";
@@ -103,6 +104,54 @@ export const DEFAULT_WEAPON_CONFIGS: Record<WeaponSlotId, WeaponCustomConfig> = 
     reticleColor: "#2dd4bf",
   },
 };
+
+/** what each custom part adds to the gun on the scales, kg */
+export const WEAPON_PART_KG = {
+  optic: { reddot: 0.09, holo: 0.18, acog: 0.33, sniper: 0.52 },
+  muzzle: { comp: 0.16, wrapped: 0.28, suppressor: 0.42, osprey: 0.5 },
+  underbarrel: { none: 0, angled: 0.08, vfg: 0.11, laser: 0.16 },
+  magazine: { standard: 0, extended: 0.12, drum: 0.42 },
+} as const;
+
+/** a loaded round, kg — 9 mm, 5.56, 7.62 and 12-gauge */
+export const ROUND_KG: Record<WeaponId, number> = {
+  pistol: 0.011,
+  carbine: 0.012,
+  smg: 0.011,
+  shotgun: 0.045,
+  dmr: 0.024,
+};
+
+/**
+ * Combat load of the primary: the gun, its furniture, the loaded magazine and the spare
+ * ammunition he carries on the rig. This is the mass the body actually has to move.
+ */
+export function weaponCarryKg(spec: WeaponSpec, cfg: WeaponCustomConfig, magRounds: number, reserveRounds: number): number {
+  const kit =
+    (WEAPON_PART_KG.optic[cfg.optic] ?? 0) +
+    (WEAPON_PART_KG.muzzle[cfg.muzzle] ?? 0) +
+    (WEAPON_PART_KG.underbarrel[cfg.underbarrel] ?? 0) +
+    (WEAPON_PART_KG.magazine[cfg.magazine] ?? 0);
+  // the loaded mag plus roughly half the reserve travels with him
+  const rounds = (magRounds + reserveRounds * 0.55) * (ROUND_KG[spec.id] ?? 0.012);
+  return spec.weight + kit + rounds;
+}
+
+/** handiness of that load, 0 = light kit, 1 = a scoped DMR at full stretch */
+export function loadFactor(kg: number): number {
+  return Math.min(1, Math.max(0, (kg - 1.2) / 5.6));
+}
+
+/** how much the sights wander with this load, relative to a naked pistol (×1 … ×4.8) */
+export function swayFactor(kg: number): number {
+  return 1 + loadFactor(kg) * 3.818;
+}
+
+/** the speed this load costs him, as a fraction (0.24 = 24% slower) */
+export function loadSpeedPenalty(kg: number, sprint: boolean): number {
+  const p = sprint ? Math.min(0.32, Math.max(0, (kg - 0.9) * 0.055)) : Math.min(0.2, Math.max(0, (kg - 0.9) * 0.038));
+  return Math.max(0, 1 - ((sprint ? 1.06 : 1.03) - p));
+}
 
 export interface WeaponModEffects {
   magMult: number;
