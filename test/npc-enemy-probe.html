@@ -1,0 +1,123 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>NPC enemy kit probe</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #0a0c11; overflow: hidden; }
+      #tag { position: fixed; left: 8px; top: 8px; color: #9fb3c8; font: 11px ui-monospace, monospace; z-index: 10; white-space: pre; }
+    </style>
+  </head>
+  <body>
+    <div id="tag">building…</div>
+    <script type="importmap">
+      { "imports": { "three": "/node_modules/three/build/three.module.js", "three/addons/": "/node_modules/three/examples/jsm/" } }
+    </script>
+    <script type="module">
+      /**
+       * Builds real Enemy / Ally instances through `Enemy.build` (the mission spawn path, including
+       * the NPC presentation kit) into an empty studio scene, so headless probes can assert the
+       * result without booting the whole level. Query: ?mission=3&role=heavy&boss=1
+       */
+      import * as THREE from "three";
+      import { Enemy, Ally } from "/src/game/Enemy.ts";
+      import { MISSIONS } from "/src/game/story.ts";
+
+      const q = new URLSearchParams(location.search);
+      const missionId = Number(q.get("mission") ?? 3);
+      const role = (q.get("role") ?? "guard");
+      const boss = q.get("boss") === "1";
+
+      const renderer = new THREE.WebGLRenderer({ antialias: true });
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.setPixelRatio(Math.min(2, window.devicePixelRatio));
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.shadowMap.enabled = true;
+      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      renderer.outputColorSpace = THREE.SRGBColorSpace;
+      document.body.appendChild(renderer.domElement);
+
+      const scene = new THREE.Scene();
+      scene.background = new THREE.Color(0x121620);
+      const camera = new THREE.PerspectiveCamera(34, window.innerWidth / window.innerHeight, 0.05, 200);
+      camera.position.set(0, 1.35, Number(q.get("camz") ?? 3.6));
+      camera.lookAt(new THREE.Vector3(0, 1.0, 0));
+
+      const floor = new THREE.Mesh(new THREE.CircleGeometry(30, 48), new THREE.MeshStandardMaterial({ color: 0x1b2029, roughness: 0.85 }));
+      floor.rotation.x = -Math.PI / 2;
+      floor.receiveShadow = true;
+      scene.add(floor);
+
+      const key = new THREE.DirectionalLight(0xfff2e2, 3.0);
+      key.position.set(4, 6, 5);
+      key.castShadow = true;
+      key.shadow.mapSize.set(1024, 1024);
+      key.shadow.camera.left = -6;
+      key.shadow.camera.right = 6;
+      key.shadow.camera.top = 6;
+      key.shadow.camera.bottom = -6;
+      scene.add(key);
+      const fill = new THREE.DirectionalLight(0x9fc2ff, 0.9);
+      fill.position.set(-6, 3, 4);
+      scene.add(fill);
+      scene.add(new THREE.HemisphereLight(0x9fb6d8, 0x1a1f27, 0.6));
+
+      const mission = MISSIONS.find((m) => m.id === missionId) ?? MISSIONS[0];
+      const host = {
+        groundHeightAt: () => 0,
+        spawnTracer() {},
+        addImpact() {},
+        onEnemyKilled() {},
+        onEnemyAlerted() {},
+        playerPosition: new THREE.Vector3(0, 0, 40),
+        isPlayerAlive: () => true,
+      };
+
+      const errs = [];
+      const made = [];
+      const wanted = Number(q.get("count") ?? 1);
+      for (let i = 0; i < wanted; i++) {
+        const spawn = { x: (i - (wanted - 1) / 2) * 1.6, z: 0, role };
+        const e = boss ? new Enemy(host, spawn, mission, 200, true) : new Enemy(host, spawn, mission, 100, false);
+        try {
+          await e.build(scene, mission.tint, 1);
+          made.push({
+            role: e.role,
+            boss: e.boss,
+            rocketbox: !!e.rig.isRocketbox,
+            look: e.rig.npcLook ?? null,
+          });
+        } catch (err) {
+          errs.push(String(err && err.message ? err.message : err));
+        }
+      }
+      // ally on the far side, through the Ally subclass path
+      if (q.get("ally") === "1") {
+        const spawn = { x: (wanted - 1) / 2 * 1.6 + 1.9, z: 0 };
+        const a = new Ally(host, spawn, mission, 100, false);
+        try {
+          await a.build(scene, mission.tint, 1);
+          made.push({ ally: true, look: a.rig.npcLook ?? null });
+        } catch (err) {
+          errs.push(String(err && err.message ? err.message : err));
+        }
+      }
+
+      let t = 0;
+      const clock = new THREE.Clock();
+      const tick = () => {
+        const dt = Math.min(0.05, clock.getDelta());
+        t += dt;
+        renderer.render(scene, camera);
+        requestAnimationFrame(tick);
+      };
+      tick();
+
+      document.getElementById("tag").textContent = made
+        .map((m) => JSON.stringify(m))
+        .join("\n");
+      window.__probe = { scene, camera, renderer, made, errs, mission };
+      window.__ready = true;
+    </script>
+  </body>
+</html>

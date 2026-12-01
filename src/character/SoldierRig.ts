@@ -5,6 +5,7 @@ import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.j
 import * as SkeletonUtils from "three/examples/jsm/utils/SkeletonUtils.js";
 import { applyWeaponCustomization, buildRifle, buildWeapon, RIFLE, tintWeapon, WEAPONS, type Rifle, type WeaponId, type WeaponSpec } from "./rifle";
 import { buildEquipment, type EquipmentAlignMap, type SoldierEquipment } from "./equipment";
+import { buildNpcKit, npcLook, type NpcKit, type NpcLook, type NpcLookInput } from "./npcKit";
 import { DEFAULT_WEAPON_CONFIGS, type SoldierAppearance, type WeaponCustomConfig } from "../game/progression";
 import { getSuitPreset, type SuitPresetDef } from "../game/characters";
 import { Spring, clamp, damp, dampAngle, easeInOut, lerp, smoothstep, wrapAngle } from "./math";
@@ -876,6 +877,10 @@ export class SoldierRig {
   private bones: Record<string, THREE.Object3D> = {};
   private handBind = {} as Record<Side, HandBind>;
   private equipAlign: EquipmentAlignMap = {};
+  /** presentation kit (carrier, hat, armband, kneepads) built for Rocketbox NPCs */
+  private npcKit?: NpcKit;
+  /** the wardrobe this rig was last dressed in (probes read this) */
+  npcLook?: NpcLook;
   /** bind-pose hips local position (restored each frame when clips don't animate it) */
   private bindHipsLocal = new THREE.Vector3();
   /** pre-leg-IK hips local position saved before applyLegs() so lowering never accumulates */
@@ -1519,12 +1524,15 @@ export class SoldierRig {
       if (!isTac) return;
       const eq = buildEquipment();
       eq.attach(this.bones, this.equipAlign);
+      // Rocketbox models already carry a baked belt/pouch rig; the authored holster and
+      // headset cups land off-body on their proportions, so the NPC kit supplies those
+      // pieces instead (see npcKit.ts: thigh holster + earpiece).
       eq.configure({
         nvg: isMil ? "flipped" : "none",
         backpack: isMil,
-        chestRig: false, // Rocketbox military/police already have baked torso rigs
-        holster: true,
-        headset: true,
+        chestRig: false,
+        holster: false,
+        headset: false,
       });
       this.equipment = eq;
       return;
@@ -3193,6 +3201,78 @@ export class SoldierRig {
     });
   }
 
+  /* ---- NPC presentation kit ---------------------------------------- */
+  /**
+   * Dress a Rocketbox NPC in the procedural kit: plate carrier, headwear, shades,
+   * faction armband, kneepads and thigh holster, plus a per-NPC skin/build variation.
+   * Deterministic per seed, so a spawn always looks the same across restarts.
+   */
+  dressNpc(input: NpcLookInput): NpcLook {
+    const look = npcLook(input);
+    this.applyNpcLook(look);
+    return look;
+  }
+
+  applyNpcLook(look: NpcLook) {
+    if (!this.model || !this.isRocketbox || this.isCC0Fighter) return;
+    this.npcLook = look;
+
+    this.npcKit?.dispose();
+    const kit = buildNpcKit({
+      vest: look.vest,
+      pack: look.pack,
+      headwear: look.headwear,
+      shades: look.shades,
+      armband: look.armband,
+      kneePads: look.kneePads,
+      shoulderPlates: look.shoulderPlates,
+      earpiece: look.earpiece,
+      accent: look.accent,
+      gear: look.gear,
+      fit: 1 + (look.build - 1) * 0.5,
+    });
+    kit.attach(this.bones);
+    this.npcKit = kit;
+
+    // girth variation: scaled on X/Z only so the silhouette reads at distance
+    if (this.npcBuildApplied > 0) {
+      const f = look.build / this.npcBuildApplied;
+      this.model.scale.x *= f;
+      this.model.scale.z *= f;
+    } else {
+      this.model.scale.x *= look.build;
+      this.model.scale.z *= look.build;
+    }
+    this.npcBuildApplied = look.build;
+
+    // skin tone: multiply the face/head albedo, cancelling the previous pass
+    const rel = look.skin / (this.npcSkinApplied || 1);
+    this.npcSkinApplied = look.skin;
+    const warm = look.warmth ?? 0;
+    const r = rel * (1 + warm * 0.05);
+    const g = rel;
+    const b = rel * (1 - warm * 0.05);
+    this.model.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh) return;
+      const mats = Array.isArray(m.material) ? m.material : [m.material];
+      for (const mat of mats) {
+        const s = mat as THREE.MeshStandardMaterial;
+        if (!s || !("color" in s)) continue;
+        if (!/head|skin|face/i.test(s.name || "")) continue;
+        s.color.setRGB(r, g, b);
+      }
+    });
+  }
+
+  /** Hide/show the presentation kit (used when a body is dragged or a ped is stripped). */
+  setNpcKitVisible(v: boolean) {
+    this.npcKit?.setVisible(v);
+  }
+
+  private npcBuildApplied = 1;
+  private npcSkinApplied = 1;
+
   private static businessSuitCache = new Map<
     string,
     { map: THREE.CanvasTexture; roughnessMap: THREE.CanvasTexture; normalMap: THREE.CanvasTexture; fromPack: boolean }
@@ -3610,8 +3690,8 @@ export class SoldierRig {
           nvg: app.nvg,
           backpack: /military/i.test(this.modelTag) ? app.backpack : false,
           chestRig: false,
-          holster: app.holster,
-          headset: app.headset,
+          holster: false,
+          headset: false,
         });
       }
       return;

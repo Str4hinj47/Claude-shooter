@@ -1,0 +1,158 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>NPC studio</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #0a0c11; overflow: hidden; }
+      #tag { position: fixed; left: 8px; top: 8px; color: #9fb3c8; font: 11px ui-monospace, monospace; z-index: 10; white-space: pre; }
+    </style>
+  </head>
+  <body>
+    <div id="tag">loading…</div>
+    <script type="importmap">
+      { "imports": { "three": "/node_modules/three/build/three.module.js", "three/addons/": "/node_modules/three/examples/jsm/" } }
+    </script>
+    <script type="module">
+      import * as THREE from "three";
+      import { SoldierRig } from "/src/character/SoldierRig.ts";
+      import { characterUrl } from "/src/game/characters.ts";
+      import { MISSIONS } from "/src/game/story.ts";
+
+      const q = new URLSearchParams(location.search);
+      const loners = q.get("kind"); // comma separated character ids
+      const missionId = Number(q.get("mission") ?? 0);
+      const dress = q.get("dress"); // "mission" uses the mission's enemy appearance
+      const camZ = Number(q.get("camz") ?? 4.2);
+      const camY = Number(q.get("camy") ?? 1.45);
+      const light = q.get("light") ?? "studio"; // studio | night | day
+
+      const renderer = new THREE.WebGLRenderer({ antialias: true });
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.setPixelRatio(Math.min(2, window.devicePixelRatio));
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 1.0;
+      renderer.shadowMap.enabled = true;
+      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      renderer.outputColorSpace = THREE.SRGBColorSpace;
+      document.body.appendChild(renderer.domElement);
+
+      const scene = new THREE.Scene();
+      scene.background = new THREE.Color(light === "night" ? 0x0a1018 : 0x121620);
+      const camera = new THREE.PerspectiveCamera(Number(q.get("fov") ?? 34), window.innerWidth / window.innerHeight, 0.05, 200);
+      camera.position.set(Number(q.get("camx") ?? 0), camY, camZ);
+      camera.lookAt(
+        new THREE.Vector3(Number(q.get("lookx") ?? 0), Number(q.get("looky") ?? 1.0), Number(q.get("lookz") ?? 0)),
+      );
+
+      // floor
+      const floor = new THREE.Mesh(
+        new THREE.CircleGeometry(30, 48),
+        new THREE.MeshStandardMaterial({ color: 0x1b2029, roughness: 0.85, metalness: 0.05 }),
+      );
+      floor.rotation.x = -Math.PI / 2;
+      floor.receiveShadow = true;
+      scene.add(floor);
+
+      // lighting
+      const rig = new THREE.Group();
+      scene.add(rig);
+      if (light === "studio") {
+        const key = new THREE.DirectionalLight(0xfff2e2, 3.0);
+        key.position.set(4, 6, 5);
+        key.castShadow = true;
+        key.shadow.mapSize.set(2048, 2048);
+        key.shadow.camera.left = -8; key.shadow.camera.right = 8;
+        key.shadow.camera.top = 8; key.shadow.camera.bottom = -8;
+        key.shadow.bias = -0.0005;
+        scene.add(key);
+        const fill = new THREE.DirectionalLight(0x9fc2ff, 0.85);
+        fill.position.set(-6, 3, 4);
+        scene.add(fill);
+        const rim = new THREE.DirectionalLight(0xdfe9ff, 2.2);
+        rim.position.set(-2, 4, -6);
+        scene.add(rim);
+        scene.add(new THREE.HemisphereLight(0x9fb6d8, 0x1a1f27, 0.55));
+      } else if (light === "night") {
+        scene.add(new THREE.HemisphereLight(0x2a3a55, 0x0c1016, 0.7));
+        const moon = new THREE.DirectionalLight(0xbcd2ff, 0.9);
+        moon.position.set(-6, 9, -4);
+        moon.castShadow = true;
+        moon.shadow.mapSize.set(1024, 1024);
+        scene.add(moon);
+        const lamp = new THREE.PointLight(0xffd9a0, 18, 14, 2);
+        lamp.position.set(2.5, 4.2, 2.5);
+        scene.add(lamp);
+      } else {
+        scene.add(new THREE.HemisphereLight(0xbcd3f0, 0x556070, 1.5));
+        const sun = new THREE.DirectionalLight(0xfff3e0, 2.6);
+        sun.position.set(5, 9, 6);
+        sun.castShadow = true;
+        scene.add(sun);
+      }
+
+      const ids = loners ? loners.split(",") : ["military", "security", "business", "civilian", "construction", "police"];
+      const mission = MISSIONS.find((m) => m.id === missionId) ?? null;
+      const spacing = ids.length > 3 ? 1.35 : 1.9;
+      const startX = -((ids.length - 1) * spacing) / 2;
+      const rigs = [];
+      let done = 0;
+      for (let i = 0; i < ids.length; i++) {
+        const id = ids[i];
+        const sr = await SoldierRig.load(scene, undefined, characterUrl(id));
+        sr.root.position.set(startX + i * spacing, 0, 0);
+        sr.root.rotation.y = Number(q.get("yaw") ?? 0);
+        if (mission && dress === "mission") {
+          sr.setAppearance(mission.enemyAppearance);
+          if (sr.isRocketbox) sr.setTint(mission.tint[0], mission.tint[1]);
+        } else if (q.get("tint") === "1") {
+          sr.setTint(mission?.tint?.[0] ?? 0x8899aa, mission?.tint?.[1] ?? 0x334455);
+        }
+        const look = q.get("npc") === "1"
+          ? sr.dressNpc({
+              seed: Number(q.get("seed") ?? 0) + i * 137 + missionId * 11,
+              model: id,
+              role: q.get("role") || undefined,
+              boss: q.get("boss") === "1",
+              tint: mission?.tint ?? [0x8899aa, 0x334455],
+              gearColor: mission?.enemyAppearance?.gearColor,
+            })
+          : null;
+        scene.add(sr.root);
+        rigs.push({ id, sr, look });
+        done++;
+      }
+
+      // idle pose so they are not T-posed
+      for (const { sr } of rigs) {
+        try { sr.actions?.idle?.play(); } catch {}
+      }
+
+      let t = 0;
+      const clock = new THREE.Clock();
+      const tick = () => {
+        const dt = Math.min(0.05, clock.getDelta());
+        t += dt;
+        if (q.get("animate") !== "0") {
+          for (const { sr } of rigs) {
+            try { sr.update(dt, 0); } catch {}
+          }
+        } else {
+          for (const { sr } of rigs) sr.model.updateMatrixWorld(true);
+        }
+        renderer.render(scene, camera);
+        requestAnimationFrame(tick);
+      };
+      tick();
+
+      document.getElementById("tag").textContent = `${ids.join(" · ")}`;
+      if (rigs[0]?.look) {
+        document.getElementById("tag").textContent += "\n" + rigs
+          .map((r) => `${r.id}: ${r.look.headwear}${r.look.shades ? "+shades" : ""} vest=${r.look.vest} pack=${r.look.pack}${r.look.armband ? " band" : ""}${r.look.kneePads ? " knees" : ""} h=${r.look.height.toFixed(2)} b=${r.look.build.toFixed(2)}`)
+          .join("\n");
+      }
+      window.__studio = { scene, camera, renderer, rigs, mission };
+      window.__ready = true;
+    </script>
+  </body>
+</html>

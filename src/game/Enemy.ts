@@ -291,6 +291,27 @@ export class Fighter {
       this.rig.setTint(tint[0], tint[1]);
     }
     this.rig.setHeightScale(heightScale);
+    // NPC presentation kit: carrier/hat/armband/kneepads + per-NPC identity variation.
+    // Seed is derived from the spawn so a guard keeps the same face and kit across restarts.
+    if (this.rig.isRocketbox) {
+      const role = this.unarmedOnly
+        ? ("neutral" as const)
+        : this.boss
+          ? ("boss" as const)
+          : this.role === "heavy"
+            ? ("heavy" as const)
+            : this.role === "sniper"
+              ? ("sniper" as const)
+              : ("grunt" as const);
+      this.rig.dressNpc({
+        seed: Math.round(this.spawn.x * 137 + this.spawn.z * 31 + this.mission.id * 977 + (this instanceof Ally ? 41 : 0)),
+        model: modelUrl ?? "",
+        role,
+        boss: this.boss,
+        tint,
+        gearColor: (this.boss ? this.mission.bossAppearance : this.mission.enemyAppearance)?.gearColor,
+      });
+    }
     this.rig.root.position.set(this.spawn.x, this.spawn.y ?? 0, this.spawn.z);
     // Point idle guards toward explicit facing yaw or center/player approach initially
     this.baseYaw =
@@ -1905,7 +1926,11 @@ export class RescueNPC {
     if (!this.rig.isRocketbox) {
       this.rig.setTint(tint[0], tint[1]);
       this.rig.equipment?.setVisible(false);
+    } else {
+      this.rig.setTint(tint[0], tint[1]);
+      this.rig.dressNpc({ seed: Math.round(this.x * 53 + this.z * 19 + 7), model: modelUrl ?? "", role: "neutral", tint });
     }
+    this.rig.setHolstered(true);
     this.rig.setHeightScale(0.97);
     this.rig.root.position.set(this.x, this.y, this.z);
     scene.add(this.rig.root);

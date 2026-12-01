@@ -28,3 +28,24 @@ if (mouseDown) rig.fire();
 
 rig.jump(); rig.reload(); rig.hit(angle); rig.die('back' | 'front'); rig.respawn();
 ```
+
+## NPC presentation kit
+
+Non-player characters (enemies, allies, bosses, hostages) are Rocketbox GLBs loaded through the same
+rig, each shipping a single baked uniform. `npcKit.ts` dresses them:
+
+```ts
+// Enemy.build / RescueNPC.build do this for you
+rig.dressNpc({ seed, model: characterUrl(id), role: "grunt" | "sniper" | "heavy" | "boss" | "ally" | "neutral", tint, gearColor });
+rig.npcLook;   // the wardrobe that was applied (probes read this)
+```
+
+* `npcLook()` — deterministic wardrobe from the seed: height, girth, skin tone, headwear, shades,
+  carrier tier, pack, armband, kneepads. Pure function, so the same guard always looks the same.
+* `buildNpcKit()` — metre-authored, world-aligned bone attachments: plate carrier, cap/beanie/boonie/
+  helmet, shades, earpiece, armband, kneepads, drop-leg holster, sling/daypack, heavy shoulder plates.
+  Leg pieces are anchored to the knee / hip→knee axis at attach time, so they stay on the limb even
+  though the Rocketbox bind pose is a mid-stride stance.
+* Models with baked headwear (military/police/security/construction/firefighter/delivery) never get an
+  extra hat. Open-world pedestrians do **not** use this path (they clone GLBs directly).
+* Cost: 33–47 meshes per NPC, 8 materials shared across the kit, no new textures.

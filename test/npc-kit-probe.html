@@ -1,0 +1,141 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>NPC kit probe</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #0a0c11; overflow: hidden; }
+      #tag { position: fixed; left: 8px; top: 8px; color: #9fb3c8; font: 11px ui-monospace, monospace; z-index: 10; white-space: pre; }
+    </style>
+  </head>
+  <body>
+    <div id="tag">probing…</div>
+    <script type="importmap">
+      { "imports": { "three": "/node_modules/three/build/three.module.js", "three/addons/": "/node_modules/three/examples/jsm/" } }
+    </script>
+    <script type="module">
+      /**
+       * Menu-free probe for the NPC presentation kit. Exercises the real rigs end to end:
+       * deterministic wardrobe, kit attachment on a live SoldierRig, enemy/ally/boss wiring in
+       * `Enemy.build`, hostage (unarmed) dressing, and the per-NPC mesh budget.
+       */
+      import { SoldierRig } from "/src/character/SoldierRig.ts";
+      import { characterUrl } from "/src/game/characters.ts";
+      import { npcLook, buildNpcKit } from "/src/character/npcKit.ts";
+      import { Enemy, Ally } from "/src/game/Enemy.ts";
+      import { MISSIONS } from "/src/game/story.ts";
+      import * as THREE from "three";
+
+      const results = [];
+      const check = (name, pass, detail) => results.push({ name, pass: !!pass, detail });
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+      (async () => {
+        const mission = MISSIONS.find((m) => m.id === 3) ?? MISSIONS[0];
+        const tint = mission.tint;
+
+        // ---- deterministic wardrobe -------------------------------------------------
+        const a = npcLook({ seed: 1234, model: "security", role: "grunt", tint });
+        const b = npcLook({ seed: 1234, model: "security", role: "grunt", tint });
+        check("npcLook is deterministic for a seed", JSON.stringify(a) === JSON.stringify(b), a.headwear + "/" + a.vest);
+
+        const looks = [];
+        for (let s = 0; s < 40; s++) looks.push(npcLook({ seed: s, model: s % 2 ? "business" : "security", role: "grunt", tint }));
+        const wear = new Set(looks.map((l) => l.headwear));
+        const vests = new Set(looks.map((l) => l.vest));
+        const builds = new Set(looks.map((l) => l.build.toFixed(2)));
+        check("headwear varies across seeds", wear.size >= 2, [...wear].join(","));
+        check("vest tiers vary across seeds", vests.size >= 2, [...vests].join(","));
+        check("build varies across seeds", builds.size >= 4, String(builds.size));
+
+        const heavy = npcLook({ seed: 7, model: "security", role: "heavy", tint });
+        check("heavy gets shoulder plates + heavy vest", heavy.shoulderPlates && heavy.vest === "heavy", heavy.vest);
+        check("heavy is broader than a grunt", heavy.build > 1.02, heavy.build.toFixed(2));
+        const sniper = npcLook({ seed: 9, model: "business", role: "sniper", tint });
+        check("sniper gets a boonie + shades", sniper.headwear === "boonie" && sniper.shades, sniper.headwear);
+        const neutral = npcLook({ seed: 11, model: "civilian", role: "neutral", tint });
+        check("hostage (neutral) has no carrier or armband", neutral.vest === "none" && !neutral.armband, neutral.vest);
+        const boss = npcLook({ seed: 13, model: "business", role: "boss", tint });
+        check("boss is taller and carries a light carrier", boss.height > 1.0 && boss.vest === "light", boss.height.toFixed(2));
+        const baked = npcLook({ seed: 15, model: "military", role: "grunt", tint });
+        check("models with baked helmet get no extra headwear", baked.headwear === "none", baked.headwear);
+        check("everything uses the mission accent", looks.every((l) => l.accent === tint[1]), "#" + tint[1].toString(16));
+
+        // ---- kit builds + mesh budget ------------------------------------------------
+        const kit = buildNpcKit({
+          vest: "heavy", pack: "daypack", headwear: "cap", shades: true, armband: true,
+          kneePads: true, shoulderPlates: true, earpiece: true, accent: tint[1], gear: 0x22262c, fit: 1,
+        });
+        check("full kit stays inside the mesh budget (<70)", kit.meshCount < 70, String(kit.meshCount));
+
+        // ---- live rig: does the kit attach to real bones? -----------------------------
+        const scene = new THREE.Scene();
+        const rig = await SoldierRig.load(scene, undefined, characterUrl("security"));
+        const before = (() => {
+          let n = 0;
+          rig.model.traverse((o) => { if (o.isMesh) n++; });
+          return n;
+        })();
+        const look = rig.dressNpc({ seed: 4242, model: "security", role: "grunt", tint, gearColor: mission.enemyAppearance?.gearColor });
+        let after = 0;
+        let kitMeshes = 0;
+        rig.model.traverse((o) => {
+          if (!o.isMesh) return;
+          after++;
+          if (/^NpcKit/.test(o.name)) kitMeshes++;
+        });
+        check("kit attaches meshes onto the rig", after > before, `${before} -> ${after}`);
+        check("kit meshes are tagged NpcKitMesh", kitMeshes > 0, String(kitMeshes));
+        check("rig stores the wardrobe it was dressed in", !!rig.npcLook && rig.npcLook.seed === 4242, rig.npcLook?.headwear);
+
+        const bbox = new THREE.Box3().setFromObject(rig.root);
+        check("dressed rig still stands ~1.7-1.95 m", bbox.max.y - bbox.min.y > 1.65 && bbox.max.y - bbox.min.y < 2.0, (bbox.max.y - bbox.min.y).toFixed(2));
+
+        const again = rig.dressNpc({ seed: 4242, model: "security", role: "grunt", tint });
+        check("re-dressing is stable (no build-scale creep)", Math.abs(again.build - look.build) < 1e-9, look.build.toFixed(3));
+
+        // ---- enemy / ally wiring ------------------------------------------------------
+        const host = {
+          groundHeightAt: () => 0,
+          playerPosition: new THREE.Vector3(0, 0, 40),
+          isPlayerAlive: () => true,
+        };
+        const enemy = new Enemy(host, { x: 0, z: 0, role: "heavy" }, mission, 100, false);
+        await enemy.build(new THREE.Scene(), tint, 1);
+        check("Enemy.build dresses the rig through the kit", !!enemy.rig.npcLook, enemy.rig.npcLook?.vest);
+        check("heavy enemy gets heavy kit", enemy.rig.npcLook?.shoulderPlates === true, String(enemy.rig.npcLook?.shoulderPlates));
+
+        const ally = new Ally(host, { x: 2, z: 0 }, mission, 100, false);
+        await ally.build(new THREE.Scene(), tint, 1);
+        check("ally is dressed too", !!ally.rig.npcLook, ally.rig.npcLook?.headwear);
+
+        const hostage = new Enemy(host, { x: 4, z: 0 }, mission, 100, false);
+        hostage.unarmedOnly = true;
+        await hostage.build(new THREE.Scene(), tint, 1);
+        check("unarmed hostage gets no carrier", hostage.rig.npcLook?.vest === "none", hostage.rig.npcLook?.vest);
+        check("unarmed hostage keeps the rifle holstered", hostage.rig.holstered === true, String(hostage.rig.holstered));
+
+        const bossEnemy = new Enemy(host, { x: 6, z: 0 }, mission, 400, true);
+        await bossEnemy.build(new THREE.Scene(), tint, 1);
+        check("boss is dressed", !!bossEnemy.rig.npcLook, bossEnemy.rig.npcLook?.vest);
+
+        // ---- same seed, two rigs -> same face ------------------------------------------
+        const r1 = await SoldierRig.load(new THREE.Scene(), undefined, characterUrl("civilian"));
+        r1.dressNpc({ seed: 99, model: "civilian", role: "grunt", tint });
+        const r2 = await SoldierRig.load(new THREE.Scene(), undefined, characterUrl("civilian"));
+        r2.dressNpc({ seed: 99, model: "civilian", role: "grunt", tint });
+        check("same seed reproduces the same wardrobe", JSON.stringify(r1.npcLook) === JSON.stringify(r2.npcLook), r1.npcLook?.headwear);
+
+        const failed = results.filter((r) => !r.pass);
+        document.getElementById("tag").textContent = results
+          .map((r) => `${r.pass ? "PASS" : "FAIL"} ${r.name}${r.detail ? " (" + r.detail + ")" : ""}`)
+          .join("\n");
+        window.__probe = { results, failed: failed.length, pass: results.length - failed.length };
+        window.__ready = true;
+      })().catch((e) => {
+        window.__probe = { results: [{ name: "probe crashed: " + e.message, pass: false }], failed: 1, pass: 0 };
+        window.__ready = true;
+      });
+    </script>
+  </body>
+</html>

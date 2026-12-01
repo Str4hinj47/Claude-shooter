@@ -841,12 +841,15 @@ export function applyWeaponCustomization(rifle: Rifle, cfg: WeaponCustomConfig) 
   populateMagazine(rifle.mag, cfg.magazine, rifle.weaponId, rifle.materials);
 }
 
-const WEAPON_FINISHES: Record<WeaponFinish, { body: number; accent: number; metalness: number; roughness: number }> = {
-  obsidian: { body: 0x181a1f, accent: 0x262930, metalness: 0.85, roughness: 0.42 },
-  coyote: { body: 0x23262b, accent: 0x7c6b53, metalness: 0.72, roughness: 0.48 },
-  arctic: { body: 0xbac2cc, accent: 0x8a939e, metalness: 0.55, roughness: 0.42 },
-  crimson: { body: 0x28191c, accent: 0x8b232a, metalness: 0.65, roughness: 0.4 },
-  gold: { body: 0x22201b, accent: 0xc29336, metalness: 0.92, roughness: 0.26 },
+const WEAPON_FINISHES: Record<
+  WeaponFinish,
+  { body: number; accent: number; hardware: number; metalness: number; roughness: number }
+> = {
+  obsidian: { body: 0x181a1f, accent: 0x262930, hardware: 0x5d636b, metalness: 0.85, roughness: 0.42 },
+  coyote: { body: 0x23262b, accent: 0x7c6b53, hardware: 0x8a8479, metalness: 0.72, roughness: 0.48 },
+  arctic: { body: 0xbac2cc, accent: 0x8a939e, hardware: 0x9aa3ad, metalness: 0.55, roughness: 0.42 },
+  crimson: { body: 0x28191c, accent: 0x8b232a, hardware: 0x7c6a6c, metalness: 0.65, roughness: 0.4 },
+  gold: { body: 0x22201b, accent: 0xc29336, hardware: 0x9a8a63, metalness: 0.92, roughness: 0.26 },
 };
 
 export function tintWeapon(rifle: Rifle, finish: WeaponFinish) {
@@ -865,6 +868,12 @@ export function tintWeapon(rifle: Rifle, finish: WeaponFinish) {
         s.color.setHex(f.accent);
         s.metalness = f.metalness * 0.65;
         s.roughness = f.roughness;
+      } else if (s.name === "WeaponHardware") {
+        // rails, pins and controls: keep them metal, but let them follow the finish instead of
+        // always reading as bright chrome (which made every NPC rifle look like a toy)
+        s.color.setHex(f.hardware);
+        s.metalness = f.metalness;
+        s.roughness = Math.max(0.22, f.roughness * 0.9);
       }
     }
   });

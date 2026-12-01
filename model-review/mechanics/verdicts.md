@@ -104,3 +104,20 @@ Two consequences for this file:
   the threat ladder is no longer something you can outrun;
 * hold progress is deliberately not part of a checkpoint, so a retry after dying mid-hold starts the
   clock again (see `mission-checkpoints.md` §5 for the same reasoning applied to the world state).
+
+## 7. NPC presentation kit (2026-11 pass)
+
+Written up in `npc-graphics.md` (figures `npc-before.png` / `npc-after.png` / `npc-squad.png` /
+`npc-boss.png`; probes `test/npc-kit-probe.html`, `test/npc-enemy-probe.html`,
+`test/npc-studio.html`). Every Rocketbox NPC now wears a procedural kit — plate carrier, headwear,
+shades, earpiece, faction armband, kneepads, drop-leg holster, pack — plus per-NPC height, girth and skin
+variation seeded from the spawn. Rifle hardware follows the finish instead of staying chrome, and the
+Rocketbox path no longer draws the player's out-of-place holster and headset cups.
+
+Two consequences for this file:
+
+* silhouettes now carry gameplay information: a heavy reads as armoured from across a room (shoulder
+  plates, heavier carrier, wider stance) and a faction's accent colour is on the arm of every guard, so
+  you can tell a syndicate detail from your own ally before the first shot;
+* the same guard always looks the same, because the wardrobe is a pure function of the spawn seed — a
+  retry no longer reshuffles the faces you already learned.
