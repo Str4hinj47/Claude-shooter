@@ -1,0 +1,102 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <style>
+      html, body { margin: 0; height: 100%; background: #10131a; overflow: hidden; }
+      #tag { position: fixed; left: 8px; top: 8px; color: #fff; font: 13px monospace; z-index: 10; }
+    </style>
+  </head>
+  <body>
+    <div id="tag">loading…</div>
+    <script type="importmap">
+      { "imports": { "three": "/node_modules/three/build/three.module.js", "three/addons/": "/node_modules/three/examples/jsm/" } }
+    </script>
+    <script type="module">
+      import * as THREE from "three";
+      import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+      import { DRACOLoader } from "three/addons/loaders/DRACOLoader.js";
+      import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
+
+      const q = new URLSearchParams(location.search);
+      const names = (q.get("models") || "golf,mercedes,rangerover,challenger").split(",");
+      const dist = Number(q.get("dist") || 9);
+
+      const renderer = new THREE.WebGLRenderer({ antialias: true });
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.setPixelRatio(1);
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 1.15;
+      renderer.shadowMap.enabled = q.get("shadows") !== "0";
+      document.body.appendChild(renderer.domElement);
+
+      const scene = new THREE.Scene();
+      scene.background = new THREE.Color(0x6a7280);
+      scene.add(new THREE.HemisphereLight(0xcfe0ff, 0x404040, 1.6));
+      const sun = new THREE.DirectionalLight(0xfff4e6, 3.0);
+      sun.position.set(9, 14, 6);
+      sun.castShadow = true;
+      sun.shadow.mapSize.set(2048, 2048);
+      sun.shadow.bias = -0.0006;
+      sun.shadow.normalBias = 0.03;
+      const sc = sun.shadow.camera;
+      sc.left = -22; sc.right = 22; sc.top = 16; sc.bottom = -10; sc.near = 1; sc.far = 70;
+      scene.add(sun);
+
+      const ground = new THREE.Mesh(
+        new THREE.PlaneGeometry(400, 400),
+        new THREE.MeshStandardMaterial({ color: 0x4a4f57, roughness: 0.9 })
+      );
+      ground.rotation.x = -Math.PI / 2;
+      ground.receiveShadow = true;
+      scene.add(ground);
+
+      const loader = new GLTFLoader();
+      const draco = new DRACOLoader();
+      draco.setDecoderPath("/draco/");
+      loader.setDRACOLoader(draco);
+      loader.setMeshoptDecoder(MeshoptDecoder);
+      await MeshoptDecoder.ready;
+      const load = (u) => new Promise((res, rej) => loader.load(u, res, undefined, rej));
+
+      const tag = document.getElementById("tag");
+      const report = [];
+      const step = 5.8;
+      let x = -((names.length - 1) * step) / 2;
+      for (const name of names) {
+        let gltf;
+        try {
+          gltf = await load(`/models/${name}.glb`);
+        } catch (e) {
+          report.push(`${name}: FAILED(${String((e && e.message) || e).slice(0, 40)})`);
+          continue;
+        }
+        const root = gltf.scene;
+        const box = new THREE.Box3().setFromObject(root);
+        const size = box.getSize(new THREE.Vector3());
+        if (size.z > size.x) root.rotation.y = Math.PI / 2;
+        root.updateMatrixWorld(true);
+        const box2 = new THREE.Box3().setFromObject(root);
+        root.position.set(x - (box2.min.x + box2.max.x) / 2, -box2.min.y, 0);
+        root.traverse((o) => {
+          if (o.isMesh) {
+            o.castShadow = true;
+            o.receiveShadow = true;
+            o.frustumCulled = false;
+          }
+        });
+        scene.add(root);
+        report.push(`${name}: L${Math.max(size.x, size.z).toFixed(2)} W${Math.min(size.x, size.z).toFixed(2)} H${size.y.toFixed(2)}`);
+        x += step;
+      }
+
+      const camera = new THREE.PerspectiveCamera(34, window.innerWidth / window.innerHeight, 0.1, 400);
+      const width = names.length * step;
+      camera.position.set(0, 2.3, width * 0.62 + dist);
+      camera.lookAt(0, 0.75, 0);
+      tag.textContent = report.join("  |  ");
+      renderer.render(scene, camera);
+      window.__ready = true;
+    </script>
+  </body>
+</html>

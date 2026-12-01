@@ -39,7 +39,33 @@ sheets `model-review/cars/*.png`. All fixes are in-engine (shader + loader + mat
   authored livery colours for the branded vehicles (firetruck red, ambulance white, van off-white).
 - Chase camera and garage orbit scale with vehicle bulk, so trucks/aircraft are no longer cropped.
 
+## Kerbside / traffic bodies (2026-12-01 sweep)
+
+The old per-id GLBs were reviewed from raw geometry, not from a lit chase shot, using
+`test/model-probe.mjs` (renders any list of `public/models/*.glb` in one row, 1400x720):
+
+```
+node test/model-probe.mjs "golf,rangerover,kraz,mercedes,challenger" test/shots/fleet.png   # dev server on :5173
+```
+
+- `model-review/cars/parked_fleet_before.png` — the eight ids traffic used to spawn:
+  compact, hatch, crossover, taxi, police_cruiser (smooth but cartoon-simple) plus
+  **van, delivery, garbage_truck, firetruck: ~1.2k-tri Kenney slabs with cylinder wheels,
+  authored at 2.7-3.5 m** so they were also half the length of a real car.
+- `model-review/cars/parked_fleet_after.png` — the bodies those ids spawn now:
+  golf 4.15 m, rangerover 4.96 m, kraz 8.00 m, mercedes 5.25 m, challenger 5.03 m.
+
+Mapping lives in `MODEL_SOURCE` (`src/game/vehicles/ModelLibrary.ts`); each id keeps its own
+paint, spawn weight and `NPC_SPECS` physics, and `preparedScene()` parses each GLB once so
+shared bodies cost no extra VRAM. Taxis get a procedural roof sign
+(`attachTaxiRoofSign`) so they stay readable on the Mercedes body.
+
+Note: the cross-hatch that appears on a light car in a naive probe render is shadow acne from
+the probe's own light rig, not the model — `sun.shadow.bias = -0.0006`, `normalBias = 0.03`.
+
 ## Outstanding (needs source assets, not shaders)
-- Police cruiser body geometry (faceted, low-poly).
-- Real livery/decal textures for ambulance, firetruck, delivery van (their GLBs ship atlas images
-  with no UVs, so nothing can be mapped).
+- ~~Police cruiser body geometry~~ — resolved: `police_cruiser` now renders the challenger body,
+  and the procedural lightbar is re-attached at the new roof height.
+- ~~Delivery van body~~ — resolved: `delivery`/`garbage_truck` now render the kraz heavy-truck body.
+- Real livery/decal textures for ambulance and firetruck (their GLBs ship atlas images with no UVs,
+  so nothing can be mapped). Firetruck has no spawn weight today, so it is never seen.

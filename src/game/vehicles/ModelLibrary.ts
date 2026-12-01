@@ -38,6 +38,12 @@ const MODEL_SOURCE: Partial<Record<TrafficId, TrafficId>> = {
   crossover: "rangerover",
   taxi: "mercedes",
   police_cruiser: "challenger",
+  // Utility vans / box trucks were the worst offenders: ~1.2k triangle slabs with
+  // cylinder wheels, authored at 2.7-3.5 m so they also read as toy cars next to
+  // the pedestrian height. Borrow full-size bodies instead.
+  van: "rangerover",
+  delivery: "kraz",
+  garbage_truck: "kraz",
 };
 
 function sourceFor(id: TrafficId): TrafficId {

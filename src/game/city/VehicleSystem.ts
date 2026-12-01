@@ -101,6 +101,8 @@ export interface DriveableVehicle {
   isPolice?: boolean;
   sirenOn?: boolean;
   lightbar?: { red: THREE.Mesh; blue: THREE.Mesh; matR: THREE.MeshStandardMaterial; matB: THREE.MeshStandardMaterial } | null;
+  /** Taxi roof sign; taxis share the Mercedes body, so the id keeps its identity here. */
+  taxiSign?: THREE.Object3D | null;
   vy?: number;
   airborne?: boolean;
   lastGroundY?: number;
@@ -687,6 +689,32 @@ export class WestgateVehicleManager {
     if (v.isPolice && !v.lightbar) {
       this.attachPoliceLightbar(v);
     }
+    if (v.modelId === "taxi" && !v.taxiSign) {
+      this.attachTaxiRoofSign(v);
+    }
+  }
+
+  /**
+   * Traffic taxis used to be their own low-poly GLB. They now borrow the detailed
+   * Mercedes saloon, so the roof sign is what keeps a taxi readable as a taxi.
+   */
+  attachTaxiRoofSign(v: DriveableVehicle): void {
+    const housingMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.5, metalness: 0.05 });
+    const lampMat = new THREE.MeshStandardMaterial({
+      color: 0xfff6d0,
+      emissive: 0xffd66b,
+      emissiveIntensity: 0.55,
+      roughness: 0.35,
+    });
+    const sign = new THREE.Group();
+    sign.userData.isTaxiSign = true;
+    sign.position.set(0, v.height + 0.055, 0.05);
+    const base = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.16, 0.2), housingMat);
+    const lamp = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.09, 0.21), lampMat);
+    lamp.position.y = 0.005;
+    sign.add(base, lamp);
+    v.group.add(sign);
+    v.taxiSign = sign;
   }
 
   attachPoliceLightbar(v: DriveableVehicle): void {
