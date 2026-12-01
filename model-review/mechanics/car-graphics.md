@@ -109,6 +109,14 @@ police_cruiser and sedan.
 Regression suite re-run unchanged: cpprobe, dirprobe, hazprobe, holdprobe, holdtest, bootcheck — all
 clean (see the commit message).
 
+## Ingesting a hand-authored asset
+
+`police_cruiser` now renders a dedicated pursuit cruiser converted from an OBJ source. The only thing
+the pipeline asks of such an asset is the material contract: name every material `paint__…`,
+`glass__…`, `headlight__…`, `detail__…`, `wheel__…` and the normalisation, wheel rigging, lamp wiring,
+reflection probe and tuning all apply without further code. The conversion itself (Z-up → Y-up facing,
+scale, texture atlas → JPEG, `obj2gltf`) is written up in `model-review/cars/verdicts.md`.
+
 ## Known limits
 
 * **Shut lines / panel gaps** are geometry, not shading: each body is one paint mesh, so there are no

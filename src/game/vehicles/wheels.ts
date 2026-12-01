@@ -1,17 +1,17 @@
 import * as THREE from "three";
-import type { TrafficId } from "./catalog";
 
-function isQuaterniusNpc(id: TrafficId): boolean {
+function isQuaterniusNpc(id: string): boolean {
   return id === "compact" || id === "hatch" || id === "crossover" || id === "taxi" || id === "police_cruiser";
 }
 
-function isKenneyNpc(id: TrafficId): boolean {
+function isKenneyNpc(id: string): boolean {
   return id === "van" || id === "delivery" || id === "garbage_truck" || id === "ambulance" || id === "firetruck";
 }
 
-function rotates(id: TrafficId, mesh: THREE.Mesh): boolean {
+function rotates(id: string, mesh: THREE.Mesh): boolean {
   if (Array.isArray(mesh.material)) return false;
   const name = mesh.material.name;
+  if (/^wheel__police/i.test(name)) return true;
   if (id === "golf") return /^(tire__New-Tyre|rim__Alloys|brake__Brake-discs|other__Wheel-nuts)$/.test(name);
   if (id === "mercedes") return /^(tire__W222 - Wheel|rim__W222 - Rims(?:#2)?|brake__W222_Disc)$/.test(name);
   if (id === "audi") return /^(tire__tire\.001|rim__RIM BRIGHT|rim__RIM DARK|carbon__carbon disk brake)$/.test(name);
@@ -44,7 +44,7 @@ function rotates(id: TrafficId, mesh: THREE.Mesh): boolean {
   return false;
 }
 
-export function rigWheels(root: THREE.Group, id: TrafficId): void {
+export function rigWheels(root: THREE.Group, id: string): void {
   root.updateMatrixWorld(true);
   const meshes: THREE.Mesh[] = [];
   root.traverse((o) => {
@@ -81,7 +81,9 @@ export function rigWheels(root: THREE.Group, id: TrafficId): void {
   } else {
     const bounds = Array.from({ length: 4 }, () => new THREE.Box3().makeEmpty());
     for (const mesh of meshes) {
-      if (Array.isArray(mesh.material) || !mesh.material.name.startsWith("tire__")) continue;
+      // Most assets tag rubber as tire__; the converted pursuit cruiser keeps tyre, steel wheel and
+      // disc in one hand-named wheel__ atlas.
+      if (Array.isArray(mesh.material) || !/^(tire|wheel)__/.test(mesh.material.name)) continue;
       const pos = mesh.geometry.getAttribute("position");
       if (!pos) continue;
       for (let i = 0; i < pos.count; i++) {

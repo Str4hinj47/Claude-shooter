@@ -33,12 +33,14 @@ const FERRARI_SKEW = 0;
  * borrow a detailed model instead: the body is a real car mesh, and the id only
  * keeps its own paint, physics spec and spawn weighting.
  */
-const MODEL_SOURCE: Partial<Record<TrafficId, TrafficId>> = {
+const MODEL_SOURCE: Partial<Record<TrafficId, string>> = {
   compact: "golf",
   hatch: "golf",
   crossover: "rangerover",
   taxi: "mercedes",
-  police_cruiser: "challenger",
+  // Dedicated pursuit cruiser asset (OBJ/FBX source converted to glTF): sheriff livery, its own
+  // lightbar, steel wheels and brake discs, 4.69 m long at real scale.
+  police_cruiser: "police_car",
   // Utility vans / box trucks were the worst offenders: ~1.2k triangle slabs with
   // cylinder wheels, authored at 2.7-3.5 m so they also read as toy cars next to
   // the pedestrian height. Borrow full-size bodies instead.
@@ -47,10 +49,11 @@ const MODEL_SOURCE: Partial<Record<TrafficId, TrafficId>> = {
   garbage_truck: "kraz",
 };
 
-function sourceFor(id: TrafficId): TrafficId {
+function sourceFor(id: TrafficId): string {
   return MODEL_SOURCE[id] ?? id;
 }
-const ORIENTATION: Record<TrafficId, number> = {
+const ORIENTATION: Record<string, number> = {
+  police_car: 0,
   golf: 0,
   mercedes: 0,
   audi: Math.PI,
@@ -75,7 +78,33 @@ const ORIENTATION: Record<TrafficId, number> = {
   kraz: 0,
 };
 
-function prepareNpcModel(scene: THREE.Group, id: TrafficId): void {
+function prepareNpcModel(scene: THREE.Group, id: string): void {
+  if (id === "police_car") {
+    // Converted OBJ asset: seven authored materials, one per UV atlas region.
+    const POLICE_MATERIALS: Record<string, string> = {
+      Textures_Body_1: "paint__police",
+      Textures_Body_2: "detail__police_tint",
+      Glass: "glass__police",
+      Texture_inside: "detail__police_inside",
+      Texture_lights_on: "headlight__police_lights",
+      Glass_Light: "headlight__police_cover",
+      Textures_wheel: "wheel__police",
+    };
+    scene.traverse((o) => {
+      const mesh = o as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      mats.forEach((m, i) => {
+        const renamed = POLICE_MATERIALS[m.name];
+        if (!renamed) return;
+        const cloned = m.clone();
+        cloned.name = mats.length > 1 ? `${renamed}_${i}` : renamed;
+        if (Array.isArray(mesh.material)) mesh.material[i] = cloned;
+        else mesh.material = cloned;
+      });
+    });
+    return;
+  }
   if (id === "sedan" || id === "offroad") {
     scene.traverse((o) => {
       const mesh = o as THREE.Mesh;
@@ -112,9 +141,10 @@ function prepareNpcModel(scene: THREE.Group, id: TrafficId): void {
   if (id === "compact") scene.scale.set(1, 1.18, 1);
   else if (id === "hatch") scene.scale.setScalar(1.1);
   else if (id === "taxi") scene.scale.set(1, 1.12, 1);
-  else if (id === "police_cruiser") scene.scale.setScalar(1.14);
 
-  if (id === "compact" || id === "hatch" || id === "crossover" || id === "taxi" || id === "police_cruiser") {
+  // (police_cruiser is absent here on purpose: it now renders its own pursuit-cruiser asset whose
+  // materials are mapped by the police_car branch above.)
+  if (id === "compact" || id === "hatch" || id === "crossover" || id === "taxi") {
     scene.traverse((o) => {
       const mesh = o as THREE.Mesh;
       if (!mesh.isMesh || Array.isArray(mesh.material)) return;
@@ -127,7 +157,7 @@ function prepareNpcModel(scene: THREE.Group, id: TrafficId): void {
       else if (n === "TailLights") cloned.name = `taillight__${id}`;
       else if (n === "Black") cloned.name = `tire__${id}`;
       else if (n === "Grey" || n === "Material007") cloned.name = `trim__${id}`;
-      else if ((n === "Blue" || n === "LightBlue" || n === "White") && id !== "police_cruiser") {
+      else if (n === "Blue" || n === "LightBlue" || n === "White") {
         cloned.name = `paint__${id}`;
       } else {
         cloned.name = `trim__${id}_livery`;
@@ -137,7 +167,7 @@ function prepareNpcModel(scene: THREE.Group, id: TrafficId): void {
     return;
   }
 
-  const kenneyScale: Partial<Record<TrafficId, number>> = {
+  const kenneyScale: Record<string, number> = {
     van: 1.55,
     delivery: 1.65,
     firetruck: 1.85,
@@ -305,7 +335,7 @@ function getAutoDetailMaps(): AutoDetailMaps {
   return cachedAutoMaps;
 }
 
-function tuneAutomotiveMaterial(orig: THREE.Material, id: TrafficId): THREE.Material {
+function tuneAutomotiveMaterial(orig: THREE.Material, id: string): THREE.Material {
   const std = orig as THREE.MeshStandardMaterial;
   const maps = getAutoDetailMaps();
   const name = orig.name || "";
@@ -384,6 +414,17 @@ function tuneAutomotiveMaterial(orig: THREE.Material, id: TrafficId): THREE.Mate
         envMapIntensity: 2.0,
       });
       return glassCover;
+    } else if (/_lights/.test(name) && std.map) {
+      // One atlas holds the lightbar segments, headlight lenses and tail bars. The bright texels
+      // are the lamp signature, so drive emissive from the same map and let vehicleLights fade it
+      // in with darkness.
+      std.emissive = new THREE.Color(0xffffff);
+      std.emissiveMap = std.map;
+      std.emissiveIntensity = 0.03;
+      std.metalness = 0.2;
+      std.roughness = 0.34;
+      std.envMapIntensity = 1.2;
+      std.needsUpdate = true;
     } else if (name === "headlight__police_beacon_blue") {
       std.color.setHex(0x2563eb);
       std.emissive = new THREE.Color(0x3b82f6);
@@ -438,6 +479,18 @@ function tuneAutomotiveMaterial(orig: THREE.Material, id: TrafficId): THREE.Mate
     } else {
       std.envMapIntensity = 1.1;
     }
+  } else if (name.startsWith("detail__")) {
+    // Baked detail atlas from the pursuit-cruiser source (tinted glass, lenses, grille, plate).
+    const inside = /inside/i.test(name);
+    std.metalness = inside ? 0.04 : 0.42;
+    std.roughness = inside ? 0.72 : 0.3;
+    std.envMapIntensity = inside ? 0.45 : 1.35;
+  } else if (name.startsWith("wheel__")) {
+    // Tyre, steel wheel and brake disc share one atlas; keep the bake and give it a light sheen
+    // so it does not read as flat rubber.
+    std.metalness = 0.32;
+    std.roughness = 0.52;
+    std.envMapIntensity = 0.8;
   } else if (name.startsWith("rim__")) {
     std.metalness = 0.92;
     std.roughness = 0.24;
@@ -670,7 +723,7 @@ function exposeMustangValanceSignals(root: THREE.Group) {
   lenses.position.z -= 0.1;
 }
 
-const LOW_POLY_SUBDIVIDE_VEHICLES = new Set<TrafficId>([
+const LOW_POLY_SUBDIVIDE_VEHICLES = new Set<string>([
   "compact",
   "hatch",
   "crossover",
@@ -683,13 +736,13 @@ const LOW_POLY_SUBDIVIDE_VEHICLES = new Set<TrafficId>([
   "firetruck",
 ]);
 
-function upgradeVehicleMeshResolution(mesh: THREE.Mesh, id: TrafficId): void {
+function upgradeVehicleMeshResolution(mesh: THREE.Mesh, id: string): void {
   let geo = mesh.geometry;
   if (!geo?.attributes?.position) return;
 
   const triCount = geo.index ? geo.index.count / 3 : geo.attributes.position.count / 3;
   const matName = Array.isArray(mesh.material) ? (mesh.material[0]?.name ?? "") : (mesh.material?.name ?? "");
-  const isWheel = /wheel|tire|rim/i.test(mesh.name) || /^(tire|rim)__/i.test(matName);
+  const isWheel = /wheel|tire|rim/i.test(mesh.name) || /^(tire|rim|wheel)__/i.test(matName);
   const shouldSubdivide =
     (LOW_POLY_SUBDIVIDE_VEHICLES.has(id) && triCount > 0 && triCount <= 6000) ||
     (isWheel && triCount > 0 && triCount <= 1200);
@@ -799,9 +852,9 @@ export class ModelLibrary {
     return this.models.get(id) ?? null;
   }
 
-  private preparedScenes = new Map<TrafficId, Promise<THREE.Group>>();
+  private preparedScenes = new Map<string, Promise<THREE.Group>>();
 
-  private preparedScene(src: TrafficId): Promise<THREE.Group> {
+  private preparedScene(src: string): Promise<THREE.Group> {
     const cached = this.preparedScenes.get(src);
     if (cached) return cached;
     const base = (import.meta as unknown as { env?: { BASE_URL?: string } }).env?.BASE_URL ?? "/";
@@ -810,7 +863,7 @@ export class ModelLibrary {
       const scene = gltf.scene;
       scene.name = src;
       prepareNpcModel(scene, src);
-      scene.rotation.y = ORIENTATION[src];
+      scene.rotation.y = ORIENTATION[src] ?? 0;
       scene.updateMatrixWorld(true);
       return scene;
     })();

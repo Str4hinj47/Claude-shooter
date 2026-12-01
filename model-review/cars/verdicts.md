@@ -85,3 +85,61 @@ Evidence: `model-review/mechanics/car-graphics.md`, figures `car-before-after.pn
 
 Still needs authoring, not shading: door shut lines / panel gaps (one paint mesh per body), badges,
 wipers, and the Audi front track sitting flush with the widest body point.
+
+## Pursuit cruiser asset (2026-11-28)
+
+The `police_cruiser` id used to render the challenger body with a procedural lightbar glued on top, so
+patrol cars read as a green muscle car with a siren. It now renders a dedicated pursuit cruiser
+(`public/models/police_car.glb`) converted from the user's `Police_Car_8` source.
+
+| | |
+| --- | --- |
+| Source | OBJ + MTL + BMP textures (plus FBX/.max), 3ds Max export, Z-up, 143 model units long |
+| Output | `public/models/police_car.glb`, 2.1 MB, 23.6k triangles, 5 JPEG atlases, 10 nodes |
+| Scale | ×0.0327 → **4.69 m long, 1.90 m wide, 1.53 m tall**, wheelbase 2.75 m (matches `NPC_SPECS.police_cruiser`) |
+| Facing | rotated 180° about Y during conversion so the nose points at −Z like the rest of the fleet |
+
+Conversion recipe (tooling is not a repo dependency):
+
+```bash
+# 1. textures: BMP -> JPEG, body atlas down to 2048
+convert "Textures Body 1.bmp" -resize 2048x2048 -quality 90 body1.jpg   # …and the other five
+# 2. transform + smooth normals + emit a clean MTL that points at the JPEGs
+#    (180° about Y, scale 0.0327, centre on X/Z, sit on Y=0)
+# 3. OBJ -> glTF
+npx obj2gltf -i police.obj -o police_car.glb -b
+```
+
+Material contract — the seven authored atlases map onto the same prefixes every other car uses, so
+the whole tuning pass applies unchanged:
+
+| Source material | Pipeline name | Why |
+| --- | --- | --- |
+| `Textures_Body_1` | `paint__police` | sheriff livery body panels |
+| `Textures_Body_2` | `detail__police_tint` | tinted glass, lenses, grille, plate region |
+| `Glass` | `glass__police` | real glazing, see-through |
+| `Texture_inside` | `detail__police_inside` | cabin |
+| `Texture_lights_on` | `headlight__police_lights` | light atlas — also used as the **emissive map**, so the lightbar, grille LEDs and lenses light up with darkness |
+| `Glass_Light` | `headlight__police_cover` | lamp lens cover |
+| `Textures_wheel` | `wheel__police` | tyre + steel wheel + brake disc in one atlas |
+
+Fixes needed to make it behave like a fleet car:
+
+* `MODEL_SOURCE` values are now plain asset names (`police_cruiser → "police_car"`), because the
+  converted asset is not itself a traffic id. `ORIENTATION`, `prepareNpcModel`, `tuneAutomotiveMaterial`,
+  `upgradeVehicleMeshResolution` and `rigWheels` take the source name.
+* `rigWheels` only recognised rubber tagged `tire__`; the cruiser's hand-named `wheel__` atlas left the
+  car with **no wheel pivots at all** (no spin, no steering). Tyre detection is now `^(tire|wheel)__`.
+  Result: four pivots at ±0.70 m track, 0.336 m radius, 2.75 m wheelbase.
+* The converted asset keeps its own roof lightbar, so the procedural bar in `attachPoliceLightbar`
+  sits directly on top of it — the flashing red/blue boxes are what make a cruiser readable at
+  distance, so the overlap is deliberate and lines up within a few centimetres.
+
+Figures: `police-cruiser-before-after.png` (challenger body vs new asset, same camera),
+`police-cruiser-day.png`, `police-cruiser-front.png`, `police-cruiser-night.png` (lightbar and lens
+emissive with the atlas).
+
+Known limits: every lamp (headlight, tail bar, lightbar, grille LEDs) shares one atlas material, so
+braking has no separate tail-lamp material — the game's rear lamp glow sprites are what brighten under
+braking. Front/rear plates are baked into the detail atlas (`211-M138 PURSUIT`), not separate plate
+quads.
