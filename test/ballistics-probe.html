@@ -1,0 +1,213 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Ballistics probe — drop, travel time, penetration, ricochet</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #080b10; overflow: hidden; }
+      canvas { display: block; }
+      #tag { position: fixed; left: 14px; top: 10px; color: #e5e7eb; font: 12px/1.5 monospace; z-index: 10; white-space: pre; }
+    </style>
+  </head>
+  <body>
+    <div id="tag">loading…</div>
+    <canvas id="c"></canvas>
+    <script type="importmap">
+      { "imports": { "three": "/node_modules/three/build/three.module.js", "three/addons/": "/node_modules/three/examples/jsm/" } }
+    </script>
+    <script type="module">
+      import * as THREE from "three";
+      import { BallisticsSystem } from "/src/game/combat/Ballistics.ts";
+
+      // ---- minimal collision world: flat pavement, a wall at 160 m, a plank at 20 m (off lane)
+      const scene = new THREE.Scene();
+      const items = [];
+      const add = (obj, surface) => {
+        obj.userData.surface = surface;
+        items.push(obj);
+        scene.add(obj);
+      };
+      const ground = new THREE.Mesh(new THREE.PlaneGeometry(400, 600), new THREE.MeshBasicMaterial());
+      ground.rotation.x = -Math.PI / 2;
+      ground.position.set(0, 0, 100);
+      add(ground, "concrete");
+      const wall = new THREE.Mesh(new THREE.BoxGeometry(60, 20, 0.4), new THREE.MeshBasicMaterial());
+      wall.position.set(0, 10, 160);
+      add(wall, "concrete");
+      const plank = new THREE.Mesh(new THREE.BoxGeometry(3, 2.4, 0.04), new THREE.MeshBasicMaterial());
+      plank.position.set(-12, 1.4, 20);
+      add(plank, "wood");
+      scene.updateMatrixWorld(true);
+
+      const raycaster = new THREE.Raycaster();
+      const cast = (from, to, ignore) => {
+        const seg = to.clone().sub(from);
+        const far = seg.length();
+        if (far < 1e-5) return null;
+        seg.divideScalar(far);
+        raycaster.set(from, seg);
+        raycaster.far = far;
+        const hits = raycaster.intersectObjects(items, false);
+        for (const h of hits) {
+          if (ignore && ignore.has(h.object)) continue;
+          const n = h.face ? h.face.normal.clone().transformDirection(h.object.matrixWorld) : new THREE.Vector3(0, 1, 0);
+          return { point: h.point.clone(), normal: n, object: h.object, surface: h.object.userData.surface, distance: h.distance };
+        }
+        return null;
+      };
+
+      function runShot(opts) {
+        const sys = new BallisticsSystem();
+        const path = [opts.from.clone()];
+        const events = [];
+        const dt = 1 / 120;
+        let t = 0;
+        const target = new THREE.Vector3(opts.targetX ?? 0, opts.aimY ?? 1.5, opts.range);
+        sys.fire({
+          from: opts.from.clone(),
+          dir: target.clone().sub(opts.from).normalize(),
+          speed: opts.speed,
+          damage: opts.damage ?? 34,
+          drag: opts.drag,
+          pierce: opts.pierce ?? 1,
+          onHit: (hit) => events.push({ kind: "hit", t: +t.toFixed(4), distance: +hit.distance.toFixed(1), speed: +hit.speed.toFixed(0), energy: +hit.energy.toFixed(3), damage: +hit.damage.toFixed(1), surface: hit.surface, y: +hit.point.y.toFixed(3) }),
+          onExit: (hit) => events.push({ kind: "exit", t: +t.toFixed(4), distance: +hit.distance.toFixed(1), speed: +hit.speed.toFixed(0), surface: hit.surface }),
+          onRicochet: (hit) => events.push({ kind: "ricochet", t: +t.toFixed(4), distance: +hit.distance.toFixed(1), speed: +hit.speed.toFixed(0), surface: hit.surface }),
+          onSegment: (a, b) => { path.push(b.clone()); },
+        });
+        while (sys.active && t < 3.5) {
+          sys.update(dt, cast);
+          t += dt;
+        }
+        return { events, path, stats: sys.stats, timeToHit: events.find((e) => e.kind === "hit")?.t ?? null };
+      }
+
+      const rifle = runShot({ from: new THREE.Vector3(0, 1.5, 0), speed: 880, drag: 0.0003, pierce: 2, range: 160 });
+      const pistol = runShot({ from: new THREE.Vector3(0, 1.5, 0), speed: 330, drag: 0.0016, pierce: 1, range: 160 });
+      const throughPlank = runShot({ from: new THREE.Vector3(-12, 1.4, -8), speed: 880, drag: 0.0003, pierce: 2, aimY: 1.4, targetX: -12, range: 160 });
+      // grazing pavement impact: wall pulled out of the lane so the round can skip
+      const saved = items.slice();
+      items.length = 0;
+      items.push(ground);
+      const ric = runShot({ from: new THREE.Vector3(0, 0.42, 0), speed: 880, drag: 0.0003, pierce: 2, aimY: 0.42, range: 300 });
+      items.length = 0;
+      items.push(...saved);
+
+      const hitOf = (r) => r.events.find((e) => e.kind === "hit");
+      const rifleHit = hitOf(rifle);
+      const pistolHit = hitOf(pistol);
+
+      // ---------------- diagram ----------------
+      const cv = document.getElementById("c");
+      const dpr = 1;
+      cv.width = window.innerWidth * dpr;
+      cv.height = window.innerHeight * dpr;
+      const g = cv.getContext("2d");
+      const W = cv.width;
+      const H = cv.height;
+      g.fillStyle = "#080b10";
+      g.fillRect(0, 0, W, H);
+
+      const padL = 90;
+      const padR = 60;
+      const padT = 188;
+      const padB = 90;
+      const plotW = W - padL - padR;
+      const plotH = H - padT - padB;
+      const maxDist = 165;
+      const maxDrop = 1.7; // metres below the reticle line that the plot shows
+      // world → screen: x along the range, y is drop below the aim line
+      const px = (d) => padL + (d / maxDist) * plotW;
+      const py = (drop) => padT + (drop / maxDrop) * plotH;
+
+      // grid
+      g.strokeStyle = "rgba(148,163,184,0.16)";
+      g.fillStyle = "rgba(148,163,184,0.75)";
+      g.lineWidth = 1;
+      g.font = "12px monospace";
+      for (let d = 0; d <= 160; d += 20) {
+        g.beginPath();
+        g.moveTo(px(d), padT - 10);
+        g.lineTo(px(d), padT + plotH);
+        g.stroke();
+        g.fillText(`${d} m`, px(d) - 12, padT + plotH + 20);
+      }
+      for (let dr = 0; dr <= 1.6; dr += 0.2) {
+        g.beginPath();
+        g.moveTo(padL, py(dr));
+        g.lineTo(padL + plotW, py(dr));
+        g.stroke();
+        g.fillText(`${dr.toFixed(1)} m`, 24, py(dr) + 4);
+      }
+      g.fillStyle = "rgba(226,232,240,0.9)";
+      g.font = "13px monospace";
+      g.fillText("drop below the reticle  (m)", 24, padT - 22);
+
+      // reticle line
+      g.strokeStyle = "#4ade80";
+      g.lineWidth = 2;
+      g.beginPath();
+      g.moveTo(px(0), py(0));
+      g.lineTo(px(maxDist), py(0));
+      g.stroke();
+
+      // trajectories (drop = muzzle y - path y)
+      const drawArc = (path, color, width) => {
+        g.strokeStyle = color;
+        g.lineWidth = width;
+        g.beginPath();
+        let started = false;
+        for (const p of path) {
+          const d = p.z;
+          if (d < 0 || d > maxDist) continue;
+          const drop = 1.5 - p.y;
+          if (!started) {
+            g.moveTo(px(d), py(drop));
+            started = true;
+          } else g.lineTo(px(d), py(drop));
+        }
+        g.stroke();
+      };
+      drawArc(rifle.path, "#fbbf24", 2.5);
+      drawArc(pistol.path, "#fb7185", 2.5);
+
+      // impact markers
+      const mark = (d, drop, color, label) => {
+        g.fillStyle = color;
+        g.beginPath();
+        g.arc(px(d), py(drop), 5, 0, Math.PI * 2);
+        g.fill();
+        g.font = "12px monospace";
+        g.fillText(label, px(d) - 26, py(drop) - 12);
+      };
+      if (rifleHit) mark(rifleHit.distance, 1.5 - rifleHit.y, "#fbbf24", "5.56");
+      if (pistolHit) mark(pistolHit.distance, 1.5 - pistolHit.y, "#fb7185", "9 mm");
+
+      // header
+      g.fillStyle = "#e2e8f0";
+      g.font = "bold 16px monospace";
+      g.fillText("SMALL ARMS BALLISTICS — real projectile flight, gravity drop, quadratic drag", 24, 34);
+      g.font = "12px monospace";
+      g.fillStyle = "#fbbf24";
+      g.fillText(`carbine 880 m/s @160 m → t ${rifle.timeToHit}s · drop ${(1.5 - rifleHit.y).toFixed(2)} m · ${rifleHit.speed} m/s · dmg ${rifleHit.damage}/34`, 24, 60);
+      g.fillStyle = "#fb7185";
+      g.fillText(`pistol  330 m/s @160 m → t ${pistol.timeToHit}s · drop ${(1.5 - pistolHit.y).toFixed(2)} m · ${pistolHit.speed} m/s · dmg ${pistolHit.damage}/34`, 24, 80);
+      const plankExit = throughPlank.events.find((e) => e.kind === "exit");
+      const plankHit = throughPlank.events.find((e) => e.kind === "hit");
+      g.fillStyle = "#7dd3fc";
+      g.fillText(`plank at 28 m → punched through at ${plankExit.speed} m/s, exits and still kills at ${plankHit.distance} m (${plankHit.damage} dmg)`, 24, 100);
+      const ricE = ric.events.find((e) => e.kind === "ricochet");
+      g.fillStyle = "#a5f3fc";
+      g.fillText(`pavement at a grazing ${(Math.atan2(0.42, ricE.distance) * 57.3).toFixed(1)}° → ricochet at ${ricE.distance} m, ${ricE.speed} m/s`, 24, 120);
+
+      window.__result = {
+        rifle: { hit: rifleHit, timeToHit: rifle.timeToHit },
+        pistol: { hit: pistolHit, timeToHit: pistol.timeToHit },
+        plank: throughPlank.events,
+        ricochet: ric.events,
+      };
+      document.getElementById("tag").textContent = "";
+      window.__ready = true;
+    </script>
+  </body>
+</html>

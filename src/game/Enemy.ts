@@ -32,7 +32,9 @@ export interface CombatHost {
   playerDetectMult?: () => number;
   playerVisionRangeMult?: () => number;
   difficultyScale?: () => { hp: number; damage: number; accuracy: number; vision: number };
-  onPlayerHit: (dmg: number) => void;
+  onPlayerHit: (dmg: number, from?: THREE.Vector3, impact?: THREE.Vector3) => void;
+  /** a round cracked past the player: drives suppression, crack audio and camera flinch */
+  onNearMiss?: (dir: THREE.Vector3, point: THREE.Vector3) => void;
   onPlayerMeleeHit?: (dmg: number, move: MeleeMoveDef, attacker: Fighter) => void;
   onKilled: (e: Fighter, stealth?: boolean) => void;
   onAlert: (e: Fighter) => void;
@@ -841,11 +843,11 @@ export class Fighter {
 
     if (playerHitDist < coverDist) {
       const end = this.tmp4.copy(muzzle).addScaledVector(dir, playerHitDist);
-      this.host.fx.tracer(muzzle, end);
+      this.host.fx.tracer(muzzle, end, this.role === "sniper" ? 840 : 760, 7);
       const [dmin, dmax] = this.mission.enemyDamage;
       const diffDmg = this.host.difficultyScale?.().damage ?? 1;
       const roleDmg = this.role === "sniper" ? 1.28 : this.role === "heavy" ? 1.12 : 1;
-      this.host.onPlayerHit((dmin + Math.random() * (dmax - dmin)) * diffDmg * roleDmg);
+      this.host.onPlayerHit((dmin + Math.random() * (dmax - dmin)) * diffDmg * roleDmg, muzzle.clone(), end.clone());
     } else if (coverHit) {
       this.host.fx.tracer(muzzle, coverHit.point);
       const n = coverHit.face
@@ -854,7 +856,19 @@ export class Fighter {
       this.host.fx.impact(coverHit.point, n, (coverHit.object.userData.kind as "concrete" | "metal" | "dirt") ?? "concrete");
     } else {
       const end = this.tmp4.copy(muzzle).addScaledVector(dir, Math.min(maxRange, baseDist + 14));
-      this.host.fx.tracer(muzzle, end);
+      this.host.fx.tracer(muzzle, end, this.role === "sniper" ? 840 : 760, 7);
+      // It went wide — but how wide? A round snapping past his head is a near miss, and that
+      // is what suppression is made of.
+      if (this.host.playerAlive()) {
+        const pEye = this.host.playerPos(this.tmp2);
+        const toP = this.tmp3.copy(pEye).sub(muzzle);
+        const proj = toP.dot(dir);
+        if (proj > 0.5 && proj < maxRange) {
+          const closest = this.tmp4.copy(muzzle).addScaledVector(dir, proj);
+          const missDist = closest.distanceTo(pEye);
+          if (missDist < 7.5) this.host.onNearMiss?.(dir, closest);
+        }
+      }
     }
   }
 

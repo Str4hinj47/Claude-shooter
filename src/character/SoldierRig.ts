@@ -8,6 +8,7 @@ import { buildEquipment, type EquipmentAlignMap, type SoldierEquipment } from ".
 import { DEFAULT_WEAPON_CONFIGS, type SoldierAppearance, type WeaponCustomConfig } from "../game/progression";
 import { getSuitPreset, type SuitPresetDef } from "../game/characters";
 import { Spring, clamp, damp, dampAngle, easeInOut, lerp, smoothstep, wrapAngle } from "./math";
+import { WoundSet } from "./Wounds";
 import {
   DrawAnimator,
   OrganicMotionNoise,
@@ -773,6 +774,8 @@ export interface RigEvents {
   onDeath?: () => void;
   onEject?: (pos: THREE.Vector3, dir: THREE.Vector3) => void;
   onMeleeSwing?: (move: MeleeMoveDef) => void;
+  /** a drip of blood left the body — world position where it fell from */
+  onBleed?: (pos: THREE.Vector3) => void;
 }
 
 export interface RigInput {
@@ -893,6 +896,13 @@ export class SoldierRig {
   crouchSpeedMult = 1.0;
   walkSpeedMult = 1.0;
   sprintSpeedMult = 1.0;
+  /** 0..1 bleed rate — drives how fast blood runs and drips */
+  bleedLevel = 0;
+  /** 0..1 limp from a leg wound: shortens one stride and skews the hips */
+  legWound = 0;
+  /** whole-body speed multiplier from wounds (1 = uninjured) */
+  woundSlow = 1;
+  private wounds: WoundSet | null = null;
   dodgeBurstMult = 1.0;
   reloadSpeedMult = 1.0;
   sprintAllowed = true;
@@ -1643,6 +1653,10 @@ export class SoldierRig {
   get stridePhase() {
     return this.phase;
   }
+  /** The skinned body graph — used for wound raycasts and effects anchoring. */
+  get bodyObject(): THREE.Object3D | null {
+    return this.model;
+  }
   get isSprinting() {
     return this.sprinting;
   }
@@ -1720,6 +1734,8 @@ export class SoldierRig {
     this.grounded = true;
     this.groundY = pos ? pos.y : 0;
     this.hitT = 0;
+    this.clearWounds();
+    this.landRecoverT = 0;
     this.mag = MAG_SIZE;
     this.reserve = 120;
     this.weaponAttached = true;
@@ -1786,15 +1802,73 @@ export class SoldierRig {
     this.updateProcedural(dt);
     this.updateProps(dt);
     this.tickReload(dt);
+    this.updateWounds(dt);
     this.updateStatus();
   }
 
+  /* ---------------------------------------------------------------- */
+  /*  Battle damage                                                    */
+  /* ---------------------------------------------------------------- */
+
+  /** Nearest handful of bones a bullet wound can stick to. */
+  private woundBones(): THREE.Object3D[] {
+    if (!this.woundBoneList) {
+      const names = [
+        "Hips", "Spine", "Spine1", "Spine2", "Chest",
+        "Head", "Neck",
+        "LeftShoulder", "LeftArm", "LeftForeArm", "RightShoulder", "RightArm", "RightForeArm",
+        "LeftUpLeg", "LeftLeg", "RightUpLeg", "RightLeg",
+      ];
+      const list: THREE.Object3D[] = [];
+      for (const n of names) {
+        const b = this.bones[n];
+        if (b) list.push(b);
+      }
+      this.woundBoneList = list.length ? list : [this.model];
+    }
+    return this.woundBoneList;
+  }
+  private woundBoneList: THREE.Object3D[] | null = null;
+
+  /**
+   * Put a bullet wound where the round actually went in. `worldNormal` is the skin surface it
+   * came through, so the decal lies flat against the limb instead of hovering.
+   */
+  addWound(worldPoint: THREE.Vector3, worldNormal: THREE.Vector3, severity = 1) {
+    if (!this.model || this.dead) return;
+    if (!this.wounds) this.wounds = new WoundSet(this.woundBones());
+    this.wounds.add(worldPoint, worldNormal, severity);
+    this.bleedLevel = Math.min(1, this.bleedLevel + 0.22 * severity);
+  }
+
+  get woundCount() {
+    return this.wounds?.count ?? 0;
+  }
+
+  clearWounds() {
+    this.wounds?.clear();
+    this.bleedLevel = 0;
+    this.legWound = 0;
+  }
+
+  private updateWounds(dt: number) {
+    // A limp fades as he recovers; the player's game state re-asserts it every frame.
+    if (this.legWound > 0) this.legWound = Math.max(0, this.legWound - dt / 28);
+    this.woundSlow = damp(this.woundSlow, 1, 0.55, dt);
+    if (!this.wounds) return;
+    // Bleeding eases off on its own; fresh wounds keep it up.
+    const decay = this.bleedLevel > 0 ? dt / 26 : 0;
+    this.bleedLevel = Math.max(0, this.bleedLevel - decay);
+    const drip = this.wounds.update(dt, this.bleedLevel);
+    if (drip && this.grounded) this.events.onBleed?.(drip);
+  }
+
   private getEffectiveWalkSpeed(): number {
-    return (this.isPlayer ? Math.max(this.walkN * 2.1, 3.2) : this.walkN) * this.walkSpeedMult;
+    return (this.isPlayer ? Math.max(this.walkN * 2.1, 3.2) : this.walkN) * this.walkSpeedMult * this.woundSlow;
   }
 
   private getEffectiveRunSpeed(): number {
-    return (this.isPlayer ? Math.max(this.runN * 1.65, 7.6) : this.runN) * this.sprintSpeedMult;
+    return (this.isPlayer ? Math.max(this.runN * 1.65, 7.6) : this.runN) * this.sprintSpeedMult * this.woundSlow;
   }
 
   private updateLocomotion(dt: number) {
@@ -2055,7 +2129,9 @@ export class SoldierRig {
       const airRate = lerp(1.0, 0.2, this.airBlend);
       const prevCum = this.cum;
       if (this.locoBlend > 0.02) {
-        this.cum += this.moveSignSmooth * (animSpd / Math.max(stride, 0.1)) * airRate * dt;
+        // A wounded leg breaks the cadence: the stride hitches once per cycle on the bad side.
+        const limpHitch = this.legWound > 0.01 ? 1 - this.legWound * 0.45 * Math.max(0, Math.sin(this.phase * Math.PI * 2)) : 1;
+        this.cum += this.moveSignSmooth * (animSpd / Math.max(stride, 0.1)) * airRate * limpHitch * dt;
       }
       // Gently settle stride phase toward neutral plant when stopping
       if (targetLoco < 0.05 && this.locoBlend > 0.01 && this.grounded) {
@@ -2186,7 +2262,8 @@ export class SoldierRig {
     }
 
     // ----- LEGS : smooth crouch / landing / airborne / slope placement via two-bone IK
-    const rawDepth = Math.max(0, this.crouchAmt * 0.38 + sLand + deathHipDrop + deathBuckle * 0.42 + this.footIk.hipDrop);
+    const limpDrop = this.legWound * 0.05 * (0.5 + 0.5 * Math.sin(this.phase * Math.PI * 2));
+    const rawDepth = Math.max(0, this.crouchAmt * 0.38 + sLand + deathHipDrop + deathBuckle * 0.42 + this.footIk.hipDrop + limpDrop);
     const rawLift = this.airBlend * 0.3;
     this.legDepthS = damp(this.legDepthS, rawDepth, 18, dt);
     this.legLiftS = damp(this.legLiftS, rawLift, 16, dt);
@@ -2235,7 +2312,7 @@ export class SoldierRig {
         tKick * 0.04 +
         this.sprintBlend * 0.08 +
         td.torsoPitch;
-    const strideRoll = Math.cos(this.phase * Math.PI * 2) * 0.022 * this.locoBlend * (1 - this.aimBlend * 0.7);
+    const strideRoll = Math.cos(this.phase * Math.PI * 2) * 0.022 * this.locoBlend * (1 - this.aimBlend * 0.7) + this.legWound * 0.075 * Math.sin(this.phase * Math.PI * 2) * this.locoBlend;
     const rollTot = dead ? 0 : -this.leanS * 0.3 + this.turnLeanS + idleNoise.swayRoll + strideRoll + hR * 0.4;
 
     const yawFrame = bodyYawNow + yawTot;

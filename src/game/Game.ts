@@ -12,6 +12,7 @@ import {
 } from "postprocessing";
 import { N8AOPostPass } from "n8ao";
 import { SoldierRig, MAG_SIZE, type RigStatus } from "../character/SoldierRig";
+import { BallisticsSystem, type BulletHit, type BulletRound, type BulletSurface, type BulletCastHit } from "./combat/Ballistics";
 import type { MeleeMoveDef } from "../character/HandToHandCombat";
 import { WEAPONS, type WeaponId } from "../character/rifle";
 import { type World, type SurfaceKind } from "./world";
@@ -252,6 +253,16 @@ export interface HudState {
   hitKill: boolean;
   damageFlash: number;
   damageDirRad: number;
+  /** battle damage: how bloodied the player is, plus the limb debuffs it causes */
+  wounds: {
+    blood: number;
+    leg: number;
+    arm: number;
+    bleeding: boolean;
+    count: number;
+  };
+  /** 0..1 incoming-fire suppression */
+  suppression: number;
   timeScale: number;
   weaponIndex: number;
   weaponName: string;
@@ -630,6 +641,11 @@ export class Game {
   private rigUrl: string | null = null;
   fx = new CombatFX();
   sfx = new Sfx();
+  /** live rounds in the air — player fire is projectile, not hitscan */
+  private ballistics = new BallisticsSystem();
+  private whizzed = new WeakSet<BulletRound>();
+  private bulletDirTmp = new THREE.Vector3();
+  private bulletPointTmp = new THREE.Vector3();
 
   private keys = new Set<string>();
   private uiHeld: Record<Held, boolean> = { fire: false, ads: false, sprint: false, crouch: false };
@@ -663,6 +679,17 @@ export class Game {
   private outOfCombatT = 0;
   private damageFlash = 0;
   private damageDirRad = 0;
+  /** limb damage 0..1 — decays as he shakes it off; drives limp, spread and bleed */
+  private woundPointTmp = new THREE.Vector3();
+  private woundCastTmp = new THREE.Vector3();
+  private woundCastDirTmp = new THREE.Vector3();
+  private woundNormalTmp = new THREE.Vector3();
+  private woundLeg = 0;
+  private woundArm = 0;
+  private woundTorso = 0;
+  /** 0..1 incoming-fire suppression from rounds cracking past */
+  private suppression = 0;
+  private bleedAcc = 0;
   private spread = 0;
   private health = 100;
   private maxHealth = 100;
@@ -1427,6 +1454,12 @@ export class Game {
           this.sfx.magDrop();
         }
       },
+      onBleed: (pos) => {
+        // blood hits the floor: a short spray plus a small stain that stays
+        this.fx.bloodBurst(pos, undefined, 0.28);
+        const gy = this.level?.groundHeightAt(pos.x, pos.z, pos.y) ?? 0;
+        if (Math.random() < 0.45) this.fx.spawnBloodPool(pos.x, gy, pos.z, 0.15 + Math.random() * 0.12);
+      },
       onLand: (i, impact = 0) => {
         this.sfx.land(i);
         // A heavy landing knocks the camera about a touch, so weight is felt, not just heard.
@@ -1681,7 +1714,8 @@ export class Game {
       playerDetectMult: () => this.stats.enemyDetectSpeedMult * conseq.detectSpeedMult,
       playerVisionRangeMult: () => this.stats.enemyVisionRangeMult * conseq.visionRangeMult,
       difficultyScale: () => DIFFICULTY_PROFILES[this.activeDifficulty],
-      onPlayerHit: (dmg) => this.damage(dmg, Math.random() * Math.PI * 2),
+      onPlayerHit: (dmg, from, impact) => this.applyPlayerHit(dmg, from, impact),
+      onNearMiss: (dir, point) => this.onNearMiss(dir, point),
       onPlayerMeleeHit: (dmg, move, attacker) => this.handleIncomingEnemyMelee(dmg, move, attacker),
       onKilled: (e, stealth) => this.onEnemyKilled(e, stealth),
       onAlert: () => this.onFirstContact(),
@@ -2649,7 +2683,18 @@ export class Game {
     this.emitHud();
   }
 
-  damage(n: number, angle: number) {
+  /** Enemy fire entry point: derives the world bearing of the shooter so the wound faces them. */
+  private applyPlayerHit(dmg: number, from?: THREE.Vector3, impact?: THREE.Vector3) {
+    const r = this.rig?.root.position;
+    const angle = from && r ? Math.atan2(from.x - r.x, from.z - r.z) : Math.random() * Math.PI * 2;
+    this.damage(dmg, angle, impact);
+  }
+
+  /**
+   * Player takes a hit. `angle` is where it came from, `impact` (optional) the world point of the
+   * round so the wound lands on the right limb.
+   */
+  damage(n: number, angle: number, impact?: THREE.Vector3, kind: "bullet" | "melee" | "blast" = "bullet") {
     if (!this.rig || this.rig.dead || this.phase !== "ready") return;
     const inPitBout = !!this.level?.fightPit?.isBoutInProgress;
     const scaled = n * this.stats.damageTakenMult;
@@ -2662,6 +2707,7 @@ export class Game {
     this.outOfCombatT = 0;
     this.damageDirRad = angle - this.camYaw;
     this.rig.hit(angle);
+    this.applyWoundFromHit(scaled, angle, impact, kind);
     if (this.health > 0) {
       this.trainBodyStat("toughness", 5.5);
     }
@@ -2687,11 +2733,126 @@ export class Game {
     }
   }
 
+  /**
+   * Wounds are physical, not just a number: the round is placed on the limb it would have hit,
+   * and that limb then misbehaves for a while — a leg drags, an arm makes the weapon wander, a
+   * torso hit keeps bleeding. This is the "blood on me when I get shot" side of the damage model.
+   */
+  private applyWoundFromHit(amount: number, angle: number, impact: THREE.Vector3 | undefined, kind: "bullet" | "melee" | "blast") {
+    const rig = this.rig;
+    if (!rig || rig.dead) return;
+    const root = rig.root.position;
+    let zone: "head" | "chest" | "arm" | "leg" = "chest";
+    if (impact) {
+      const rel = impact.y - root.y;
+      const dx = impact.x - root.x;
+      const dz = impact.z - root.z;
+      const lateral = Math.abs(dx * Math.cos(angle) - dz * Math.sin(angle));
+      if (rel > 1.52) zone = "head";
+      else if (lateral > 0.24 && rel > 0.95) zone = "arm";
+      else if (rel < 0.78) zone = "leg";
+      else zone = "chest";
+    } else {
+      const roll = Math.random();
+      zone = roll < 0.2 ? "leg" : roll < 0.38 ? "arm" : roll < 0.94 ? "chest" : "head";
+    }
+    // put the wound on the side of the body the round came from
+    const sx = Math.sin(angle);
+    const sz = Math.cos(angle);
+    const side = Math.random() < 0.5 ? -1 : 1;
+    const height = zone === "head" ? 1.63 : zone === "chest" ? 1.18 : zone === "arm" ? 1.02 : 0.55;
+    const lateral = zone === "arm" ? 0.3 * side : zone === "leg" ? 0.12 * side : 0.05 * side;
+    const point = this.woundPointTmp.set(
+      root.x + sx * (zone === "arm" ? 0.16 : 0.1) + Math.cos(angle) * lateral,
+      root.y + height,
+      root.z + sz * (zone === "arm" ? 0.16 : 0.1) + -Math.sin(angle) * lateral,
+    );
+    const normal = this.woundNormalTmp.set(sx, 0.12, sz).normalize();
+    const sev = clamp(amount / 26, 0.45, 1.6) * (kind === "melee" ? 0.6 : 1);
+    // Find the actual skin/armour surface: cast in from the shooter's side at wound height so the
+    // decal lies on the plate instead of hovering in front of it.
+    let wPoint = point.clone();
+    let wNormal = normal.clone();
+    const castFrom = this.woundCastTmp.set(root.x + sx * 1.4, root.y + height, root.z + sz * 1.4);
+    const toBody = this.woundCastDirTmp.copy(point).sub(castFrom);
+    const len = toBody.length();
+    if (len > 0.01 && rig.bodyObject) {
+      toBody.divideScalar(len);
+      this.raycaster.set(castFrom, toBody);
+      this.raycaster.far = len + 0.9;
+      const surf = this.raycaster.intersectObject(rig.bodyObject, true);
+      if (surf.length) {
+        const h = surf[0];
+        wPoint = h.point.clone();
+        const n = h.face ? h.face.normal.clone().transformDirection(h.object.matrixWorld) : normal.clone();
+        wNormal = n.normalize();
+      }
+    }
+    rig.addWound(wPoint, wNormal, sev);
+    this.sfx.fleshHit(point);
+    this.fx.bloodBurst(point, normal, kind === "melee" ? 0.4 : 0.8);
+    this.camTrauma = Math.min(1, this.camTrauma + 0.16);
+    if (zone === "leg") this.woundLeg = Math.min(1, this.woundLeg + 0.5 + sev * 0.2);
+    else if (zone === "arm") this.woundArm = Math.min(1, this.woundArm + 0.45 + sev * 0.2);
+    else this.woundTorso = Math.min(1, this.woundTorso + 0.35 + sev * 0.25);
+    rig.legWound = this.woundLeg;
+    // enough hits in one place leave a pool at his feet
+    const gy = this.level?.groundHeightAt(root.x, root.z, root.y + 1) ?? root.y;
+    if (this.woundTorso > 0.55 || Math.random() < 0.35) this.fx.spawnBloodPool(root.x, gy, root.z, 0.22 + this.woundTorso * 0.3);
+  }
+
+  /** weapon instability from arm wounds and from being under fire */
+  private woundSpreadMult() {
+    return 1 + this.woundArm * 0.85 + this.suppression * 0.5;
+  }
+
+  /** Called from the enemy fire path when a round snaps past the player's head. */
+  onNearMiss(dir: THREE.Vector3, point: THREE.Vector3) {
+    const rig = this.rig;
+    if (!rig || rig.dead) return;
+    const d = rig.root.position.distanceTo(point);
+    const near = clamp(1 - d / 9, 0.2, 1);
+    this.suppression = Math.min(1, this.suppression + 0.32 * near);
+    this.camTrauma = Math.min(1, this.camTrauma + 0.09 * near);
+    this.shakeX.kick((Math.random() - 0.5) * 2.6 * near);
+    this.shakeY.kick((Math.random() - 0.5) * 2.2 * near);
+    this.sfx.crack(point, near);
+    void dir;
+  }
+
+  private updateWounds(dt: number) {
+    const rig = this.rig;
+    this.woundLeg = Math.max(0, this.woundLeg - dt / 24);
+    this.woundArm = Math.max(0, this.woundArm - dt / 21);
+    this.woundTorso = Math.max(0, this.woundTorso - dt / 44);
+    this.suppression = Math.max(0, this.suppression - dt * 0.62);
+    rig.legWound = this.woundLeg;
+    rig.woundSlow = 1 - this.woundLeg * 0.26 - this.woundTorso * 0.07;
+    rig.bleedLevel = Math.max(rig.bleedLevel, this.woundTorso * 0.9);
+    // torso wounds keep seeping until they clot
+    if (this.woundTorso > 0.16 && !rig.dead && this.health > 1) {
+      this.bleedAcc += dt * this.woundTorso;
+      const tick = this.bleedAcc;
+      if (tick >= 1) {
+        this.bleedAcc = 0;
+        const loss = 1.6 * this.woundTorso;
+        this.health = Math.max(1, this.health - loss);
+        this.damageFlash = Math.max(this.damageFlash, 0.22);
+      }
+    } else {
+      this.bleedAcc = 0;
+    }
+  }
+
   /** story missions: full rebuild; practice: quick reset */
   respawn() {
     if (!this.mission) return;
+    this.ballistics.clear();
     this.stats = getPlayerStats();
     this.maxHealth = this.stats.maxHp;
+    this.woundLeg = this.woundArm = this.woundTorso = 0;
+    this.suppression = 0;
+    this.bleedAcc = 0;
     if (this.activeContract) {
       const id = this.activeContract.def.id;
       this.activeContract = null;
@@ -3377,7 +3538,8 @@ export class Game {
       playerDetectMult: () => this.stats.enemyDetectSpeedMult * conseq.detectSpeedMult,
       playerVisionRangeMult: () => this.stats.enemyVisionRangeMult * conseq.visionRangeMult,
       difficultyScale: () => DIFFICULTY_PROFILES[this.activeDifficulty],
-      onPlayerHit: (dmg) => this.damage(dmg, Math.random() * Math.PI * 2),
+      onPlayerHit: (dmg, from, impact) => this.applyPlayerHit(dmg, from, impact),
+      onNearMiss: (dir, point) => this.onNearMiss(dir, point),
       onPlayerMeleeHit: (dmg, move, attacker) => this.handleIncomingEnemyMelee(dmg, move, attacker),
       onKilled: (e, stealth) => this.onEnemyKilled(e, stealth),
       onAlert: () => this.onFirstContact(),
@@ -4378,14 +4540,9 @@ export class Game {
     const baseDir = rig.aimPoint.clone().sub(muzzle).normalize();
     const moving = clamp(rig.speed / 4, 0, 1.2);
     const rawSpread = lerp(w.baseSpread, w.adsSpread, this.adsBlend) + moving * 0.012 + (rig.grounded ? 0 : 0.02) + (this.crouchToggle ? -0.0015 : 0);
-    const spread = Math.max(0.0003, rawSpread * this.stats.spreadMult * mods.spreadMult);
+    const spread = Math.max(0.0003, rawSpread * this.stats.spreadMult * mods.spreadMult * this.woundSpreadMult());
     this.spread = spread;
     const r = () => (Math.random() - 0.5) * 2;
-    const useSpatialRay = !!this.level?.spatialColliders;
-    const fallbackTargets = useSpatialRay ? null : [...this.enemyHits, ...this.level!.colliders];
-    let hitEnemy = false;
-    let hitHead = false;
-    let impactPoint: THREE.Vector3 | null = null;
     const shotDamage = w.damage * this.stats.damageMult;
     const gunPos = rig.root.position;
     if (!isSuppressed && this.level?.pedestrians) {
@@ -4399,8 +4556,9 @@ export class Game {
     const shotRight = new THREE.Vector3().crossVectors(baseDir, Math.abs(baseDir.y) > 0.98 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0)).normalize();
     const shotUp = new THREE.Vector3().crossVectors(shotRight, baseDir).normalize();
 
+    // Every pellet becomes a real round: it flies at the weapon's muzzle velocity, drops under
+    // gravity and only resolves its hit when it arrives, so distant targets need lead and hold-over.
     for (let p = 0; p < w.pellets; p++) {
-      // Uniform circular disc spread perpendicular to muzzle aim direction
       const rad = Math.sqrt(Math.random()) * spread;
       const theta = Math.random() * Math.PI * 2;
       const dir = baseDir
@@ -4408,201 +4566,26 @@ export class Game {
         .addScaledVector(shotRight, Math.cos(theta) * rad)
         .addScaledVector(shotUp, Math.sin(theta) * rad)
         .normalize();
-      this.raycaster.set(muzzle, dir);
-      this.raycaster.far = 300;
-      let targets: THREE.Object3D[];
-      if (useSpatialRay) {
-        const list = this.level!.spatialColliders!.queryRay(muzzle, dir, 300, this.rayScratch);
-        for (let ei = 0; ei < this.enemyHits.length; ei++) list.push(this.enemyHits[ei]);
-        targets = list;
-      } else {
-        targets = fallbackTargets!;
-      }
-      const hits = this.raycaster.intersectObjects(targets, false);
-      const h = hits.find((hit) => hit.object.visible || !!hit.object.userData.fighter);
-      let end = muzzle.clone().addScaledVector(dir, 150);
-      if (h) {
-        end = h.point.clone();
-        const n = (h.face?.normal.clone() ?? new THREE.Vector3(0, 1, 0)).transformDirection(h.object.matrixWorld);
-        const fighter = h.object.userData.fighter as Fighter | undefined;
-        if (fighter instanceof Enemy && !fighter.isDead) {
-          const ep = fighter.rig.root.position;
-          const hdx = h.point.x - ep.x;
-          const hdz = h.point.z - ep.z;
-          const isHeadshot = h.point.y >= ep.y + 1.44 && hdx * hdx + hdz * hdz <= 0.24 * 0.24;
-          const isLimb = !isHeadshot && h.point.y < ep.y + 0.78;
-          const zoneMult = isHeadshot ? 2.0 : isLimb ? 0.72 : 1.0;
-          fighter.takeDamage(shotDamage * zoneMult, isSuppressed, h.point);
-          const killedNow = fighter.isDead;
-          this.hitMarker = killedNow ? 0.34 : isHeadshot ? 0.28 : 0.2;
-          this.hitCrit = isHeadshot;
-          this.hitKill = this.hitKill || killedNow;
-          if (isHeadshot) {
-            hitHead = true;
-            if (p === 0) this.sfx.headshotPing();
-          }
-          hitEnemy = true;
-        } else if (h.object.userData.explosiveBarrel) {
-          const eb = h.object.userData.explosiveBarrel as { hp: number; exploded: boolean; vis: THREE.Object3D; col: THREE.Object3D };
-          if (!eb.exploded) {
-            eb.hp -= shotDamage;
-            this.fx.impact(h.point, n, "metal");
-            if (p === 0) this.sfx.ping();
-            this.hitMarker = 0.2;
-            if (eb.hp <= 0) {
-              eb.exploded = true;
-              eb.vis.visible = false;
-              eb.col.visible = false;
-              this.level?.spatialColliders?.remove(eb.col);
-              const blastPos = new THREE.Vector3();
-              eb.col.getWorldPosition(blastPos);
-              this.detonateAt(blastPos, 9.5);
-            }
-          }
-          impactPoint = h.point.clone();
-        } else if (h.object.userData.destroyable) {
-          this.damageDestroyable(h.object, h.point, n, shotDamage);
-          impactPoint = h.point.clone();
-        } else {
-          const kind = (h.object.userData.kind as SurfaceKind) ?? "dirt";
-          this.fx.impact(h.point, n, kind);
-          if (kind === "metal" && p === 0) this.sfx.ping();
-          if (h.object.userData.target) {
-            this.world.hitTarget(h.object, 7);
-            this.hitMarker = 0.18;
-            this.hitCrit = false;
-          }
-          impactPoint = h.point.clone();
-        }
-      }
-      // Exact ray-cylinder check for open-world red explosive barrels
-      if (this.mission?.id === -1 && this.level?.collectibles) {
-        const barrelHit = this.level.collectibles.hitExplosiveAlongRay(muzzle, dir, muzzle.distanceTo(end), shotDamage);
-        if (barrelHit) {
-          if (barrelHit.exploded) {
-            this.detonateAt(barrelHit.point, 9.5);
-          } else {
-            this.fx.impact(barrelHit.point, dir.clone().negate(), "metal");
-            if (p === 0) this.sfx.ping();
-            this.hitMarker = 0.18;
-          }
-          end.copy(barrelHit.point);
-        }
-      }
-      // Open-world entity bullet checks (Police Officers, Pedestrians, Vehicles, Random Events)
-      if (this.mission?.id === -1) {
-        const segLen = muzzle.distanceTo(end);
-        const steps = Math.min(28, Math.max(4, Math.ceil(segLen / 1.8)));
-        for (let si = 1; si <= steps; si++) {
-          const d = (segLen * si) / steps;
-          const px = muzzle.x + dir.x * d;
-          const py = muzzle.y + dir.y * d;
-          const pz = muzzle.z + dir.z * d;
-          const groundRef = this.level?.groundHeightAt(px, pz, py) ?? 0;
-          const isHead = py >= groundRef + 1.42;
-          const effDmg = isHead ? shotDamage * 1.85 : shotDamage;
-          if (this.level?.wanted?.hitAtPoint(px, py, pz, effDmg)) {
-            this.hitMarker = isHead ? 0.28 : 0.2;
-            this.hitCrit = isHead;
-            if (isHead && p === 0) this.sfx.headshotPing();
-            hitEnemy = true;
-            end.set(px, py, pz);
-            break;
-          }
-          if (this.level?.contracts?.hitAtPoint(px, py, pz, effDmg, isSuppressed, rig.root.position)) {
-            this.hitMarker = isHead ? 0.28 : 0.22;
-            this.hitCrit = isHead;
-            if (isHead && p === 0) this.sfx.headshotPing();
-            hitEnemy = true;
-            this.fx.bloodBurst(new THREE.Vector3(px, py, pz), undefined, 1.0);
-            end.set(px, py, pz);
-            break;
-          }
-          if (this.level?.pedestrians?.hitAtPoint(px, py, pz, 0.72, effDmg)) {
-            this.hitMarker = isHead ? 0.25 : 0.18;
-            this.hitCrit = isHead;
-            if (isHead && p === 0) this.sfx.headshotPing();
-            this.level.wanted?.reportCrime("assault", { x: px, z: pz });
-            end.set(px, py, pz);
-            break;
-          }
-          const evOut = this.level?.randomEvents?.hitAtPoint(px, py, pz, shotDamage);
-          if (evOut) {
-            awardDrivingCredits(evOut.reward);
-            this.activityToast = {
-              title: evOut.title,
-              subtitle: `${evOut.detail} · +${evOut.reward} Cr`,
-              accent: "#38bdf8",
-            };
-            this.activityToastTimer = 4.0;
-            this.hitMarker = 0.22;
-            end.set(px, py, pz);
-            break;
-          }
-          const hyd = this.level?.openWorld?.props.hitHydrantAtPoint(px, py, pz, performance.now() * 0.001);
-          if (hyd) {
-            this.sfx.splash();
-            this.fx.hydrantSpray(new THREE.Vector3(hyd.x, hyd.y, hyd.z));
-            end.set(px, py, pz);
-            break;
-          }
-        }
-        const vehBulletDmg = Math.max(1.2, shotDamage * (w.pellets > 1 ? 0.095 : 0.11));
-        const vehHit = this.level?.vehicles?.hitVehicleAlongRay(
-          muzzle,
-          dir,
-          muzzle.distanceTo(end),
-          vehBulletDmg,
-          null,
-        );
-        if (vehHit) {
-          if (vehHit.hitGlass) {
-            this.fx.glassBurst(vehHit.point);
-            if (p === 0) this.sfx.glassShatter();
-          } else {
-            this.fx.impact(vehHit.point, vehHit.normal, "metal");
-            if (p === 0) this.sfx.ping();
-          }
-          end.copy(vehHit.point);
-        }
-      }
-      this.fx.tracer(muzzle, end);
+      this.ballistics.fire({
+        from: muzzle,
+        dir,
+        speed: w.muzzleVelocity,
+        damage: shotDamage,
+        drag: w.ballisticDrag,
+        pierce: w.pierce,
+        tracer: p === 0 && this.ballistics.active < 10,
+        onHit: (hit) => this.onBulletImpact(hit, isSuppressed),
+        onExit: (hit) => this.onBulletExit(hit),
+        onRicochet: (hit, nd) => this.onBulletRicochet(hit, nd),
+        onSegment: (from, to, round) => this.onBulletFlight(from, to, round),
+      });
+    }
 
-      // Bullet whiz / near-miss crack alerts enemies whose head the shot flies past
-      if (p === 0 && !hitEnemy) {
-        const segLen = muzzle.distanceTo(end);
-        for (const e of this.enemies) {
-          if (e.isDead) continue;
-          const ep = e.rig.root.position;
-          const vx = ep.x - muzzle.x;
-          const vy = (ep.y + 1.4) - muzzle.y;
-          const vz = ep.z - muzzle.z;
-          const proj = vx * dir.x + vy * dir.y + vz * dir.z;
-          if (proj > 1.5 && proj < segLen + 0.5) {
-            const cx = muzzle.x + dir.x * proj - ep.x;
-            const cy = muzzle.y + dir.y * proj - (ep.y + 1.4);
-            const cz = muzzle.z + dir.z * proj - ep.z;
-            if (cx * cx + cy * cy + cz * cz <= 3.6 * 3.6) {
-              e.hearSound(gunPos, 120, 0.88, "impact");
-            }
-          }
-        }
-      }
-    }
-    if (hitEnemy) {
-      this.shotsHit++;
-      if (hitHead) this.headshots++;
-      this.trainBodyStat("marksmanship", hitHead ? 8.5 : 3.2);
-      this.sfx.hit();
-    }
     this.fx.muzzleFlash(this.camera, isSuppressed ? 0.24 : 1.0);
     this.sfx.shot(w.soundPitch, isSuppressed);
     // Weapon gunshot sound with wall occlusion & suppressed/unsuppressed attenuation
     const noiseR = (isSuppressed ? w.noiseRadius : w.noiseRadius * 3.4) * this.stats.shotNoiseMult;
     this.emitNoise(gunPos, noiseR, isSuppressed ? 0.62 : 1.22, "gunshot");
-    if (impactPoint) {
-      this.emitNoise(impactPoint, 6.5, 0.78, "impact");
-    }
     // camera recoil
     const k = kick;
     this.camKick.kick(1.3 * k);
@@ -4616,6 +4599,275 @@ export class Game {
     this.shakeX.kick(r() * 0.9 * k);
     this.shakeY.kick(r() * 0.9 * k);
     this.camTrauma = Math.min(1, this.camTrauma + 0.11 * k);
+  }
+
+  /* ------------------------------------------------------------ */
+  /*  Ballistics plumbing                                          */
+  /* ------------------------------------------------------------ */
+
+  private static surfaceOf(obj: THREE.Object3D | null | undefined): BulletSurface {
+    if (!obj) return "dirt";
+    if (obj.userData.fighter) return "flesh";
+    if (obj.userData.glass || obj.userData.isGlass) return "glass";
+    if (obj.userData.water) return "water";
+    const kind = obj.userData.kind as string | undefined;
+    if (kind === "metal" || kind === "wood" || kind === "concrete" || kind === "dirt") return kind;
+    if (kind === "glass") return "glass";
+    return "concrete";
+  }
+
+  /** Ray-cast one slice of a round's flight against world geometry and living targets. */
+  private castBullet = (from: THREE.Vector3, to: THREE.Vector3, ignore: Set<THREE.Object3D>): BulletCastHit | null => {
+    const dir = this.bulletDirTmp.copy(to).sub(from);
+    const far = dir.length();
+    if (far < 1e-5) return null;
+    dir.divideScalar(far);
+    this.raycaster.set(from, dir);
+    this.raycaster.far = far;
+    let targets: THREE.Object3D[];
+    if (this.level?.spatialColliders) {
+      const list = this.level.spatialColliders.queryRay(from, dir, far, this.rayScratch);
+      for (let ei = 0; ei < this.enemyHits.length; ei++) list.push(this.enemyHits[ei]);
+      targets = list;
+    } else {
+      targets = this.enemyHits.length ? [...this.enemyHits, ...(this.level?.colliders ?? [])] : (this.level?.colliders ?? []);
+    }
+    const hits = this.raycaster.intersectObjects(targets, false);
+    for (let i = 0; i < hits.length; i++) {
+      const h = hits[i];
+      const obj = h.object;
+      if (!obj.visible && !obj.userData.fighter) continue;
+      if (ignore.has(obj)) continue;
+      const n = h.face?.normal ? h.face.normal.clone().transformDirection(obj.matrixWorld) : new THREE.Vector3(0, 1, 0);
+      return { point: h.point.clone(), normal: n, object: obj, surface: Game.surfaceOf(obj), distance: h.distance };
+    }
+    return null;
+  };
+
+  /** Free flight between frames: tracer trail, near-miss cracks, open-world entity tests. */
+  private onBulletFlight(from: THREE.Vector3, to: THREE.Vector3, round: BulletRound): boolean {
+    if (round.opts.tracer) this.fx.tracer(from, to, round.speed, round.speed > 600 ? 9 : 4.5);
+    const seg = this.bulletDirTmp.copy(to).sub(from);
+    const segLen = seg.length();
+    if (segLen > 1e-4) {
+      seg.divideScalar(segLen);
+      // Supersonic crack: a round snapping past a hostile's head puts him on alert.
+      if (!this.whizzed.has(round)) {
+        for (const e of this.enemies) {
+          if (e.isDead) continue;
+          const ep = e.rig.root.position;
+          const vx = ep.x - from.x;
+          const vy = ep.y + 1.4 - from.y;
+          const vz = ep.z - from.z;
+          const proj = vx * seg.x + vy * seg.y + vz * seg.z;
+          if (proj < 0 || proj > segLen) continue;
+          const cx = from.x + seg.x * proj - ep.x;
+          const cy = from.y + seg.y * proj - (ep.y + 1.4);
+          const cz = from.z + seg.z * proj - ep.z;
+          if (cx * cx + cy * cy + cz * cz <= 3.2 * 3.2) {
+            this.whizzed.add(round);
+            e.hearSound(this.rig.root.position, 120, 0.86, "impact");
+            break;
+          }
+        }
+      }
+    }
+    if (this.mission?.id === -1) return this.openWorldBulletSlice(from, to, round);
+    return false;
+  }
+
+  /** Open-world only: point-sampled tests for police, peds, vehicles, props along the flight slice. */
+  private openWorldBulletSlice(from: THREE.Vector3, to: THREE.Vector3, round: BulletRound): boolean {
+    const dir = this.bulletDirTmp.copy(to).sub(from);
+    const segLen = dir.length();
+    if (segLen < 1e-4) return false;
+    dir.divideScalar(segLen);
+    const dmg = round.damage * Math.pow(round.energy, 1.55);
+    const steps = Math.min(26, Math.max(3, Math.ceil(segLen / 1.1)));
+    for (let si = 1; si <= steps; si++) {
+      const d = (segLen * si) / steps;
+      const px = from.x + dir.x * d;
+      const py = from.y + dir.y * d;
+      const pz = from.z + dir.z * d;
+      const groundRef = this.level?.groundHeightAt(px, pz, py) ?? 0;
+      const isHead = py >= groundRef + 1.42;
+      const effDmg = isHead ? dmg * 1.85 : dmg;
+      const point = this.bulletPointTmp.set(px, py, pz);
+      if (this.level?.wanted?.hitAtPoint(px, py, pz, effDmg)) {
+        this.impactFeedback(isHead ? 0.28 : 0.2, isHead, false);
+        if (isHead) this.sfx.headshotPing();
+        this.fx.bloodBurst(point, dir, 1.1);
+        this.shotsHit++;
+        if (isHead) this.headshots++;
+        this.sfx.hit();
+        round.alive = false;
+        return true;
+      }
+      if (this.level?.contracts?.hitAtPoint(px, py, pz, effDmg, round.damage < 0.001, this.rig.root.position)) {
+        this.impactFeedback(isHead ? 0.28 : 0.22, isHead, false);
+        if (isHead) this.sfx.headshotPing();
+        this.shotsHit++;
+        this.fx.bloodBurst(point, dir, 1.0);
+        if (isHead) this.headshots++;
+        round.alive = false;
+        return true;
+      }
+      if (this.level?.pedestrians?.hitAtPoint(px, py, pz, 0.72, effDmg)) {
+        this.impactFeedback(isHead ? 0.25 : 0.18, isHead, false);
+        if (isHead) this.sfx.headshotPing();
+        this.fx.bloodBurst(point, dir, 0.9);
+        this.level.wanted?.reportCrime("assault", { x: px, z: pz });
+        this.shotsHit++;
+        round.alive = false;
+        return true;
+      }
+      const evOut = this.level?.randomEvents?.hitAtPoint(px, py, pz, dmg);
+      if (evOut) {
+        awardDrivingCredits(evOut.reward);
+        this.activityToast = {
+          title: evOut.title,
+          subtitle: `${evOut.detail} · +${evOut.reward} Cr`,
+          accent: "#38bdf8",
+        };
+        this.activityToastTimer = 4.0;
+        this.impactFeedback(0.22, false, false);
+        round.alive = false;
+        return true;
+      }
+      const hyd = this.level?.openWorld?.props.hitHydrantAtPoint(px, py, pz, performance.now() * 0.001);
+      if (hyd) {
+        this.sfx.splash();
+        this.fx.hydrantSpray(new THREE.Vector3(hyd.x, hyd.y, hyd.z));
+        round.alive = false;
+        return true;
+      }
+    }
+    // exact ray-cylinder test for the open-world red explosive barrels
+    if (this.level?.collectibles) {
+      const barrelHit = this.level.collectibles.hitExplosiveAlongRay(from, dir, segLen, dmg);
+      if (barrelHit) {
+        if (barrelHit.exploded) this.detonateAt(barrelHit.point, 9.5);
+        else {
+          this.fx.impact(barrelHit.point, dir.clone().negate(), "metal");
+          this.sfx.ping();
+          this.impactFeedback(0.18, false, false);
+        }
+        round.alive = false;
+        return true;
+      }
+    }
+    const vehBulletDmg = Math.max(1.2, dmg * 0.11);
+    const vehHit = this.level?.vehicles?.hitVehicleAlongRay(from, dir, segLen, vehBulletDmg, null);
+    if (vehHit) {
+      if (vehHit.hitGlass) {
+        this.fx.glassBurst(vehHit.point);
+        this.sfx.glassShatter();
+      } else {
+        this.fx.impact(vehHit.point, vehHit.normal, "metal");
+        this.sfx.ping();
+      }
+      round.alive = false;
+      return true;
+    }
+    return false;
+  }
+
+  /** A round arrived: resolve damage, wounds and surface effects at the impact point. */
+  private onBulletImpact(hit: BulletHit, suppressed: boolean) {
+    const obj = hit.object;
+    const point = hit.point;
+    const n = hit.normal;
+    const dmg = hit.damage;
+    this.emitNoise(point, 6.5, 0.78, "impact");
+    if (!obj) {
+      this.fx.impact(point, n, "dirt");
+      return;
+    }
+    const fighter = obj.userData.fighter as Fighter | undefined;
+    if (fighter instanceof Enemy && !fighter.isDead) {
+      const ep = fighter.rig.root.position;
+      const hdx = point.x - ep.x;
+      const hdz = point.z - ep.z;
+      const isHeadshot = point.y >= ep.y + 1.44 && hdx * hdx + hdz * hdz <= 0.24 * 0.24;
+      const isLimb = !isHeadshot && point.y < ep.y + 0.78;
+      const zoneMult = isHeadshot ? 2.0 : isLimb ? 0.72 : 1.0;
+      fighter.takeDamage(dmg * zoneMult, suppressed, point);
+      const sev = clamp((isHeadshot ? 1.5 : 0.7) + hit.energy * 0.5, 0.4, 1.6);
+      fighter.rig.addWound(point, n, sev);
+      // leg hits make him hobble; arm hits ruin his aim for a while
+      if (isLimb && point.y < ep.y + 0.62) {
+        fighter.rig.legWound = Math.min(1, fighter.rig.legWound + 0.55);
+        fighter.rig.woundSlow = Math.min(fighter.rig.woundSlow, 0.74);
+        fighter.rig.bleedLevel = Math.min(1, fighter.rig.bleedLevel + 0.25);
+      }
+      this.fx.bloodBurst(point, hit.dir, isHeadshot ? 1.5 : hit.energy > 0.6 ? 1.0 : 0.7);
+      const killedNow = fighter.isDead;
+      this.impactFeedback(killedNow ? 0.34 : isHeadshot ? 0.28 : 0.2, isHeadshot, killedNow);
+      if (isHeadshot) this.sfx.headshotPing();
+      this.shotsHit++;
+      if (isHeadshot) this.headshots++;
+      this.trainBodyStat("marksmanship", isHeadshot ? 8.5 : 3.2);
+      this.sfx.hit();
+      return;
+    }
+    if (obj.userData.explosiveBarrel) {
+      const eb = obj.userData.explosiveBarrel as { hp: number; exploded: boolean; vis: THREE.Object3D; col: THREE.Object3D };
+      if (!eb.exploded) {
+        eb.hp -= dmg;
+        this.fx.impact(point, n, "metal");
+        this.sfx.ping();
+        this.impactFeedback(0.2, false, false);
+        if (eb.hp <= 0) {
+          eb.exploded = true;
+          eb.vis.visible = false;
+          eb.col.visible = false;
+          this.level?.spatialColliders?.remove(eb.col);
+          const blastPos = new THREE.Vector3();
+          eb.col.getWorldPosition(blastPos);
+          this.detonateAt(blastPos, 9.5);
+        }
+      }
+      return;
+    }
+    if (obj.userData.destroyable) {
+      this.damageDestroyable(obj, point, n, dmg);
+      return;
+    }
+    const kind = (obj.userData.kind as SurfaceKind) ?? "dirt";
+    this.fx.impact(point, n, kind);
+    if (kind === "metal" && hit.speed > 120) this.sfx.ping();
+    if (obj.userData.target) {
+      this.world.hitTarget(obj, 7);
+      this.impactFeedback(0.18, false, false);
+    }
+  }
+
+  /** Round punched through something: exit-side dust/fragments. */
+  private onBulletExit(hit: BulletHit) {
+    if (hit.surface === "flesh") {
+      this.fx.bloodBurst(hit.point, hit.dir, 0.8);
+      return;
+    }
+    if (hit.surface === "glass") {
+      this.fx.glassBurst(hit.point);
+      this.sfx.glassShatter();
+      return;
+    }
+    const kind = hit.surface === "wood" ? "wood" : hit.surface === "metal" ? "metal" : "concrete";
+    this.fx.impact(hit.point, hit.dir.clone().negate(), kind);
+  }
+
+  private onBulletRicochet(hit: BulletHit, nd: THREE.Vector3) {
+    this.fx.impact(hit.point, hit.normal, "metal");
+    this.sfx.ricochet(hit.point);
+    this.emitNoise(hit.point, 9, 0.5, "impact");
+    void nd;
+  }
+
+  private impactFeedback(marker: number, crit: boolean, kill: boolean) {
+    this.hitMarker = Math.max(this.hitMarker, marker);
+    this.hitCrit = crit;
+    this.hitKill = this.hitKill || kill;
   }
 
   private damageDestroyable(mesh: THREE.Object3D, point: THREE.Vector3, n: THREE.Vector3, dmg = 34) {
@@ -5351,6 +5603,8 @@ export class Game {
     }
     this.world.update(dt, rig.root.position);
     this.joltPhysics?.step(dt);
+    this.ballistics.update(dt, this.castBullet);
+    this.updateWounds(dt);
     this.fx.update(dt);
     this.renderFrame(rawDt);
   }
@@ -6708,7 +6962,8 @@ export class Game {
       playerCrouching: () => this.crouchToggle,
       playerSprinting: () => this.rig?.isSprinting ?? false,
       difficultyScale: () => DIFFICULTY_PROFILES[this.activeDifficulty],
-      onPlayerHit: (dmg) => this.damage(dmg, Math.random() * Math.PI * 2),
+      onPlayerHit: (dmg, from, impact) => this.applyPlayerHit(dmg, from, impact),
+      onNearMiss: (dir, point) => this.onNearMiss(dir, point),
       onPlayerMeleeHit: (dmg, move, attacker) => this.handleIncomingEnemyMelee(dmg, move, attacker),
       onKilled: () => {},
       onAlert: () => {},
@@ -7975,6 +8230,14 @@ export class Game {
       hitKill: this.hitKill,
       damageFlash: this.damageFlash,
       damageDirRad: this.damageDirRad,
+      wounds: {
+        blood: clamp((1 - this.health / Math.max(1, this.maxHealth)) * 0.85 + this.woundTorso * 0.5 + (this.rig?.woundCount ?? 0) * 0.035, 0, 1),
+        leg: this.woundLeg,
+        arm: this.woundArm,
+        bleeding: this.woundTorso > 0.16,
+        count: this.rig?.woundCount ?? 0,
+      },
+      suppression: this.suppression,
       timeScale: this.timeScale,
       weaponIndex: this.weaponIdx,
       weaponName: w.name,

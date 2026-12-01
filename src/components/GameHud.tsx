@@ -11,6 +11,7 @@ import { WeaponWheel } from "./WeaponWheel";
 import { WeaponOutlineSvg } from "./WeaponOutlineSvg";
 import { WEAPONS } from "../character/rifle";
 import { characterPreview } from "../game/characters";
+import { BloodOverlay } from "./ui/BloodOverlay";
 
 const WestgateFullMap = lazy(() =>
   import("./WestgateFullMap").then((m) => ({ default: m.WestgateFullMap })),
@@ -355,6 +356,9 @@ export function GameHud({
           )}
         </div>
       )}
+
+      {/* Blood on him, and on the lens: grows with damage taken and fresh wounds */}
+      {hud.phase === "ready" && !hud.dead && <BloodOverlay blood={hud.wounds?.blood ?? 0} hitFlash={hud.damageFlash} />}
 
       {/* Stealth awareness directional radial arcs (Far Cry / MGSV / Dishonored style) */}
       {hud.phase === "ready" &&
@@ -1652,6 +1656,30 @@ export function GameHud({
               {Math.round(hud.stamina)}
             </span>
           </div>
+          {(hud.wounds?.bleeding || hud.wounds?.leg > 0.12 || hud.wounds?.arm > 0.12 || (hud.suppression ?? 0) > 0.18) && (
+            <div className="flex items-center justify-end gap-1.5">
+              {(hud.suppression ?? 0) > 0.18 && (
+                <span className="border border-[#f59e0b]/50 bg-[#1c1206]/85 px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase tracking-[0.16em] text-[#fbbf24]">
+                  SUPPRESSED
+                </span>
+              )}
+              {hud.wounds?.bleeding && (
+                <span className="animate-pulse border border-[#ef4444]/60 bg-[#1c0608]/85 px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase tracking-[0.16em] text-[#f87171]">
+                  BLEEDING
+                </span>
+              )}
+              {hud.wounds?.leg > 0.12 && (
+                <span className="border border-[#ef4444]/40 bg-[#140a0b]/85 px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase tracking-[0.16em] text-[#fda4af]">
+                  LEG WOUND
+                </span>
+              )}
+              {hud.wounds?.arm > 0.12 && (
+                <span className="border border-[#ef4444]/40 bg-[#140a0b]/85 px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase tracking-[0.16em] text-[#fda4af]">
+                  ARM WOUND
+                </span>
+              )}
+            </div>
+          )}
         </div>
       )}
 

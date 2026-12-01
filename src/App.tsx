@@ -94,6 +94,8 @@ const initial: HudState = {
   hitKill: false,
   damageFlash: 0,
   damageDirRad: 0,
+  wounds: { blood: 0, leg: 0, arm: 0, bleeding: false, count: 0 },
+  suppression: 0,
   timeScale: 1,
   paused: false,
   kills: 0,

@@ -1,0 +1,149 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Wound probe — blood decals on a soldier</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #0a0d12; overflow: hidden; }
+      #tag { position: fixed; left: 10px; top: 8px; color: #e5e7eb; font: 12px/1.5 monospace; z-index: 10; white-space: pre; text-shadow: 0 1px 2px #000; }
+    </style>
+  </head>
+  <body>
+    <div id="tag">loading…</div>
+    <script type="importmap">
+      { "imports": { "three": "/node_modules/three/build/three.module.js", "three/addons/": "/node_modules/three/examples/jsm/" } }
+    </script>
+    <script type="module">
+      import * as THREE from "three";
+      import { SoldierRig } from "/src/character/SoldierRig.ts";
+
+      const q = new URLSearchParams(location.search);
+      const stage = Number(q.get("stage") ?? "3"); // how many hits per rig
+
+      const renderer = new THREE.WebGLRenderer({ antialias: true });
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.setPixelRatio(1);
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 1.05;
+      renderer.shadowMap.enabled = true;
+      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      document.body.appendChild(renderer.domElement);
+
+      const scene = new THREE.Scene();
+      scene.background = new THREE.Color(0x11161d);
+      scene.fog = new THREE.Fog(0x11161d, 22, 46);
+
+      const sun = new THREE.DirectionalLight(0xfff3e0, 3.1);
+      sun.position.set(5, 9, 8);
+      sun.castShadow = true;
+      sun.shadow.mapSize.set(2048, 2048);
+      sun.shadow.bias = -0.0005;
+      sun.shadow.normalBias = 0.02;
+      const sc = sun.shadow.camera;
+      sc.left = -8; sc.right = 8; sc.top = 6; sc.bottom = -6; sc.near = 1; sc.far = 40;
+      scene.add(sun);
+      scene.add(new THREE.HemisphereLight(0xa9c6e8, 0x36322c, 1.15));
+      const fill = new THREE.DirectionalLight(0x9ec1ff, 1.3);
+      fill.position.set(-7, 5, 5);
+      scene.add(fill);
+
+      const ground = new THREE.Mesh(
+        new THREE.PlaneGeometry(60, 60),
+        new THREE.MeshStandardMaterial({ color: 0x2e353f, roughness: 0.95 }),
+      );
+      ground.rotation.x = -Math.PI / 2;
+      ground.receiveShadow = true;
+      scene.add(ground);
+
+      const dt = 1 / 60;
+
+      // which bone each round goes into, and how severe that wound is
+      const HITS = [
+        ["Spine2", 1.2],
+        ["Chest", 1.25],
+        ["LeftArm", 0.95],
+        ["RightUpLeg", 1.0],
+        ["Head", 0.8],
+        ["RightForeArm", 0.85],
+        ["LeftUpLeg", 0.9],
+        ["Hips", 0.8],
+      ];
+
+      const solo = q.get("solo") === "1";
+      const closeCam = q.get("cam") === "close";
+
+      async function run() {
+        const names = solo ? ["8 hits"] : ["clean", "2 hits", `${stage} hits`, "8 hits"];
+        const counts = solo ? [8] : [0, 2, stage, 8];
+        const rigs = [];
+        for (let i = 0; i < counts.length; i++) {
+          const rig = await SoldierRig.load(scene);
+          rig.isPlayer = true;
+          rig.root.position.set(solo ? 0 : (i - 1.5) * 1.9, 0, 0);
+          rig.root.rotation.y = 0.35;
+          rig.aimYaw = 0.35;
+          rig.bodyYaw = 0.35;
+          rig.input.move.set(0, 0, 0);
+          rig.holstered = false;
+          rigs.push({ rig, count: counts[i], label: names[i] });
+        }
+        // let the idle pose settle first
+        for (let f = 0; f < 40; f++) for (const r of rigs) r.rig.update(dt, 0);
+
+        // Cast real rays at the body so wounds land on the armour surface exactly like in game
+        const ray = new THREE.Raycaster();
+        for (const entry of rigs) {
+          const { rig, count } = entry;
+          rig.model.updateMatrixWorld(true);
+          const boneByName = (re) => {
+            let found = null;
+            rig.bodyObject.traverse((o) => {
+              if (!found && o.isBone && re.test(o.name)) found = o;
+            });
+            return found;
+          };
+          for (let h = 0; h < count; h++) {
+            const [boneName, sev] = HITS[h % HITS.length];
+            const bone = boneByName(new RegExp(boneName, "i"));
+            if (!bone) continue;
+            const target = new THREE.Vector3();
+            bone.getWorldPosition(target);
+            // aim from the front-right of the body, like a shooter standing off his shoulder
+            const origin = target.clone().add(new THREE.Vector3(0.32, 0.1, 1.5));
+            const dir = target.clone().sub(origin).normalize();
+            ray.set(origin, dir);
+            ray.far = 2.4;
+            const hits = ray.intersectObject(rig.bodyObject, true);
+            if (!hits.length) continue;
+            const hit = hits[0];
+            const n = hit.face ? hit.face.normal.clone().transformDirection(hit.object.matrixWorld) : new THREE.Vector3(0, 0, 1);
+            rig.addWound(hit.point.clone(), n.normalize(), sev);
+          }
+        }
+        // grow the blood runs and let the drips fall
+        for (let f = 0; f < 150; f++) for (const r of rigs) r.rig.update(dt, 0);
+
+        const camera = new THREE.PerspectiveCamera(closeCam ? 34 : 38, window.innerWidth / window.innerHeight, 0.05, 120);
+        if (solo) {
+          camera.position.set(0.55, 1.35, closeCam ? 2.0 : 2.9);
+          camera.lookAt(0, 1.12, 0);
+        } else {
+          camera.position.set(0.3, 1.55, 6.4);
+          camera.lookAt(0, 1.2, 0);
+        }
+
+        const info = rigs.map((r) => ({ label: r.label, wounds: r.rig.woundCount, bleed: +r.rig.bleedLevel.toFixed(2) }));
+        document.getElementById("tag").textContent =
+          "WOUNDS ON THE PLAYER\n" + info.map((i) => `${i.label.padEnd(8)} → ${i.wounds} decals, bleed ${i.bleed}`).join("\n");
+        renderer.render(scene, camera);
+        window.__result = info;
+        window.__ready = true;
+      }
+
+      run().catch((err) => {
+        window.__result = { error: String(err && err.stack ? err.stack : err) };
+        document.getElementById("tag").textContent = String(err);
+      });
+    </script>
+  </body>
+</html>

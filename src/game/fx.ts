@@ -263,6 +263,10 @@ interface Tracer {
   dist: number;
   t: number;
   active: boolean;
+  /** metres per second the streak advances along its path */
+  speed: number;
+  /** visible streak length in metres */
+  dash: number;
 }
 interface Casing {
   mesh: THREE.Mesh;
@@ -352,7 +356,7 @@ export class CombatFX {
       );
       m.visible = false;
       this.group.add(m);
-      this.tracers.push({ mesh: m, from: new THREE.Vector3(), dir: new THREE.Vector3(), dist: 0, t: 0, active: false });
+      this.tracers.push({ mesh: m, from: new THREE.Vector3(), dir: new THREE.Vector3(), dist: 0, t: 0, active: false, speed: 320, dash: 5 });
     }
 
     // expanding shockwave rings (pooled, zero-allocation explosion wave)
@@ -622,13 +626,20 @@ export class CombatFX {
     this.smoke.emit(p, new THREE.Vector3((Math.random() - 0.5) * 0.3, 0.25, (Math.random() - 0.5) * 0.3), 1.4, 0.12, 0.5, new THREE.Color(0.75, 0.75, 0.75), 1.5);
   }
 
-  tracer(from: THREE.Vector3, to: THREE.Vector3) {
+  /**
+   * Bullet streak. `speed` is the round's real velocity and `dash` the length of the visible
+   * streak, so a rifle tracer reads as a fast streak and a shotgun pellet barely glints.
+   */
+  tracer(from: THREE.Vector3, to: THREE.Vector3, speed = 320, dash = 5) {
     const t = this.tracers[this.tracerHead];
     this.tracerHead = (this.tracerHead + 1) % this.tracers.length;
     t.from.copy(from);
     t.dir.copy(to).sub(from);
     t.dist = t.dir.length();
+    if (t.dist < 1e-4) return;
     t.dir.normalize();
+    t.speed = speed;
+    t.dash = dash;
     t.t = 0;
     t.active = true;
     t.mesh.visible = true;
@@ -787,8 +798,8 @@ export class CombatFX {
     for (const t of this.tracers) {
       if (!t.active) continue;
       t.t += dt;
-      const head = t.t * 320;
-      const tail = Math.max(0, head - 5);
+      const head = t.t * t.speed;
+      const tail = Math.max(0, head - t.dash);
       if (tail >= t.dist) {
         t.active = false;
         t.mesh.visible = false;
@@ -1237,6 +1248,28 @@ export class Sfx {
   ping() {
     this.tone(1900 + Math.random() * 500, 1500, 0.35, 0.18, "sine");
     this.burst({ dur: 0.04, freq: 4000, q: 1, gain: 0.3 });
+  }
+  /** A round skipping off steel: short metallic shriek with a falling tail. */
+  ricochet(worldPos?: THREE.Vector3) {
+    const dest = worldPos ? this.getDestNode(worldPos) : undefined;
+    const f = 2600 + Math.random() * 1400;
+    this.tone(f, f * 0.32, 0.42, 0.2, "triangle", 0, dest);
+    this.burst({ dur: 0.09, freq: f * 0.8, sweepTo: f * 0.22, q: 2.2, type: "bandpass", gain: 0.24, reverb: 0.5, dest });
+    this.burst({ dur: 0.03, freq: 5200, q: 1.2, gain: 0.22, dest });
+  }
+  /** Supersonic snap of a round passing close: a crack plus the air tearing behind it. */
+  crack(worldPos?: THREE.Vector3, nearness = 1) {
+    const dest = worldPos ? this.getDestNode(worldPos) : undefined;
+    const k = Math.max(0.25, Math.min(1, nearness));
+    this.burst({ dur: 0.035, freq: 6800, sweepTo: 2600, q: 1.1, type: "highpass", gain: 0.5 * k, dest });
+    this.burst({ dur: 0.16, freq: 1500, sweepTo: 420, q: 0.8, type: "bandpass", gain: 0.34 * k, delay: 0.012, reverb: 0.32, dest });
+    this.tone(320 * (0.8 + Math.random() * 0.4), 90, 0.12, 0.16 * k, "sawtooth", 0.01, dest);
+  }
+  /** Wet impact of a round into a body — used when the player is hit. */
+  fleshHit(worldPos?: THREE.Vector3) {
+    const dest = worldPos ? this.getDestNode(worldPos) : undefined;
+    this.burst({ dur: 0.13, freq: 380, sweepTo: 110, type: "lowpass", gain: 0.55, pink: true, dest });
+    this.tone(160, 62, 0.16, 0.3, "sine", 0, dest);
   }
   thud(worldPos?: THREE.Vector3) {
     const dest = worldPos ? this.getDestNode(worldPos) : undefined;

@@ -39,6 +39,12 @@ export interface WeaponSpec {
   suppressed: boolean;
   noiseRadius: number;
   reloadTime: number;
+  /** real muzzle velocity, m/s — drives flight time, drop and energy */
+  muzzleVelocity: number;
+  /** exponential velocity decay per second (drag) */
+  ballisticDrag: number;
+  /** how many surfaces a round can punch through */
+  pierce: number;
 }
 
 export const WEAPONS: WeaponSpec[] = [
@@ -64,6 +70,9 @@ export const WEAPONS: WeaponSpec[] = [
     suppressed: true,
     noiseRadius: 3.5,
     reloadTime: 1.55,
+    muzzleVelocity: 330,
+    ballisticDrag: 0.0016,
+    pierce: 1,
   },
   {
     id: "carbine",
@@ -87,6 +96,9 @@ export const WEAPONS: WeaponSpec[] = [
     suppressed: true,
     noiseRadius: 7.0,
     reloadTime: 2.3,
+    muzzleVelocity: 880,
+    ballisticDrag: 0.0003,
+    pierce: 2,
   },
   {
     id: "smg",
@@ -110,6 +122,9 @@ export const WEAPONS: WeaponSpec[] = [
     suppressed: true,
     noiseRadius: 4.5,
     reloadTime: 1.85,
+    muzzleVelocity: 395,
+    ballisticDrag: 0.0017,
+    pierce: 1,
   },
   {
     id: "shotgun",
@@ -133,6 +148,9 @@ export const WEAPONS: WeaponSpec[] = [
     suppressed: true,
     noiseRadius: 9.5,
     reloadTime: 2.45,
+    muzzleVelocity: 405,
+    ballisticDrag: 0.014,
+    pierce: 1,
   },
   {
     id: "dmr",
@@ -156,6 +174,9 @@ export const WEAPONS: WeaponSpec[] = [
     suppressed: true,
     noiseRadius: 7.5,
     reloadTime: 2.7,
+    muzzleVelocity: 830,
+    ballisticDrag: 0.00034,
+    pierce: 2,
   },
 ];
 
