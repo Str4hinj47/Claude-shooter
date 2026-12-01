@@ -76,8 +76,87 @@
           heldWorst = Math.max(heldWorst, Math.abs(deg(wrap(rig.bodyYaw - velYaw))));
         }
 
+        // --- acceleration weight: from a standstill, how long to 90% of run speed?
+        rig.input.move.set(0, 0, 0);
+        for (let i = 0; i < 40; i++) rig.update(dt, 0);
+        const standStill = Math.hypot(rig.vel.x, rig.vel.z);
+        rig.input.move.set(Math.sin(rig.aimYaw), 0, Math.cos(rig.aimYaw));
+        rig.input.sprint = true;
+        let t90 = -1;
+        for (let i = 1; i <= 90; i++) {
+          rig.update(dt, 0);
+          if (t90 < 0 && Math.hypot(rig.vel.x, rig.vel.z) >= 7.6 * 0.9) t90 = i * dt;
+        }
+        const accelSpeed = Math.hypot(rig.vel.x, rig.vel.z);
+
+        // --- 180 degree reversal while sprinting: does he arc round, and how tight?
+        rig.input.move.set(Math.sin(rig.aimYaw), 0, Math.cos(rig.aimYaw));
+        for (let i = 0; i < 40; i++) rig.update(dt, 0);
+        const revStart = Math.hypot(rig.vel.x, rig.vel.z);
+        rig.aimYaw += Math.PI;
+        rig.input.move.set(Math.sin(rig.aimYaw), 0, Math.cos(rig.aimYaw));
+        let revTime = -1;
+        let revMin = Infinity;
+        const revVel0 = Math.atan2(rig.vel.x, rig.vel.z);
+        for (let i = 1; i <= 120; i++) {
+          rig.update(dt, 0);
+          const sp = Math.hypot(rig.vel.x, rig.vel.z);
+          revMin = Math.min(revMin, sp);
+          const vy2 = Math.atan2(rig.vel.x, rig.vel.z);
+          const d = Math.abs(Math.atan2(Math.sin(vy2 - revVel0 - Math.PI), Math.cos(vy2 - revVel0 - Math.PI)));
+          if (revTime < 0 && d < 0.1) revTime = i * dt;
+        }
+
+        // --- coyote jump: leave the ground by 1 cm and press within the grace window
+        rig.input.move.set(0, 0, 0);
+        for (let i = 0; i < 30; i++) rig.update(dt, 0);
+        rig.root.position.y = 0.5;
+        rig.grounded = false;
+        rig.vy = 0;
+        rig.jump();
+        const coyoteVy = rig.vy;
+
+        // --- buffered jump: press well before touchdown, then land
+        for (let i = 0; i < 40; i++) rig.update(dt, 0); // fall, coyote burns out
+        rig.jump(); // too early: should be remembered, not dropped
+        rig.root.position.y = 0.04;
+        rig.vy = -4;
+        let bufferedJump = false;
+        for (let i = 0; i < 20; i++) {
+          rig.update(dt, 0);
+          if (rig.vy > 3) { bufferedJump = true; break; }
+        }
+
+        // --- hard landing: drop 4 m, then see how much pace he has 150 ms after touchdown
+        rig.input.move.set(0, 0, 0);
+        for (let i = 0; i < 30; i++) rig.update(dt, 0);
+        rig.root.position.y = 4.0;
+        rig.grounded = false;
+        rig.vy = 0;
+        let landingImpact = 0;
+        for (let i = 0; i < 120 && !rig.grounded; i++) rig.update(dt, 0);
+        rig.input.move.set(Math.sin(rig.aimYaw), 0, Math.cos(rig.aimYaw));
+        rig.input.sprint = true;
+        for (let i = 0; i < 9; i++) rig.update(dt, 0);
+        const landingSpeed = Math.hypot(rig.vel.x, rig.vel.z);
+        const landingSprinting = rig.isSprinting;
+        for (let i = 0; i < 40; i++) rig.update(dt, 0);
+        const landingRecoveredSpeed = Math.hypot(rig.vel.x, rig.vel.z);
+        void landingImpact;
+
         const endSpeed = Math.hypot(rig.vel.x, rig.vel.z);
         const result = {
+          landingSpeed: +landingSpeed.toFixed(2),
+          landingSprinting,
+          landingRecoveredSpeed: +landingRecoveredSpeed.toFixed(2),
+          standStillSpeed: +standStill.toFixed(2),
+          accelTo90: +t90.toFixed(3),
+          accelSpeed: +accelSpeed.toFixed(2),
+          reversalStart: +revStart.toFixed(2),
+          reversalTime: +revTime.toFixed(2),
+          reversalMinSpeed: +revMin.toFixed(2),
+          coyoteVy: +coyoteVy.toFixed(2),
+          bufferedJump,
           beforeSpeed: +beforeSpeed.toFixed(2),
           endSpeed: +endSpeed.toFixed(2),
           endVelYaw: +deg(Math.atan2(rig.vel.x, rig.vel.z)).toFixed(1),

@@ -768,7 +768,7 @@ export interface RigEvents {
   onDry?: () => void;
   onFootstep?: (side: 0 | 1, intensity: number) => void;
   onReloadEvent?: (kind: "magout" | "magin" | "bolt" | "drop" | "start") => void;
-  onLand?: (intensity: number) => void;
+  onLand?: (intensity: number, impact?: number) => void;
   onHit?: () => void;
   onDeath?: () => void;
   onEject?: (pos: THREE.Vector3, dir: THREE.Vector3) => void;
@@ -943,6 +943,12 @@ export class SoldierRig {
   private sprinting = false;
   private sprintSuppressT = 0;
   private moveSign = 1;
+  /** Grace window after walking off a ledge during which a jump still fires. */
+  private coyoteT = 0;
+  /** A jump pressed slightly before touchdown is remembered for this long. */
+  private jumpBufferT = 0;
+  /** Brief lockout after a hard landing: no sprint, reduced speed, knees still folded. */
+  private landRecoverT = 0;
 
   // smooth state
   private crouchAmt = 0;
@@ -1564,8 +1570,21 @@ export class SoldierRig {
   /*  Commands                                                         */
   /* ---------------------------------------------------------------- */
   jump() {
-    if (this.dead || !this.grounded || this.reloadT >= 0) return;
+    if (this.dead || this.reloadT >= 0) return;
+    // Coyote time: he may still kick off for ~120 ms after the ground drops away, which is what
+    // makes hopping a kerb or a gap feel like it obeyed the button.
+    if (this.grounded || this.coyoteT > 0) {
+      this.doJump();
+      return;
+    }
+    // Airborne and out of grace: remember the press so a slightly early jump still fires on landing.
+    this.jumpBufferT = 0.16;
+  }
+
+  private doJump() {
     this.grounded = false;
+    this.coyoteT = 0;
+    this.jumpBufferT = 0;
     this.vy = this.carryingBody ? 3.8 : 5.95;
     this.sLand.reset();
   }
@@ -1619,6 +1638,10 @@ export class SoldierRig {
 
   get isReloading() {
     return this.reloadT >= 0;
+  }
+  /** 0..1 stride cycle, exposed so the camera can bob in step with the feet. */
+  get stridePhase() {
+    return this.phase;
   }
   get isSprinting() {
     return this.sprinting;
@@ -1801,6 +1824,7 @@ export class SoldierRig {
         !this.carryingBody &&
         !this.combat.isBusy &&
         !this.combat.blocking &&
+        this.landRecoverT <= 0 &&
         Math.abs(rel) < (this.isPlayer ? 1.55 : 1.15) &&
         this.reloadT < 0;
       this.sprinting = sprintOK;
@@ -1819,10 +1843,12 @@ export class SoldierRig {
                   ? adsWalkSpd
                   : walkSpd;
       target = this.carryingBody ? baseSpd * this.carrySpeedMult : baseSpd;
+      if (this.landRecoverT > 0) target *= lerp(0.45, 1, clamp(1 - this.landRecoverT / 0.36, 0, 1));
     } else {
       this.sprinting = false;
     }
 
+    this.landRecoverT = Math.max(0, this.landRecoverT - dt);
     const freeRun = this.isPlayer && !inp.ads && this.aimBlend < 0.35 && !this.carryingBody && !this.combat.isBusy && !this.combat.blocking;
     // facing + direction of the legs relative to aim (with hysteresis to prevent 1-frame stride flips)
     let legOffset = 0;
@@ -1883,20 +1909,30 @@ export class SoldierRig {
     const steerable = freeRun && wantMove && this.grounded && this.combat.state === "idle";
     const wantSpeed = Math.hypot(desired.x, desired.z);
     const curSpeed = Math.hypot(this.vel.x, this.vel.z);
+    // Push-off has weight, stopping is instant: the player reaches stride speed over a quarter
+    // second but plants his feet the moment the stick comes back. Only the free-run branch below
+    // uses these; aiming and NPC motion keep the old snappy rate.
+    const accelR = this.sprinting ? 9.0 : 12.5;
+    const brakeR = 21;
     if (steerable && wantSpeed > 0.2) {
       if (curSpeed > 0.55) {
         const curAng = Math.atan2(this.vel.x, this.vel.z);
         const wantAng = Math.atan2(desired.x, desired.z);
-        const maxTurn = (this.sprinting ? 7.2 : 11.5) * (this.isPlayer ? 1 : 0.8) * dt;
-        const turn = clamp(wrapAngle(wantAng - curAng), -maxTurn, maxTurn);
-        const speed = damp(curSpeed, wantSpeed, rate, dt);
+        const delta = wrapAngle(wantAng - curAng);
+        // A sprint turns in a wide arc (~2 m radius), a walk pivots tight.
+        const maxTurn = (this.sprinting ? 6.0 : 9.0) * (this.isPlayer ? 1 : 0.85) * dt;
+        const turn = clamp(delta, -maxTurn, maxTurn);
+        // Hard turns scrub speed: he plants and swings around instead of orbiting at full pace.
+        const scrub = 1 - clamp(Math.abs(delta) / 2.2, 0, 1) * 0.45;
+        const targetSpeed = wantSpeed * scrub;
+        const speed = damp(curSpeed, targetSpeed, targetSpeed > curSpeed ? accelR : brakeR, dt);
         const ang = curAng + turn;
         this.vel.x = Math.sin(ang) * speed;
         this.vel.z = Math.cos(ang) * speed;
       } else {
         // Starting from a standstill: accelerate straight along the requested heading.
-        this.vel.x = damp(this.vel.x, desired.x, rate, dt);
-        this.vel.z = damp(this.vel.z, desired.z, rate, dt);
+        this.vel.x = damp(this.vel.x, desired.x, accelR, dt);
+        this.vel.z = damp(this.vel.z, desired.z, accelR, dt);
       }
     } else {
       this.vel.x = damp(this.vel.x, desired.x, rate, dt);
@@ -1924,7 +1960,10 @@ export class SoldierRig {
         this.grounded = true;
         this.vy = 0;
         this.sLand.kick(impact * 0.5);
-        this.events.onLand?.(clamp(impact / 6, 0.2, 1));
+        // Anything past a normal hop costs momentum for a beat: he absorbs the landing and
+        // pushes back up. Sprinting stays locked out until his feet are under him again.
+        if (impact > 6.6) this.landRecoverT = clamp((impact - 6.6) / 14, 0.06, 0.36);
+        this.events.onLand?.(clamp(impact / 6, 0.2, 1), impact);
       }
     } else {
       const dy = groundLevel - this.root.position.y;
@@ -1949,6 +1988,14 @@ export class SoldierRig {
         this.root.position.y = groundLevel;
         this.vy = 0;
       }
+    }
+
+    // Jump grace windows. coyoteT arms on every grounded frame and burns down in the air;
+    // a buffered press fires the moment the feet touch down.
+    this.coyoteT = this.grounded ? 0.12 : Math.max(0, this.coyoteT - dt);
+    if (this.jumpBufferT > 0) {
+      this.jumpBufferT = Math.max(0, this.jumpBufferT - dt);
+      if (this.grounded && !this.dead && this.reloadT < 0) this.doJump();
     }
 
     // body yaw + smooth turn banking

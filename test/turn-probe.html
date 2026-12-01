@@ -1,0 +1,149 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Turn probe — sprint then 90° camera turn, five moments</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #0a0d12; overflow: hidden; }
+      #tag { position: fixed; left: 8px; top: 8px; color: #e5e7eb; font: 12px monospace; z-index: 10; white-space: pre; text-shadow: 0 1px 2px #000; }
+      #legend { position: fixed; left: 8px; bottom: 8px; color: #cbd5e1; font: 12px monospace; z-index: 10; white-space: pre; text-shadow: 0 1px 2px #000; }
+    </style>
+  </head>
+  <body>
+    <div id="tag">loading…</div>
+    <div id="legend"><span style="color:#22d3ee">cyan</span> = body facing   <span style="color:#f59e0b">amber</span> = travel direction</div>
+    <script type="importmap">
+      { "imports": { "three": "/node_modules/three/build/three.module.js", "three/addons/": "/node_modules/three/examples/jsm/" } }
+    </script>
+    <script type="module">
+      import * as THREE from "three";
+      import { SoldierRig } from "/src/character/SoldierRig.ts";
+
+      const renderer = new THREE.WebGLRenderer({ antialias: true });
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.setPixelRatio(1);
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 1.18;
+      renderer.shadowMap.enabled = true;
+      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      document.body.appendChild(renderer.domElement);
+
+      const scene = new THREE.Scene();
+      scene.background = new THREE.Color(0x0e141c);
+      scene.fog = new THREE.Fog(0x0e141c, 26, 70);
+
+      const sun = new THREE.DirectionalLight(0xfff4e2, 3.0);
+      sun.position.set(9, 16, 14);
+      sun.castShadow = true;
+      sun.shadow.mapSize.set(2048, 2048);
+      sun.shadow.bias = -0.0006;
+      sun.shadow.normalBias = 0.03;
+      const sc = sun.shadow.camera;
+      sc.left = -14; sc.right = 14; sc.top = 10; sc.bottom = -10; sc.near = 1; sc.far = 60;
+      scene.add(sun);
+      scene.add(new THREE.HemisphereLight(0x9fc2e8, 0x3a3833, 1.35));
+      const rim = new THREE.DirectionalLight(0x8fb7ff, 1.6);
+      rim.position.set(-12, 7, -10);
+      scene.add(rim);
+
+      const ground = new THREE.Mesh(
+        new THREE.PlaneGeometry(80, 80),
+        new THREE.MeshStandardMaterial({ color: 0x39414c, roughness: 0.94, metalness: 0.02 }),
+      );
+      ground.rotation.x = -Math.PI / 2;
+      ground.receiveShadow = true;
+      scene.add(ground);
+      const grid = new THREE.GridHelper(80, 80, 0x5b6675, 0x333b46);
+      grid.position.y = 0.002;
+      scene.add(grid);
+
+      const COLS = [0, 5, 11, 20, 34];
+      const SPACING = 2.2;
+      const dt = 1 / 60;
+
+      function arrow(dir, color) {
+        return new THREE.ArrowHelper(
+          new THREE.Vector3(dir.x, 0, dir.z).normalize(),
+          new THREE.Vector3(0, 0.06, 0),
+          2.3,
+          color,
+          0.42,
+          0.26,
+        );
+      }
+
+      async function run() {
+        const rows = [];
+        for (let i = 0; i < COLS.length; i++) {
+          const rig = await SoldierRig.load(scene);
+          rig.isPlayer = true;
+          rig.root.position.set(0, 0, 0);
+          rig.aimYaw = 0;
+          rig.bodyYaw = 0;
+          rig.input.move.set(0, 0, 1);
+          rig.input.sprint = true;
+          for (let f = 0; f < 78; f++) rig.update(dt, 0);
+
+          // camera whips 90° to the left while W stays held
+          rig.aimYaw = Math.PI / 2;
+          rig.input.move.set(1, 0, 0);
+          for (let f = 0; f < COLS[i]; f++) rig.update(dt, 0);
+
+          const sp = Math.hypot(rig.vel.x, rig.vel.z);
+          rows.push({
+            i,
+            rig,
+            speed: sp,
+            bodyYaw: (rig.bodyYaw * 180) / Math.PI,
+            travelYaw: sp > 0.2 ? (Math.atan2(rig.vel.x, rig.vel.z) * 180) / Math.PI : null,
+            slip: sp > 0.2 ? Math.abs(((rig.bodyYaw - Math.atan2(rig.vel.x, rig.vel.z)) * 180) / Math.PI) : null,
+          });
+        }
+
+        // lay them out in a row, arrows at each chest
+        rows.forEach((r, i) => {
+          const x = (i - (rows.length - 1) / 2) * SPACING;
+          r.rig.root.position.x = x;
+          r.rig.root.position.z = 0;
+          const facing = new THREE.Vector3(Math.sin(r.rig.bodyYaw), 0, Math.cos(r.rig.bodyYaw));
+          const fa = arrow(facing, 0x22d3ee);
+          fa.position.set(x, 0.06, 0);
+          scene.add(fa);
+          if (r.speed > 0.2) {
+            const ta = arrow(new THREE.Vector3(r.rig.vel.x, 0, r.rig.vel.z), 0xf59e0b);
+            ta.position.set(x, 0.075, 0);
+            scene.add(ta);
+          }
+        });
+
+        const camera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 0.1, 200);
+        camera.position.set(0.3, 2.1, 7.6);
+        camera.lookAt(0, 1.02, 0);
+
+        const label = rows
+          .map((r) => {
+            const t = (COLS[r.i] * dt).toFixed(2);
+            if (r.travelYaw === null) return `t=${t}s  stopped`;
+            return `t=${t}s  body ${r.bodyYaw.toFixed(0)}°  travel ${r.travelYaw.toFixed(0)}°  slip ${r.slip.toFixed(0)}°  v ${r.speed.toFixed(1)}`;
+          })
+          .join("\n");
+        document.getElementById("tag").textContent = `sprint → 90° camera snap\n${label}`;
+
+        renderer.render(scene, camera);
+        window.__result = rows.map((r) => ({
+          t: +(COLS[r.i] * dt).toFixed(2),
+          speed: +r.speed.toFixed(2),
+          bodyYaw: +r.bodyYaw.toFixed(1),
+          travelYaw: r.travelYaw === null ? null : +r.travelYaw.toFixed(1),
+          slip: r.slip === null ? null : +r.slip.toFixed(1),
+        }));
+        window.__ready = true;
+      }
+
+      run().catch((err) => {
+        window.__result = { error: String(err && err.stack ? err.stack : err) };
+        document.getElementById("tag").textContent = String(err);
+      });
+    </script>
+  </body>
+</html>

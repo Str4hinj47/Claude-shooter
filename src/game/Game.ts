@@ -707,6 +707,10 @@ export class Game {
   private lastWheelSwitchMs = 0;
   private weaponConfigs: Partial<Record<WeaponId, WeaponCustomConfig>> = {};
   private pivotY = 1.5;
+  /** Small yaw offset the on-foot camera trails with while the body pivots. */
+  private camSway = 0;
+  private prevRigYaw = 0;
+  private bobPhase = 0;
   private raycaster = new THREE.Raycaster();
   private disposed = false;
   private ro?: ResizeObserver;
@@ -1423,8 +1427,10 @@ export class Game {
           this.sfx.magDrop();
         }
       },
-      onLand: (i) => {
+      onLand: (i, impact = 0) => {
         this.sfx.land(i);
+        // A heavy landing knocks the camera about a touch, so weight is felt, not just heard.
+        if (impact > 6.6) this.camTrauma = Math.min(1, this.camTrauma + clamp((impact - 6.6) / 12, 0, 0.42));
         if (this.phase === "ready" && !this.rig?.dead) {
           const radius = (4.2 + Math.min(1.5, i) * 6.5) * this.stats.footstepNoiseMult;
           this.emitNoise(this.rig.root.position, radius, 0.48, "land");
@@ -5558,7 +5564,10 @@ export class Game {
     const targetPivot = rig.dead ? 0.7 : rig.eyeHeight;
     this.pivotY = damp(this.pivotY, targetPivot, 18, rawDt);
     const root = rig.root.position;
-    const pivot = this.camPivotTmp.set(root.x, root.y + this.pivotY, root.z);
+    // Footstep bob: two dips per stride cycle. Kept to 2 cm — weight without motion sickness.
+    this.bobPhase = rig.stridePhase * Math.PI * 4;
+    const bob = this.binocularsOpen || this.showcase ? 0 : Math.sin(this.bobPhase) * 0.02 * clamp(rig.speed / 3.4, 0, 1);
+    const pivot = this.camPivotTmp.set(root.x, root.y + this.pivotY + bob, root.z);
 
     let yaw = this.camYaw;
     let pitch = this.camPitch;
@@ -5578,6 +5587,23 @@ export class Game {
       dist = lerp(this.zoomDist, 1.45, this.adsBlend);
       shoulder = lerp(0.55, 0.36, this.adsBlend);
     }
+    if (!this.binocularsOpen && !this.showcase) {
+      const spdN = clamp(rig.speed / 8.2, 0, 1);
+      // The camera eases out a little as he builds speed, so the run has a sense of travel.
+      dist += spdN * 0.34 * (1 - this.adsBlend);
+      shoulder += spdN * 0.05 * (1 - this.adsBlend);
+      // Turn sway: while the body pivots the camera trails a degree or two behind, so the
+      // turn is visible in frame instead of the world sliding underneath a locked lens.
+      const rigYaw = rig.root.rotation.y;
+      const yawVel = Math.atan2(Math.sin(rigYaw - this.prevRigYaw), Math.cos(rigYaw - this.prevRigYaw)) / Math.max(rawDt, 1e-4);
+      this.prevRigYaw = rigYaw;
+      const swayTarget = clamp(-yawVel * 0.014, -0.032, 0.032) * (1 - this.adsBlend);
+      this.camSway = damp(this.camSway, swayTarget, 9, rawDt);
+      yaw += this.camSway;
+    } else {
+      this.camSway = damp(this.camSway, 0, 9, rawDt);
+    }
+
     const p = pitch + kick * 0.01;
     const fwd = this.camFwdTmp.set(Math.sin(yaw) * Math.cos(p), Math.sin(p), Math.cos(yaw) * Math.cos(p));
     const right = this.camRightTmp.set(-Math.cos(yaw), 0, Math.sin(yaw));
