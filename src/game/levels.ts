@@ -577,6 +577,63 @@ interface StreetLampInfo {
   color: number;
 }
 
+/**
+ * Fake volumetric lamp shaft. A flat translucent cone reads as a hard-edged triangle; this
+ * fades the alpha out toward the silhouette (rim/angle falloff) and toward the ground, so the
+ * beam looks like haze catching the light instead of a plastic cone.
+ */
+function lightShaftMaterial(color: number, strength = 0.5) {
+  return new THREE.ShaderMaterial({
+    uniforms: { uColor: { value: new THREE.Color(color) }, uStrength: { value: strength } },
+    vertexShader: `
+      varying float vRim;
+      varying float vH;
+      void main() {
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        vec3 n = normalize(normalMatrix * normal);
+        float facing = abs(dot(n, normalize(-mv.xyz)));
+        vRim = pow(clamp(facing, 0.0, 1.0), 1.35);
+        vH = uv.y;
+        gl_Position = projectionMatrix * mv;
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uColor;
+      uniform float uStrength;
+      varying float vRim;
+      varying float vH;
+      void main() {
+        float heightFade = smoothstep(0.02, 0.55, vH) * (1.0 - 0.22 * vH);
+        float a = uStrength * vRim * heightFade;
+        gl_FragColor = vec4(uColor, a);
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+    toneMapped: false,
+  });
+}
+
+/** soft additive pool of spill light on the ground under a lamp (works without a real light) */
+function lampPoolTex(): THREE.Texture {
+  const c = document.createElement("canvas");
+  c.width = c.height = 128;
+  const g = c.getContext("2d")!;
+  const grd = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+  grd.addColorStop(0, "rgba(255,255,255,1)");
+  grd.addColorStop(0.35, "rgba(255,255,255,0.55)");
+  grd.addColorStop(0.72, "rgba(255,255,255,0.14)");
+  grd.addColorStop(1, "rgba(255,255,255,0)");
+  g.fillStyle = grd;
+  g.fillRect(0, 0, 128, 128);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+let LAMP_POOL_TEX: THREE.Texture | null = null;
+
 class Kit {
   colliders: THREE.Object3D[] = [];
   aabbs: THREE.Box3[] = [];
@@ -1677,24 +1734,18 @@ class Kit {
     );
 
     if (lit) {
-      const coneMat = new THREE.MeshBasicMaterial({
-        color,
-        transparent: true,
-        opacity: 0.045,
-        depthWrite: false,
-        blending: THREE.AdditiveBlending,
-        side: THREE.DoubleSide,
-      });
-      const cone = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 2.75, 1, 16, 1, true), coneMat);
-      cone.scale.set(1, 4.86, 1);
-      cone.position.set(0, 2.43, 1.62);
+      const cone = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 3.1, 1, 20, 1, true), lightShaftMaterial(color, 0.16));
+      cone.scale.set(1, 4.8, 1);
+      cone.position.set(0, 2.4, 1.62);
       cone.renderOrder = 2;
+      cone.frustumCulled = false;
       grp.add(cone);
 
       const sinR = Math.sin(ry);
       const cosR = Math.cos(ry);
       const wx = x + sinR * 1.62;
       const wz = z + cosR * 1.62;
+      this.lampPool(wx, wz, color, 4.6, 0.075, 0.42);
       this.streetLamps.push({
         head: new THREE.Vector3(wx, 4.82, wz),
         ground: new THREE.Vector3(wx, 0, wz),
@@ -1877,7 +1928,7 @@ class Kit {
 
   ship(x: number, z: number) {
     const hullMat = materialFor(0x2c4a66, { roughness: 0.58, metalness: 0.48, family: "metal", seed: 51 });
-    const superMat = materialFor(0xe8e6e0, { roughness: 0.48, metalness: 0.25 });
+    const superMat = materialFor(0xd2cec2, { roughness: 0.62, metalness: 0.18 });
     const deckMat = materialFor(0x4a4036, { roughness: 0.88, family: "wood", seed: 52 });
     const railMat = materialFor(0x22262a, { roughness: 0.6, metalness: 0.78 });
     const glass = materialFor(0x101418, { roughness: 0.16, metalness: 0.85 });
@@ -1936,6 +1987,20 @@ class Kit {
     this.aabbs.push(new THREE.Box3().setFromObject(supCol));
 
     this.scene.add(part(bevelledBox(7.28, 1.1, 6.28, 0.02), glass, [x, 5.4, z + 10], [0, 0, 0], false));
+    // porthole rows on the accommodation block so it does not read as a blank white slab
+    for (const py of [4.75, 6.45]) {
+      for (let pz = -2.2; pz <= 2.2; pz += 1.1) {
+        for (const sx of [-3.63, 3.63]) {
+          this.scene.add(part(new THREE.CylinderGeometry(0.17, 0.17, 0.06, 12), glass, [x + sx, py, z + 10 + pz], [0, 0, Math.PI / 2], false));
+        }
+      }
+    }
+    // warm working light over the aft deck + its spill on the planks
+    const deckLampMat = new THREE.MeshStandardMaterial({ color: 0xfff4d6, emissive: 0xffe9b0, emissiveIntensity: 2.4, roughness: 0.3 });
+    this.scene.add(part(new THREE.BoxGeometry(0.5, 0.16, 0.3), deckLampMat, [x, 3.95, z + 6.6]));
+    this.lampPool(x, z + 6.4, 0xffe9b0, 4.4, 3.56, 0.34);
+    this.scene.add(part(new THREE.BoxGeometry(0.5, 0.16, 0.3), deckLampMat, [x, 8.45, z + 7.2]));
+    this.lampPool(x, z + 7.4, 0xffe9b0, 3.2, 3.56, 0.22);
     const bridge = this.mesh(superMat, new RoundedBoxGeometry(8.2, 2.2, 5.2, 4, 0.2), x, 8 + 1.1, z + 10, 0);
     bridge.castShadow = true;
     this.scene.add(bridge);
@@ -2334,6 +2399,26 @@ class Kit {
   puddle(x: number, z: number, rx: number, rz: number) {
     const t = this.pTex("puddle", () => puddleTex(256, this.rng));
     this.decal(t, rx * 2, rz * 2, x, 0.095, z, this.rng() * Math.PI, 0.08, 0.55);
+  }
+
+  /** additive spill pool on the ground under a light, so far lamps still read at night */
+  lampPool(x: number, z: number, color = 0xffbe6b, radius = 5.2, y = 0.075, strength = 0.5) {
+    if (!LAMP_POOL_TEX) LAMP_POOL_TEX = lampPoolTex();
+    const mat = new THREE.MeshBasicMaterial({
+      map: LAMP_POOL_TEX,
+      color,
+      transparent: true,
+      opacity: strength,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(radius * 2, radius * 2), mat);
+    m.rotation.x = -Math.PI / 2;
+    m.position.set(x, y, z);
+    m.renderOrder = 1;
+    this.scene.add(m);
+    return m;
   }
 
   /** asphalt/concrete crack patch */
@@ -3380,12 +3465,42 @@ function populatePortCompound(K: Kit, embedded = false): void {
   // cargo ship (deck guards + boss)
   K.ship(0, -28);
 
-  // gangway stairs from the dock edge up to the ship deck
+  // gangway stairs from the dock edge up to the ship deck, carried on a steel frame with handrails
   const stepMat = new THREE.MeshStandardMaterial({ color: 0x5a554c, roughness: 0.9 });
+  const gangRail = materialFor(0x3a3f45, { roughness: 0.5, metalness: 0.7, family: "metal", seed: 147 });
   for (let i = 0; i < 6; i++) {
     K.solid(K.box(stepMat, 2.6, 0.5, 0.5, -1, 0.5 * i, -14 + 0.5 * i + 0.25, 0), "concrete");
   }
   K.solid(K.box(stepMat, 3, 0.6, 4, -1, 2.9, -9, 0), "concrete");
+  for (const [lx, lz] of [[-2.3, -10.6], [0.3, -10.6], [-2.3, -7.4], [0.3, -7.4]] as const) {
+    const leg = K.mesh(gangRail, new THREE.CylinderGeometry(0.07, 0.09, 2.9, 8), lx, 1.45, lz);
+    leg.castShadow = true;
+    content.add(leg);
+    content.add(part(new THREE.BoxGeometry(0.5, 0.1, 0.5), gangRail, [lx, 2.86, lz]));
+  }
+  content.add(part(new THREE.CylinderGeometry(0.04, 0.04, 4, 8), gangRail, [-2.5, 3.95, -9], [Math.PI / 2, 0, 0]));
+  content.add(part(new THREE.CylinderGeometry(0.04, 0.04, 4, 8), gangRail, [0.5, 3.95, -9], [Math.PI / 2, 0, 0]));
+  for (const rz of [-10.8, -9, -7.2]) {
+    content.add(part(new THREE.CylinderGeometry(0.035, 0.035, 1.05, 8), gangRail, [-2.5, 3.47, rz]));
+    content.add(part(new THREE.CylinderGeometry(0.035, 0.035, 1.05, 8), gangRail, [0.5, 3.47, rz]));
+  }
+  // dock clutter either side of the gangway
+  const palletMat = materialFor(0x6b5335, { roughness: 0.9, family: "wood", seed: 148 });
+  for (const [px, pz, pry] of [[3.4, -11.2, 0.1], [4.6, -10.1, -0.2], [-4.2, -11.4, 0.3]] as const) {
+    const pallet = K.mesh(palletMat, new THREE.BoxGeometry(1.2, 0.14, 1.0), px, 0.09, pz, pry);
+    pallet.receiveShadow = true;
+    content.add(pallet);
+    content.add(part(new THREE.BoxGeometry(1.2, 0.1, 0.12), palletMat, [px, 0.03, pz + 0.3], [0, pry, 0]));
+    content.add(part(new THREE.BoxGeometry(1.2, 0.1, 0.12), palletMat, [px, 0.03, pz - 0.3], [0, pry, 0]));
+  }
+  // coiled mooring cable on the quay
+  const coilMat = materialFor(0x4a4640, { roughness: 0.85, metalness: 0.4, family: "metal", seed: 149 });
+  for (let i = 0; i < 3; i++) {
+    const coil = K.mesh(coilMat, new THREE.TorusGeometry(0.62 - i * 0.11, 0.075, 8, 20), 5.6, 0.08 + i * 0.09, -12.4);
+    coil.rotation.x = Math.PI / 2;
+    coil.castShadow = true;
+    content.add(coil);
+  }
 
   // gantry cranes
   K.craneGantry(-13, -8.5, 16, 20);
@@ -3429,8 +3544,11 @@ function populatePortCompound(K: Kit, embedded = false): void {
       const lamp = K.mesh(new THREE.MeshStandardMaterial({ color: 0xfff4d0, emissive: 0xfff0c0, emissiveIntensity: 2.6 }), new THREE.SphereGeometry(0.28, 10, 8), lx, 12.35, fz + 0.12);
       K.scene.add(lamp);
     }
-    const cone = K.mesh(new THREE.MeshBasicMaterial({ color: 0xfff0c8, transparent: true, opacity: 0.04, side: THREE.DoubleSide, depthWrite: false }), new THREE.ConeGeometry(5, 12, 12, 1, true), fx + 0.7, 6.2, fz);
+    const cone = new THREE.Mesh(new THREE.ConeGeometry(5, 12, 20, 1, true), lightShaftMaterial(0xfff0c8, 0.14));
+    cone.position.set(fx + 0.7, 6.2, fz);
+    cone.renderOrder = 2;
     K.scene.add(cone);
+    K.lampPool(fx + 0.7, fz, 0xfff0c8, 7.5, 0.075, 0.3);
   }
 
   // weapon crates (destroyables)
@@ -3496,9 +3614,405 @@ function populatePortCompound(K: Kit, embedded = false): void {
   K.wireStrand(-13, -8.5, 13, -8.5, 17, 0.9);
 }
 
+/* ------------- approach aprons: painted markings, checkpoints, hardware ------------- */
+
+/**
+ * M6 — the south approach. A 40 m run of bare asphalt up to the fortress gate reads as an empty
+ * test arena, so give it a service road, a manned vehicle checkpoint, parked heavy vehicles and
+ * wall hardware: the player now runs a gauntlet instead of a plane.
+ */
+function dressCitadelApproach(K: Kit): void {
+  const content = K.scene;
+  const steel = materialFor(0x2f353e, { roughness: 0.52, metalness: 0.55, family: "metal", seed: 141 });
+  const concrete = materialFor(0x5a5f68, { roughness: 0.92, family: "concrete", seed: 142 });
+  const asphaltMat = materialFor(0x24272d, { roughness: 0.95, family: "asphalt", seed: 143, repeat: 5 });
+  const stripeMat = new THREE.MeshStandardMaterial({ color: 0xe8e4d6, roughness: 0.62 });
+
+  // service road up to the breached gate
+  const road = K.mesh(asphaltMat, new THREE.PlaneGeometry(10.5, 42), 0, 0.03, 75);
+  road.rotation.x = -Math.PI / 2;
+  road.receiveShadow = true;
+  content.add(road);
+  paintDashes(K, 0, 57, 94, 2.6, 3.4, 0.18, 0xd9d5c6, 0.32);
+  for (const sx of [-5.2, 5.2]) paintStrip(K, sx, 75, 0.13, 36, 0xd9d5c6, 0.24);
+  // stop bar + hatched no-go box in front of the gate
+  paintStrip(K, 0, 58.6, 10.2, 0.55, 0xd9d5c6, 0.4);
+  for (let i = 0; i < 7; i++) paintStrip(K, -4.2 + i * 1.4, 60.4, 0.42, 2.6, 0xd8a01c, 0.34, Math.PI / 4);
+
+  // ---- vehicle checkpoint: gatehouse, boom barrier, anti-ram blocks ----
+  const booth = K.mesh(steel, new RoundedBoxGeometry(2.6, 2.5, 2.4, 2, 0.06), -7.4, 1.25, 66);
+  booth.castShadow = true;
+  booth.receiveShadow = true;
+  content.add(booth);
+  K.colliderBox(2.6, 2.5, 2.4, -7.4, 0, 66, 0, "metal");
+  const boothRoof = K.mesh(new THREE.MeshStandardMaterial({ color: 0x1d2229, roughness: 0.8 }), new THREE.BoxGeometry(3.1, 0.16, 2.9), -7.4, 2.58, 66);
+  boothRoof.castShadow = true;
+  content.add(boothRoof);
+  const boothGlass = new THREE.Mesh(
+    new THREE.PlaneGeometry(2.0, 0.85),
+    new THREE.MeshStandardMaterial({ color: 0x0a0f16, emissive: 0x9fc0ff, emissiveIntensity: 0.55, roughness: 0.2, metalness: 0.6 }),
+  );
+  boothGlass.rotation.y = Math.PI / 2;
+  boothGlass.position.set(-6.06, 1.6, 66);
+  content.add(boothGlass);
+
+  const barrier = new THREE.Group();
+  barrier.position.set(-5.9, 0, 66);
+  content.add(barrier);
+  barrier.add(part(new THREE.CylinderGeometry(0.14, 0.17, 1.15, 10), steel, [0, 0.58, 0]));
+  barrier.add(part(new THREE.BoxGeometry(7.2, 0.17, 0.17), stripeMat, [3.6, 1.02, 0]));
+  for (let i = 0; i < 5; i++) {
+    barrier.add(part(new THREE.BoxGeometry(0.5, 0.185, 0.185), new THREE.MeshStandardMaterial({ color: 0xb42a22, roughness: 0.6 }), [0.7 + i * 1.45, 1.02, 0]));
+  }
+  // anti-ram blocks staggered across the approach
+  for (const [bx, bz, bry] of [[-4.4, 64.2, 0.06], [4.4, 64.2, -0.06], [-4.2, 70.5, -0.04], [4.2, 70.5, 0.04]] as const) {
+    const block = K.mesh(concrete, new RoundedBoxGeometry(2.6, 1.02, 0.9, 2, 0.05), bx, 0.51, bz, bry);
+    block.castShadow = true;
+    block.receiveShadow = true;
+    content.add(block);
+    K.colliderBox(2.6, 1.02, 0.9, bx, 0, bz, bry, "concrete");
+  }
+
+  // ---- parked heavy vehicles on the shoulder ----
+  K.truck(-12.5, 88, 0.14, 0x3d4a3c);
+  K.truck(-12.8, 78.5, 0.1, 0x3a4048);
+  K.truck(12.6, 90, Math.PI - 0.16, 0x44483e);
+  K.car(-11.6, 69, 0.06, 0x2f3a34, 0.95);
+  K.car(11.8, 72, Math.PI + 0.08, 0x35302c, 0.95);
+
+  // ---- gate hardware: sandbag emplacements flanking the breach ----
+  K.sandbag(-6.2, 57.6, 0.18, 6);
+  K.sandbag(6.2, 57.6, -0.18, 6);
+  const crateMat = new THREE.MeshStandardMaterial({ color: 0x4a5136, roughness: 0.86 });
+  K.crate(crateMat, -9.4, 58.2, 1.15, 0.3);
+  K.crate(crateMat, -9.9, 59.4, 0.95, -0.2);
+  K.crate(crateMat, 9.5, 58.6, 1.1, -0.3);
+  K.barrel(new THREE.MeshStandardMaterial({ color: 0x9b2c22, roughness: 0.5, metalness: 0.7 }), -10.6, 61.2);
+  K.barrel(new THREE.MeshStandardMaterial({ color: 0x2f4b6e, roughness: 0.5, metalness: 0.7 }), 10.4, 61.4);
+  K.trafficCone(-3.2, 63.2, 0.2);
+  K.trafficCone(3.4, 67.4, -0.2);
+  K.trafficCone(-3.0, 71.8, 0.4);
+
+  // ---- floodlight masts over the checkpoint ----
+  for (const mx of [-17.5, 17.5]) {
+    const mastMat = materialFor(0x33383f, { roughness: 0.5, metalness: 0.65, family: "metal", seed: 144 });
+    const mast = K.mesh(mastMat, new THREE.CylinderGeometry(0.11, 0.17, 9.2, 10), mx, 4.6, 63);
+    mast.castShadow = true;
+    content.add(mast);
+    K.colliderBox(0.35, 9.2, 0.35, mx, 0, 63, 0, "metal");
+    content.add(part(new THREE.BoxGeometry(2.4, 0.14, 0.14), mastMat, [mx + (mx < 0 ? 1.2 : -1.2), 8.9, 63]));
+    for (let i = 0; i < 3; i++) {
+      const lx = mx + (mx < 0 ? 0.4 + i * 0.85 : -0.4 - i * 0.85);
+      content.add(
+        part(
+          new THREE.BoxGeometry(0.7, 0.34, 0.42),
+          new THREE.MeshStandardMaterial({ color: 0x1a1f26, emissive: 0xdfeaff, emissiveIntensity: 1.15, roughness: 0.4 }),
+          [lx, 8.66, 63],
+        ),
+      );
+    }
+    K.lampPool(mx + (mx < 0 ? 1.2 : -1.2), 63, 0xdce8ff, 9.5, 0.076, 0.3);
+  }
+
+  // ---- south wall dressing: pilasters, cap course, razor wire ----
+  const pilasterMat = materialFor(0x4c515c, { roughness: 0.9, family: "stone", seed: 145 });
+  const wallSegs: [number, number][] = [[-66, -25], [-17, -4], [4, 17], [25, 66]]; // inside faces, clear of the gaps
+  for (const [x0, x1] of wallSegs) {
+    for (let x = x0; x <= x1; x += 7.5) {
+      if (Math.abs(Math.abs(x) - 14) < 2.8) continue;
+      const p = K.mesh(pilasterMat, new THREE.BoxGeometry(0.7, 4.2, 1.5), x, 2.1, 54);
+      p.castShadow = true;
+      p.receiveShadow = true;
+      content.add(p);
+    }
+    const cap = K.mesh(pilasterMat, new THREE.BoxGeometry(x1 - x0, 0.28, 1.5), (x0 + x1) / 2, 4.34, 54);
+    cap.castShadow = true;
+    content.add(cap);
+  }
+  razorWire(K, -66, 66, 54, 4.62, (x) => Math.abs(x) < 4.4 || Math.abs(x) > 66 || Math.abs(Math.abs(x) - 14) < 2.8 || (Math.abs(x) > 18 && Math.abs(x) < 25));
+  K.wallStreak(-46, 2.2, 54.76, 9, 4, 0, false);
+  K.wallStreak(40, 2.2, 54.76, 12, 4, 0, true);
+  K.wallStreak(-30, 2.2, 54.76, 8, 4, 0, true);
+  K.wallStreak(28, 2.2, 54.76, 7, 4, 0, false);
+
+  // ---- apron wear so the asphalt is not a blank sheet ----
+  for (let i = 0; i < 9; i++) K.groundStain(-14 + K.rng() * 28, 57 + K.rng() * 36, 0.7 + K.rng() * 1.1);
+  for (const [px, pz] of [[-3.4, 74], [3.8, 80], [-6.2, 85], [2.6, 61], [-2.2, 91]] as const) K.puddle(px, pz, 1.1 + K.rng() * 0.6, 0.8 + K.rng() * 0.5);
+  for (let i = 0; i < 5; i++) K.cracks(-13 + K.rng() * 26, 58 + K.rng() * 34, 2.2 + K.rng() * 1.6);
+  K.dirtMound(-20, 92, 1.6);
+  K.dirtMound(19, 58, 1.3);
+}
+
+/**
+ * M4 — the southern quay. Trailer bays, stacked boxes and cable reels so the run from the ship to
+ * the extraction boat is a working container terminal instead of bare concrete.
+ */
+function dressPortQuay(K: Kit): void {
+  const content = K.scene;
+  const reelMat = materialFor(0x4a4640, { roughness: 0.85, metalness: 0.4, family: "metal", seed: 171 });
+  const palletMat = materialFor(0x6b5335, { roughness: 0.9, family: "wood", seed: 172 });
+
+  // painted trailer bays down both flanks
+  for (const sx of [-1, 1]) {
+    for (let i = 0; i < 3; i++) {
+      const bx = sx * (10 + i * 7.2);
+      for (const dz of [-5.6, 5.6]) paintStrip(K, bx, 40 + dz, 6.4, 0.14, 0xdedac8, 0.3);
+      paintStrip(K, bx - 3.2 * sx, 40, 0.14, 11.2, 0xdedac8, 0.3);
+    }
+  }
+  paintStrip(K, 0, 33, 9.0, 0.3, 0xdedac8, 0.26);
+  for (let i = 0; i < 5; i++) paintStrip(K, -2.4 + i * 1.2, 31.2, 0.5, 2.2, 0xd8a01c, 0.26, Math.PI / 4);
+
+  // stacked boxes + ground clutter
+  K.container(-24, 2.68, 36.5, 0.06, 0x3f4a52);
+  K.container(24, 2.68, 43.5, -0.05, 0x4a4034);
+  K.container(-24.2, 2.68, 43.5, 0.02, 0x46503e);
+  for (const [rx, rz] of [[7.4, 36.4], [-7.2, 44.2], [7.6, 45.0]] as const) {
+    for (let i = 0; i < 2; i++) {
+      const reel = K.mesh(reelMat, new THREE.CylinderGeometry(0.62, 0.62, 0.34, 18), rx, 0.62 + i * 0.4, rz);
+      reel.rotation.z = Math.PI / 2;
+      reel.castShadow = true;
+      content.add(reel);
+    }
+  }
+  for (const [px, pz, pry] of [[-7.8, 33.2, 0.2], [8.2, 32.4, -0.3]] as const) {
+    const pallet = K.mesh(palletMat, new THREE.BoxGeometry(1.2, 0.14, 1.0), px, 0.09, pz, pry);
+    content.add(pallet);
+  }
+  K.barrel(new THREE.MeshStandardMaterial({ color: 0x2f4b6e, roughness: 0.5, metalness: 0.7 }), -8.6, 30.4);
+  K.barrel(new THREE.MeshStandardMaterial({ color: 0x9b2c22, roughness: 0.5, metalness: 0.7 }), 8.8, 30.6);
+
+  for (let i = 0; i < 8; i++) K.groundStain(-20 + K.rng() * 40, 30 + K.rng() * 20, 0.7 + K.rng() * 1.0);
+  for (const [px, pz] of [[-4.4, 38], [4.8, 44], [-2.2, 30.5]] as const) K.puddle(px, pz, 1.1 + K.rng() * 0.6, 0.8 + K.rng() * 0.4);
+}
+
+/**
+ * M6 — the inner parade ground. Floodlit masts, painted formation lanes and staging clusters so
+ * the 100 m crossing between the south wall and the skyway reads as a garrison, not a car park.
+ */
+function dressCitadelCourtyard(K: Kit): void {
+  const content = K.scene;
+  const mastMat = materialFor(0x33383f, { roughness: 0.5, metalness: 0.65, family: "metal", seed: 161 });
+  const lampMat = new THREE.MeshStandardMaterial({ color: 0x1a1f26, emissive: 0xdfeaff, emissiveIntensity: 1.05, roughness: 0.4 });
+  const crateMat = new THREE.MeshStandardMaterial({ color: 0x4a5136, roughness: 0.86 });
+
+  // floodlight masts along the formation lanes
+  for (const [mx, mz] of [[-11, 44], [11, 44], [-11, 6], [11, 6]] as const) {
+    const mast = K.mesh(mastMat, new THREE.CylinderGeometry(0.1, 0.16, 8.6, 10), mx, 4.3, mz);
+    mast.castShadow = true;
+    content.add(mast);
+    K.colliderBox(0.32, 8.6, 0.32, mx, 0, mz, 0, "metal");
+    content.add(part(new THREE.BoxGeometry(2.2, 0.13, 0.13), mastMat, [mx + (mx < 0 ? 1.1 : -1.1), 8.32, mz]));
+    for (let i = 0; i < 3; i++) {
+      content.add(part(new THREE.BoxGeometry(0.62, 0.3, 0.38), lampMat, [mx + (mx < 0 ? 0.4 + i * 0.78 : -0.4 - i * 0.78), 8.1, mz]));
+    }
+    K.lampPool(mx + (mx < 0 ? 1.1 : -1.1), mz, 0xdce8ff, 10.5, 0.077, 0.26);
+  }
+
+  // painted formation lanes + a vehicular cross-hatch box
+  for (const lx of [-7.2, 7.2]) {
+    paintStrip(K, lx, 27, 0.12, 46, 0xd9d5c6, 0.2);
+    paintStrip(K, lx + 0.45, 27, 0.1, 46, 0xd9d5c6, 0.16);
+  }
+  for (let i = 0; i < 6; i++) paintStrip(K, -9.5 + i * 3.8, 50.6, 0.16, 3.2, 0xd9d5c6, 0.22);
+  for (let i = 0; i < 8; i++) {
+    paintStrip(K, -3.6, 46 - i * 1.6, 7.2, 0.14, 0xd8a01c, 0.22);
+  }
+  paintStrip(K, 0, 46, 7.6, 0.3, 0xd9d5c6, 0.3);
+
+  // staging: stacked conex boxes, crates and drums off the centre lane
+  for (const sx of [-14, 14]) {
+    K.container(sx, 2.68, 38.4, 0.05, 0x3f4a44);
+    K.container(sx + (sx < 0 ? 6.4 : -6.4), 2.68, 38.4, -0.05, 0x46504a);
+  }
+  K.container(-22, 2.68, 8.2, -0.04, 0x3b4248);
+  K.crate(crateMat, -8.6, 30.2, 1.2, 0.3);
+  K.crate(crateMat, -9.3, 31.4, 0.95, -0.2);
+  K.crate(crateMat, 8.6, 30.2, 1.15, -0.3);
+  K.crate(crateMat, 9.4, 31.4, 0.9, 0.2);
+  K.crate(crateMat, 8.8, 18.6, 1.05, 0.5);
+  K.crate(crateMat, -8.8, 18.4, 1.05, -0.4);
+  K.barrel(new THREE.MeshStandardMaterial({ color: 0x9b2c22, roughness: 0.5, metalness: 0.7 }), -10.4, 28.6);
+  K.barrel(new THREE.MeshStandardMaterial({ color: 0x2f4b6e, roughness: 0.5, metalness: 0.7 }), 10.4, 28.8);
+  K.sandbag(-7.4, 34.6, 0.2, 6);
+  K.sandbag(7.4, 34.6, -0.2, 6);
+  // parked hard-top on the east shoulder
+  K.truck(19.5, 46.5, 0.12, 0x3d4a3c);
+
+  // apron wear across the parade ground
+  for (let i = 0; i < 10; i++) K.groundStain(-18 + K.rng() * 36, 4 + K.rng() * 46, 0.7 + K.rng() * 1.2);
+  for (const [px, pz] of [[-4.2, 40], [4.6, 24], [-3.4, 12], [5.2, 46], [0.8, 33]] as const) K.puddle(px, pz, 1.2 + K.rng() * 0.7, 0.8 + K.rng() * 0.5);
+}
+
+/**
+ * M5 — the Meridian approach. Corporate boulevard instead of a bare apron: lane paint, valet
+ * bays, clipped hedges, a monument sign and a guard checkpoint before the compound wall.
+ */
+function dressHQApproach(K: Kit): void {
+  const content = K.scene;
+  const asphaltMat = materialFor(0x33363b, { roughness: 0.9, family: "asphalt", seed: 151, repeat: 6 });
+  const concrete = materialFor(0x5c6068, { roughness: 0.9, family: "concrete", seed: 152 });
+  const steel = materialFor(0x2f353e, { roughness: 0.52, metalness: 0.55, family: "metal", seed: 153 });
+  const hedgeMat = materialFor(0x2c3f27, { roughness: 0.96, family: "grass", seed: 154 });
+
+  // driveway
+  const road = K.mesh(asphaltMat, new THREE.PlaneGeometry(9.6, 30), 0, 0.03, 31);
+  road.rotation.x = -Math.PI / 2;
+  road.receiveShadow = true;
+  content.add(road);
+  paintDashes(K, 0, 17, 45, 2.4, 3.2, 0.16, 0xdfdacb, 0.36);
+  for (const sx of [-4.7, 4.7]) paintStrip(K, sx, 31, 0.12, 27, 0xdfdacb, 0.26);
+  // pedestrian crossing at the entrance
+  for (let i = 0; i < 6; i++) paintStrip(K, -4.0 + i * 1.6, 19.4, 0.62, 3.4, 0xdfdacb, 0.4);
+
+  // valet bays marked either side + parked cars
+  for (const z of [25.5, 30.5, 35.5, 40.5]) {
+    paintStrip(K, -7.6, z, 0.1, 4.4, 0xdfdacb, 0.22);
+    paintStrip(K, 7.6, z, 0.1, 4.4, 0xdfdacb, 0.22);
+  }
+  K.car(-9.4, 26, 0.02, 0x2c3440, 1);
+  K.car(-9.4, 32.5, -0.02, 0x3a3f47, 1);
+  K.car(9.4, 28, Math.PI + 0.02, 0x494440, 1);
+  K.car(9.4, 38.5, Math.PI - 0.03, 0x2a3038, 1);
+
+  // clipped hedge planters flanking the drive
+  for (const z of [21.5, 27, 32.5, 38, 43.5]) {
+    for (const sx of [-6.6, 6.6]) {
+      const planter = K.mesh(concrete, new THREE.BoxGeometry(2.4, 0.42, 1.1), sx, 0.21, z);
+      planter.receiveShadow = true;
+      content.add(planter);
+      const hedge = K.mesh(hedgeMat, new RoundedBoxGeometry(2.2, 0.62, 0.92, 3, 0.12), sx, 0.72, z);
+      hedge.castShadow = true;
+      hedge.receiveShadow = true;
+      content.add(hedge);
+      K.colliderBox(2.4, 1.0, 1.1, sx, 0, z, 0, "concrete");
+    }
+  }
+
+  // monument sign facing the road
+  const signMat = new THREE.MeshStandardMaterial({ color: 0x22262c, roughness: 0.55, metalness: 0.35 });
+  for (const sx of [-1.5, 1.5]) {
+    const post = K.mesh(signMat, new THREE.BoxGeometry(0.24, 3.0, 0.24), 11.4 + sx * 0.02, 1.5, 40.4 + sx);
+    post.castShadow = true;
+    content.add(post);
+  }
+  const signPanel = K.mesh(signMat, new THREE.BoxGeometry(0.3, 1.5, 4.6), 11.4, 3.4, 40.4);
+  signPanel.castShadow = true;
+  content.add(signPanel);
+  K.colliderBox(0.4, 3.6, 4.8, 11.4, 0, 40.4, 0, "metal");
+  // lit MERIDIAN wordmark on the sign
+  const signTex = K.pTex("meridian-sign", () => {
+    const c = document.createElement("canvas");
+    c.width = 512;
+    c.height = 160;
+    const g = c.getContext("2d")!;
+    g.fillStyle = "#1a1e24";
+    g.fillRect(0, 0, 512, 160);
+    g.fillStyle = "#f2d59a";
+    g.font = "bold 74px sans-serif";
+    g.textAlign = "center";
+    g.fillText("MERIDIAN", 256, 84);
+    g.fillStyle = "#8a909e";
+    g.font = "bold 24px sans-serif";
+    g.fillText("GLOBAL  HOLDINGS", 256, 126);
+    const t = new THREE.CanvasTexture(c);
+    t.colorSpace = THREE.SRGBColorSpace;
+    return t;
+  });
+  const wordmark = new THREE.Mesh(
+    new THREE.PlaneGeometry(4.3, 1.34),
+    new THREE.MeshStandardMaterial({ map: signTex, emissive: 0xffffff, emissiveMap: signTex, emissiveIntensity: 0.5, roughness: 0.5 }),
+  );
+  wordmark.rotation.y = -Math.PI / 2;
+  wordmark.position.set(11.23, 3.4, 40.4);
+  content.add(wordmark);
+
+  // guard checkpoint: booth, boom, anti-ram blocks
+  const booth = K.mesh(steel, new RoundedBoxGeometry(2.4, 2.4, 2.2, 2, 0.06), -6.9, 1.2, 18.5);
+  booth.castShadow = true;
+  content.add(booth);
+  K.colliderBox(2.4, 2.4, 2.2, -6.9, 0, 18.5, 0, "metal");
+  const roof = K.mesh(new THREE.MeshStandardMaterial({ color: 0x1d2229, roughness: 0.8 }), new THREE.BoxGeometry(2.9, 0.16, 2.7), -6.9, 2.48, 18.5);
+  content.add(roof);
+  const glassPane = new THREE.Mesh(
+    new THREE.PlaneGeometry(1.8, 0.8),
+    new THREE.MeshStandardMaterial({ color: 0x0b1118, emissive: 0xffe6b0, emissiveIntensity: 0.42, roughness: 0.2, metalness: 0.6 }),
+  );
+  glassPane.rotation.y = Math.PI / 2;
+  glassPane.position.set(-5.66, 1.55, 18.5);
+  content.add(glassPane);
+  const barrier = new THREE.Group();
+  barrier.position.set(-5.5, 0, 18.5);
+  content.add(barrier);
+  barrier.add(part(new THREE.CylinderGeometry(0.13, 0.16, 1.1, 10), steel, [0, 0.55, 0]));
+  barrier.add(part(new THREE.BoxGeometry(6.4, 0.16, 0.16), new THREE.MeshStandardMaterial({ color: 0xe8e4d6, roughness: 0.6 }), [3.2, 0.98, 0]));
+  for (let i = 0; i < 4; i++) {
+    barrier.add(part(new THREE.BoxGeometry(0.45, 0.175, 0.175), new THREE.MeshStandardMaterial({ color: 0xb42a22, roughness: 0.6 }), [0.7 + i * 1.5, 0.98, 0]));
+  }
+  for (const [bx, bz] of [[-4.0, 16.2], [4.0, 16.2], [-4.0, 21.4], [4.0, 21.4]] as const) {
+    const block = K.mesh(concrete, new RoundedBoxGeometry(2.4, 0.95, 0.85, 2, 0.05), bx, 0.48, bz);
+    block.castShadow = true;
+    block.receiveShadow = true;
+    content.add(block);
+    K.colliderBox(2.4, 0.95, 0.85, bx, 0, bz, 0, "concrete");
+  }
+  // bollard line along the pedestrian edge
+  const bollardMat = new THREE.MeshStandardMaterial({ color: 0x3c4149, roughness: 0.45, metalness: 0.6 });
+  for (let z = 17; z <= 44; z += 3.6) {
+    for (const sx of [-5.6, 5.6]) {
+      const b = K.mesh(bollardMat, new THREE.CylinderGeometry(0.09, 0.11, 0.92, 10), sx, 0.46, z);
+      content.add(b);
+    }
+  }
+  // wet apron wear
+  for (let i = 0; i < 7; i++) K.groundStain(-9 + K.rng() * 18, 20 + K.rng() * 24, 0.6 + K.rng() * 0.9);
+  for (const [px, pz] of [[-2.6, 24], [3.2, 33.5], [-3.8, 41], [1.8, 19.5]] as const) K.puddle(px, pz, 1.0 + K.rng() * 0.5, 0.7 + K.rng() * 0.4);
+  for (let i = 0; i < 4; i++) K.cracks(-7 + K.rng() * 14, 18 + K.rng() * 26, 2.0 + K.rng() * 1.4);
+}
+
+
+
+/** flat painted marking (lane dash, edge line, stop bar, stencil) — visual only, no collision */
+function paintStrip(K: Kit, x: number, z: number, w: number, l: number, color = 0xd9d5c6, opacity = 0.5, ry = 0) {
+  const m = new THREE.Mesh(
+    new THREE.PlaneGeometry(w, l),
+    new THREE.MeshBasicMaterial({
+      color,
+      transparent: true,
+      opacity,
+      depthWrite: false,
+      toneMapped: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4,
+    }),
+  );
+  m.rotation.set(-Math.PI / 2, ry, 0, "YXZ");
+  m.position.set(x, 0.06, z);
+  K.scene.add(m);
+  return m;
+}
+
+/** dashed centre line between two z coordinates */
+function paintDashes(K: Kit, x: number, z0: number, z1: number, dash = 2.2, gap = 3.0, w = 0.16, color = 0xd9d5c6, opacity = 0.42) {
+  for (let z = z0; z + dash <= z1; z += dash + gap) paintStrip(K, x, z + dash / 2, w, dash, color, opacity);
+}
+
+/** swaying razor-wire coil along a wall top (rings, like the HQ perimeter) */
+function razorWire(K: Kit, x0: number, x1: number, z: number, y: number, skip: (x: number) => boolean) {
+  const wireMat = new THREE.MeshStandardMaterial({ color: 0x8a8f96, roughness: 0.42, metalness: 0.9 });
+  for (let x = x0; x <= x1; x += 1.4) {
+    if (skip(x)) continue;
+    const ring = K.mesh(wireMat, new THREE.TorusGeometry(0.38, 0.028, 6, 10), x, y, z);
+    ring.rotation.x = Math.PI / 2;
+    ring.rotation.z = x * 0.4;
+    K.scene.add(ring);
+  }
+}
+
 function buildPort(content: THREE.Object3D, main: THREE.Scene, renderer: THREE.WebGLRenderer): LevelResult {
   const K = new Kit(content, 5150);
-  K.clearZone(0, -10, 8);
+  K.clearZone(0, 6, 8);
   K.clearZone(0, 48, 8);
   const ambient = setupAmbient(main, renderer, {
     sunElev: 20,
@@ -3521,6 +4035,7 @@ function buildPort(content: THREE.Object3D, main: THREE.Scene, renderer: THREE.W
   content.add(ambient.sun, ambient.hemi, ambient.skyMesh);
   if (ambient.stars) content.add(ambient.stars);
   populatePortCompound(K, false);
+  dressPortQuay(K);
   return finish(K, ambient);
 }
 
@@ -3761,6 +4276,7 @@ function buildHQ(content: THREE.Object3D, main: THREE.Scene, renderer: THREE.Web
   content.add(ambient.sun, ambient.hemi, ambient.skyMesh);
   if (ambient.stars) content.add(ambient.stars);
   populateHQCompound(K, false);
+  dressHQApproach(K);
   return finish(K, ambient);
 }
 
@@ -3804,7 +4320,7 @@ function populateCitadelCompound(K: Kit, embedded = false): void {
     K.parapet(tx, 54, 4.4, 4.4, 4.5, darkSteel);
     K.stairs({ x: tx + (tx < 0 ? -3.2 : 3.2), z: 60.5, alongZ: true, dir: -1, steps: 15, rise: 0.3, run: 0.52, width: 1.4, mat: stairMat });
   }
-  K.sandbag(0, 62, 0, 6);
+  K.sandbag(-8.6, 57.2, 0.32, 6);
   K.container(-22, 0, 66, 0.25, 0x3b4248);
   K.container(22, 0, 66, -0.25, 0x3b4248);
 
@@ -3819,7 +4335,7 @@ function populateCitadelCompound(K: Kit, embedded = false): void {
   K.containerRow(14, 38, 2);
   K.containerRow(-22, 8, 2);
   K.containerRow(22, 8, 2);
-  K.container(0, 0, 26, Math.PI / 2, 0x323b45);
+  K.container(0, 0, 26, Math.PI / 2, 0x4c555f);
   K.sandbag(-8, 20, 0, 6);
   K.sandbag(8, 20, 0, 6);
 
@@ -3965,6 +4481,8 @@ function buildCitadel(content: THREE.Object3D, main: THREE.Scene, renderer: THRE
   content.add(ambient.sun, ambient.hemi, ambient.skyMesh);
   if (ambient.stars) content.add(ambient.stars);
   populateCitadelCompound(K, false);
+  dressCitadelApproach(K);
+  dressCitadelCourtyard(K);
   return finish(K, ambient);
 }
 

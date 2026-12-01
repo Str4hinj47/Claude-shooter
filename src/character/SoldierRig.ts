@@ -1875,8 +1875,33 @@ export class SoldierRig {
             : this.isPlayer
               ? 6.5
               : 3.2;
-    this.vel.x = damp(this.vel.x, desired.x, rate, dt);
-    this.vel.z = damp(this.vel.z, desired.z, rate, dt);
+    // Free-run steering. The input vector is camera-relative, so turning the camera used to
+    // rotate the velocity instantly while the body still had to catch up: the character kept
+    // his heading and slid sideways for a beat, which reads as drifting. Instead, swing the
+    // velocity around toward the new heading at a limited turn rate (tight at a walk, wider at a
+    // sprint) and let the body face where he is actually going. Aiming keeps the old strafe.
+    const steerable = freeRun && wantMove && this.grounded && this.combat.state === "idle";
+    const wantSpeed = Math.hypot(desired.x, desired.z);
+    const curSpeed = Math.hypot(this.vel.x, this.vel.z);
+    if (steerable && wantSpeed > 0.2) {
+      if (curSpeed > 0.55) {
+        const curAng = Math.atan2(this.vel.x, this.vel.z);
+        const wantAng = Math.atan2(desired.x, desired.z);
+        const maxTurn = (this.sprinting ? 7.2 : 11.5) * (this.isPlayer ? 1 : 0.8) * dt;
+        const turn = clamp(wrapAngle(wantAng - curAng), -maxTurn, maxTurn);
+        const speed = damp(curSpeed, wantSpeed, rate, dt);
+        const ang = curAng + turn;
+        this.vel.x = Math.sin(ang) * speed;
+        this.vel.z = Math.cos(ang) * speed;
+      } else {
+        // Starting from a standstill: accelerate straight along the requested heading.
+        this.vel.x = damp(this.vel.x, desired.x, rate, dt);
+        this.vel.z = damp(this.vel.z, desired.z, rate, dt);
+      }
+    } else {
+      this.vel.x = damp(this.vel.x, desired.x, rate, dt);
+      this.vel.z = damp(this.vel.z, desired.z, rate, dt);
+    }
     if (!wantMove && !this.dead && this.combat.state !== "dodge" && this.combat.state !== "attack" && this.grounded && Math.hypot(this.vel.x, this.vel.z) < 0.04) {
       this.vel.x = 0;
       this.vel.z = 0;
@@ -1931,8 +1956,15 @@ export class SoldierRig {
     if (!this.dead) {
       const diff = wrapAngle(this.aimYaw - this.bodyYaw);
       if (wantMove) {
-        const targetBodyYaw = freeRun ? psi : this.aimYaw + this.legOffsetS;
-        this.bodyYaw = dampAngle(this.bodyYaw, targetBodyYaw, this.isPlayer ? 17 : 11, dt);
+        // Face the direction he is actually travelling, not the raw stick direction: after a
+        // camera turn the two differ for a few frames and using the stick made him moonwalk.
+        const speedNow = Math.hypot(this.vel.x, this.vel.z);
+        const travelYaw = speedNow > 0.55 ? Math.atan2(this.vel.x, this.vel.z) : psi;
+        const targetBodyYaw = freeRun ? travelYaw : this.aimYaw + this.legOffsetS;
+        // Free-run pivots hard (the body has to beat the velocity swing, otherwise he runs
+        // crab-wise for a quarter second while the legs catch up).
+        const turnRate = freeRun ? (this.sprinting ? (this.isPlayer ? 24 : 12) : this.isPlayer ? 28 : 14) : this.isPlayer ? 17 : 11;
+        this.bodyYaw = dampAngle(this.bodyYaw, targetBodyYaw, turnRate, dt);
         this.turning = false;
       } else {
         const aiming = this.aimBlend > 0.5;

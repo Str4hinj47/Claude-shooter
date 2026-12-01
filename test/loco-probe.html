@@ -1,0 +1,99 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Locomotion probe — camera turn while running</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #0a0d12; overflow: hidden; }
+      #tag { position: fixed; left: 8px; top: 8px; color: #e5e7eb; font: 12px monospace; z-index: 10; white-space: pre; }
+    </style>
+  </head>
+  <body>
+    <div id="tag">loading…</div>
+    <script type="importmap">
+      { "imports": { "three": "/node_modules/three/build/three.module.js", "three/addons/": "/node_modules/three/examples/jsm/" } }
+    </script>
+    <script type="module">
+      import * as THREE from "three";
+      import { SoldierRig } from "/src/character/SoldierRig.ts";
+
+      const tag = document.getElementById("tag");
+      const log = [];
+      const deg = (r) => (r * 180) / Math.PI;
+      const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+
+      async function run() {
+        const scene = new THREE.Scene();
+        const rig = await SoldierRig.load(scene);
+        rig.isPlayer = true; // the player rig is the one with free-run steering
+        rig.root.position.set(0, 0, 0);
+        rig.aimYaw = 0;
+        rig.bodyYaw = 0;
+        rig.input.move.set(0, 0, 1);
+        rig.input.sprint = true;
+
+        // 1.2 s of straight sprint so the velocity is settled at ~run speed.
+        const dt = 1 / 60;
+        for (let i = 0; i < 72; i++) rig.update(dt, 0);
+
+        const beforeSpeed = Math.hypot(rig.vel.x, rig.vel.z);
+        // The player swings the camera 90 degrees to the left in one frame, still holding W:
+        // Game.ts rebuilds the move vector from the camera basis, so the input direction jumps
+        // instantly while the character has to physically turn.
+        rig.aimYaw = Math.PI / 2;
+        rig.input.move.set(1, 0, 0);
+
+        let worstSlip = 0;
+        for (let i = 1; i <= 36; i++) {
+          rig.update(dt, 0);
+          const speed = Math.hypot(rig.vel.x, rig.vel.z);
+          const velYaw = speed > 0.2 ? Math.atan2(rig.vel.x, rig.vel.z) : rig.bodyYaw;
+          // slip = how far the body faces away from where it is actually travelling
+          const slip = Math.abs(deg(wrap(rig.bodyYaw - velYaw)));
+          worstSlip = Math.max(worstSlip, slip);
+          if (i <= 12) {
+            log.push({ f: i, velYaw: +deg(velYaw).toFixed(1), bodyYaw: +deg(rig.bodyYaw).toFixed(1), sprinting: rig.sprinting, state: rig.combat.state });
+          }
+          if (i % 3 === 0) {
+            log.push({
+              t: +(i * dt).toFixed(3),
+              bodyYaw: +deg(rig.bodyYaw).toFixed(1),
+              velYaw: +deg(velYaw).toFixed(1),
+              slipDeg: +slip.toFixed(1),
+              speed: +speed.toFixed(2),
+            });
+          }
+        }
+
+        // A held turn (camera keeps rotating) must still produce a curved run, never a sideways slide.
+        let heldWorst = 0;
+        for (let i = 0; i < 90; i++) {
+          rig.aimYaw += 1.6 * dt; // ~92 deg/s camera pan
+          rig.input.move.set(Math.sin(rig.aimYaw), 0, Math.cos(rig.aimYaw));
+          rig.update(dt, 0);
+          const speed = Math.hypot(rig.vel.x, rig.vel.z);
+          const velYaw = speed > 0.2 ? Math.atan2(rig.vel.x, rig.vel.z) : rig.bodyYaw;
+          heldWorst = Math.max(heldWorst, Math.abs(deg(wrap(rig.bodyYaw - velYaw))));
+        }
+
+        const endSpeed = Math.hypot(rig.vel.x, rig.vel.z);
+        const result = {
+          beforeSpeed: +beforeSpeed.toFixed(2),
+          endSpeed: +endSpeed.toFixed(2),
+          endVelYaw: +deg(Math.atan2(rig.vel.x, rig.vel.z)).toFixed(1),
+          endBodyYaw: +deg(rig.bodyYaw).toFixed(1),
+          worstSlipDeg: +worstSlip.toFixed(1),
+          heldTurnWorstSlipDeg: +heldWorst.toFixed(1),
+          trace: log,
+        };
+        window.__result = result;
+        tag.textContent = JSON.stringify({ ...result, trace: undefined }, null, 1);
+      }
+
+      run().catch((err) => {
+        window.__result = { error: String(err && err.stack ? err.stack : err) };
+        tag.textContent = String(err);
+      });
+    </script>
+  </body>
+</html>

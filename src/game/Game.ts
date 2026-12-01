@@ -107,7 +107,7 @@ import {
 } from "./missionCalls";
 export { loadSave, SAVE_KEY };
 
-export type CameraPreset = "close" | "chase" | "far" | "hood" | "bumper" | "free";
+export type CameraPreset = "close" | "chase" | "far" | "drone" | "side" | "hood" | "bumper" | "free";
 
 export interface CameraSettings {
   preset: CameraPreset;
@@ -115,18 +115,80 @@ export interface CameraSettings {
   height: number;
   fov: number;
   lookAhead: number;
+  /** Extra elevation of the look target, in degrees. Positive aims higher. */
+  pitch: number;
+  /** Lateral camera offset in metres: negative = left shoulder, positive = right shoulder. */
+  shoulder: number;
+  /** 0 = welded to the car, 1 = heavy positional lag (cinematic float). */
+  smoothing: number;
+  /** How much extra FOV is added at top speed (0-1 of +14 degrees). */
+  speedFov: number;
+  /** How much suspension heave/pitch the camera inherits (0-1). */
+  bodyMotion: number;
+  /** Crash / road-impact shake strength (0-1). */
+  shake: number;
+  /** Pull the camera in when a wall blocks the view. */
+  collision: boolean;
+  /** Invert the vertical look direction for the driving camera. */
+  invertLook: boolean;
 }
 
 export const CAMERA_PRESETS: Record<CameraPreset, Omit<CameraSettings, "preset">> = {
-  close: { distance: 5.2, height: 2.0, fov: 62, lookAhead: 7 },
-  chase: { distance: 7.0, height: 2.6, fov: 60, lookAhead: 9 },
-  far: { distance: 10.0, height: 3.8, fov: 56, lookAhead: 12 },
-  hood: { distance: 1.15, height: 1.12, fov: 68, lookAhead: 30 },
-  bumper: { distance: 2.25, height: 0.55, fov: 70, lookAhead: 30 },
-  free: { distance: 7.0, height: 2.6, fov: 60, lookAhead: 9 },
+  close: {
+    distance: 5.2, height: 2.0, fov: 62, lookAhead: 7,
+    pitch: 0, shoulder: 0, smoothing: 0.18, speedFov: 0.45, bodyMotion: 1, shake: 1,
+    collision: true, invertLook: false,
+  },
+  chase: {
+    distance: 7.0, height: 2.6, fov: 60, lookAhead: 9,
+    pitch: 0, shoulder: 0, smoothing: 0.36, speedFov: 0.6, bodyMotion: 1, shake: 1,
+    collision: true, invertLook: false,
+  },
+  far: {
+    distance: 10.0, height: 3.8, fov: 56, lookAhead: 12,
+    pitch: 2, shoulder: 0, smoothing: 0.5, speedFov: 0.5, bodyMotion: 0.9, shake: 0.9,
+    collision: true, invertLook: false,
+  },
+  drone: {
+    distance: 13.0, height: 9.0, fov: 52, lookAhead: 11,
+    pitch: -6, shoulder: 0, smoothing: 0.66, speedFov: 0.3, bodyMotion: 0.25, shake: 0.35,
+    collision: true, invertLook: false,
+  },
+  side: {
+    distance: 6.4, height: 1.9, fov: 58, lookAhead: 10,
+    pitch: -2, shoulder: 2.6, smoothing: 0.42, speedFov: 0.55, bodyMotion: 0.85, shake: 0.85,
+    collision: true, invertLook: false,
+  },
+  hood: {
+    distance: 1.15, height: 1.12, fov: 68, lookAhead: 30,
+    pitch: 0, shoulder: 0, smoothing: 0, speedFov: 0.3, bodyMotion: 1, shake: 1,
+    collision: false, invertLook: false,
+  },
+  bumper: {
+    distance: 2.25, height: 0.55, fov: 70, lookAhead: 30,
+    pitch: 0, shoulder: 0, smoothing: 0, speedFov: 0.38, bodyMotion: 1, shake: 1,
+    collision: false, invertLook: false,
+  },
+  free: {
+    distance: 7.0, height: 2.6, fov: 60, lookAhead: 9,
+    pitch: 0, shoulder: 0, smoothing: 0.3, speedFov: 0.5, bodyMotion: 1, shake: 1,
+    collision: true, invertLook: false,
+  },
 };
 
-export const CAMERA_ORDER: CameraPreset[] = ["close", "chase", "far", "hood", "bumper", "free"];
+export type CameraNumberKey =
+  | "distance"
+  | "height"
+  | "fov"
+  | "lookAhead"
+  | "pitch"
+  | "shoulder"
+  | "smoothing"
+  | "speedFov"
+  | "bodyMotion"
+  | "shake";
+
+export const CAMERA_ORDER: CameraPreset[] = ["close", "chase", "far", "drone", "side", "hood", "bumper", "free"];
 
 export interface ObjectiveState {
   id: string;
@@ -801,6 +863,9 @@ export class Game {
   private readonly camDirTmp = new THREE.Vector3();
   private readonly aimDirTmp = new THREE.Vector3();
   private readonly aimRootTmp = new THREE.Vector3();
+  private readonly vehCamTargetTmp = new THREE.Vector3();
+  private readonly vehCamLookTmp = new THREE.Vector3();
+  private vehCamPlaced = false;
 
   constructor(
     private container: HTMLElement,
@@ -2179,13 +2244,14 @@ export class Game {
       const yDir = this.invertY ? 1 : -1;
       if (activeVeh) {
         const vehSens = this.freeCamera.sensitivity;
+        const vDir = yDir * (this.vehCam.invertLook ? -1 : 1);
         if (this.vehCam.preset === "hood" || this.vehCam.preset === "bumper") {
           this.freeYaw = clamp(this.freeYaw - dx * s * 1.15 * vehSens, -1.25, 1.25);
-          this.freePitch = clamp(this.freePitch + dy * s * yDir * vehSens, -0.32, 0.45);
+          this.freePitch = clamp(this.freePitch + dy * s * vDir * vehSens, -0.32, 0.45);
         } else {
           // Free 360-degree camera orbit while driving — identical feel to walking
           this.camYaw -= dx * s * vehSens;
-          this.camPitch = clamp(this.camPitch + dy * s * yDir * vehSens, -0.35, 1.15);
+          this.camPitch = clamp(this.camPitch + dy * s * vDir * vehSens, -0.35, 1.15);
         }
         this.freeIdle = 0;
       } else {
@@ -2216,7 +2282,8 @@ export class Game {
         }
         if (this.level?.vehicles?.activeVehicle && this.vehCam.preset !== "hood" && this.vehCam.preset !== "bumper") {
           // Scroll wheel zooms exterior chase distance while driving
-          this.vehCam.distance = clamp(this.vehCam.distance + Math.sign(e.deltaY) * 0.55, 3.2, 13.5);
+          this.vehCam.distance = clamp(this.vehCam.distance + Math.sign(e.deltaY) * 0.55, 2.2, 14);
+          this.vehCamPlaced = false;
           this.saveVehicleCameraSettings();
           return;
         }
@@ -5351,47 +5418,94 @@ export class Game {
     }
     const activeVeh = this.level?.vehicles?.activeVehicle ?? null;
     if (activeVeh) {
-      // Free-orbit exterior driving camera (matches on-foot free look) + cabin hood/bumper views
-      const { preset, distance, height, lookAhead, fov } = this.vehCam;
-      this.syncCamFov(fov);
+      // Driving camera. Every value below is exposed in the pause menu's VEHICLE CAMERA TUNING
+      // panel: distance / height / fov / look-ahead / pitch / shoulder / smoothing / speed fov /
+      // body motion / shake / collision pull-in / inverted look.
+      const cfg = this.vehCam;
+      const { preset, distance, height, lookAhead } = cfg;
+      const speedNorm = clamp(Math.abs(activeVeh.speed) / 34, 0, 1);
+      this.syncCamFov(clamp(cfg.fov + cfg.speedFov * speedNorm * 14, 40, 110));
 
-      const bodyY = activeVeh.pos.y + activeVeh.suspension.heave * 0.65;
+      // Impact / road shake is shared with the on-foot camera, but the driving branch returns
+      // before the on-foot decay, so tick it down here as well.
+      this.camTrauma = Math.max(0, this.camTrauma - rawDt * 1.45);
+      const shakeAmp = this.camTrauma * this.camTrauma * clamp(cfg.shake, 0, 1);
+      const tShake = performance.now() * 0.001;
+      const shakeY = shakeAmp * this.camTraumaNoise.fbm(tShake, 5.3, 1) * 0.16;
+      const shakeX = shakeAmp * this.camTraumaNoise.fbm(tShake, 6.7, 2) * 0.16;
+      const shakePitch = shakeAmp * this.camTraumaNoise.fbm(tShake, 9.1, 3) * 0.02;
+
+      const motion = clamp(cfg.bodyMotion, 0, 1);
+      const bodyY = activeVeh.pos.y + activeVeh.suspension.heave * 0.65 * motion;
+      const fx = Math.sin(activeVeh.yaw);
+      const fz = Math.cos(activeVeh.yaw);
+      // Vehicle right-hand vector (forward is sin/cos of yaw).
+      const rx = fz;
+      const rz = -fx;
+      const pitchRad = THREE.MathUtils.degToRad(cfg.pitch);
+
       if (preset === "hood" || preset === "bumper") {
         const lookYaw = activeVeh.yaw + this.freeYaw;
-        const fx = Math.sin(activeVeh.yaw);
-        const fz = Math.cos(activeVeh.yaw);
         const lx = Math.sin(lookYaw);
         const lz = Math.cos(lookYaw);
         const pitchTilt = activeVeh.airborne
           ? activeVeh.suspension.airPitch
           : activeVeh.suspension.groundPitch + activeVeh.suspension.pitch * 0.6;
-        cam.position.set(activeVeh.pos.x + fx * distance, bodyY + height, activeVeh.pos.z + fz * distance);
-        cam.lookAt(
+        const tilt = pitchTilt * motion + this.freePitch;
+        this.vehCamTargetTmp.set(
+          activeVeh.pos.x + fx * distance + rx * cfg.shoulder,
+          bodyY + height,
+          activeVeh.pos.z + fz * distance + rz * cfg.shoulder,
+        );
+        this.vehCamLookTmp.set(
           activeVeh.pos.x + lx * lookAhead,
-          bodyY + (preset === "bumper" ? 0.5 : 0.9) - Math.sin(pitchTilt + this.freePitch) * lookAhead * 0.45,
+          bodyY + (preset === "bumper" ? 0.5 : 0.9) - Math.sin(tilt) * lookAhead * 0.45 + Math.tan(pitchRad) * lookAhead * 0.45,
           activeVeh.pos.z + lz * lookAhead,
         );
+        this.vehCamTargetTmp.x += shakeX;
+        this.vehCamTargetTmp.y += shakeY;
+        cam.position.copy(this.vehCamTargetTmp);
+        this.vehCamLookTmp.y -= Math.sin(shakePitch) * lookAhead * 0.4;
+        cam.lookAt(this.vehCamLookTmp);
+        this.vehCamPlaced = true;
         cam.updateMatrixWorld(false);
         return;
       }
 
-      // World-space free-orbit camera around vehicle (identical feel to walking camera)
+      // World-space free-orbit camera around the vehicle (identical feel to walking camera).
       const orbitYaw = this.camYaw;
       const basePitch = Math.atan2(Math.max(0.4, height - 0.95), Math.max(2.5, distance));
       const orbitPitch = clamp(basePitch + this.camPitch, -0.18, 1.32);
       const radius = Math.hypot(distance, Math.max(0.4, height - 0.95));
       const horizontal = Math.cos(orbitPitch) * radius;
-      cam.position.set(
-        activeVeh.pos.x - Math.sin(orbitYaw) * horizontal,
+      // Camera right vector for the over-the-shoulder offset.
+      const crx = Math.cos(orbitYaw);
+      const crz = -Math.sin(orbitYaw);
+      this.vehCamTargetTmp.set(
+        activeVeh.pos.x - Math.sin(orbitYaw) * horizontal + crx * cfg.shoulder,
         bodyY + 0.95 + Math.sin(orbitPitch) * radius,
-        activeVeh.pos.z - Math.cos(orbitYaw) * horizontal,
+        activeVeh.pos.z - Math.cos(orbitYaw) * horizontal + crz * cfg.shoulder,
       );
 
-      // Raycast vehicle camera against buildings & terrain walls so reversing/orbiting never clips inside geometry
+      // Positional smoothing: 0 = welded to the car, 1 = heavy cinematic lag. Snap instead of
+      // gliding whenever the rig jumps (entering a car, respawn, teleport).
+      const jump = !this.vehCamPlaced || cam.position.distanceToSquared(this.vehCamTargetTmp) > 1600;
+      if (jump) {
+        cam.position.copy(this.vehCamTargetTmp);
+      } else {
+        const rate = lerp(30, 3.6, clamp(cfg.smoothing, 0, 1));
+        cam.position.lerp(this.vehCamTargetTmp, 1 - Math.exp(-rate * rawDt));
+      }
+      this.vehCamPlaced = true;
+      cam.position.x += shakeX;
+      cam.position.y += shakeY;
+
+      // Raycast the camera against buildings & terrain walls so reversing/orbiting never clips
+      // inside geometry. The pull-in is optional (Turn off COLLISION for a locked cinematic rig).
       const vehPivot = this.camPivotTmp.set(activeVeh.pos.x, bodyY + 1.15, activeVeh.pos.z);
       const toCam = this.camToTmp.copy(cam.position).sub(vehPivot);
       const camLen = toCam.length();
-      if (camLen > 0.5 && this.level?.spatialColliders) {
+      if (cfg.collision && camLen > 0.5 && this.level?.spatialColliders) {
         const camDir = this.camDirTmp.copy(toCam).divideScalar(camLen);
         this.raycaster.set(vehPivot, camDir);
         this.raycaster.far = camLen;
@@ -5405,7 +5519,16 @@ export class Game {
       }
       const minCamY = (this.level ? this.level.groundHeightAt(cam.position.x, cam.position.z, activeVeh.pos.y + 1.4) : 0) + 0.35;
       if (cam.position.y < minCamY) cam.position.y = minCamY;
-      cam.lookAt(activeVeh.pos.x, bodyY + 1.0, activeVeh.pos.z);
+
+      // Look target: aim at the body, then raise/lower it by the pitch setting (degrees) measured
+      // off the orbit radius so the tilt feels the same at every distance.
+      this.vehCamLookTmp.set(
+        activeVeh.pos.x + crx * cfg.shoulder * 0.55,
+        bodyY + 1.0 + Math.tan(pitchRad) * Math.max(3, radius),
+        activeVeh.pos.z + crz * cfg.shoulder * 0.55,
+      );
+      this.vehCamLookTmp.y -= Math.sin(shakePitch) * Math.max(3, radius) * 0.5;
+      cam.lookAt(this.vehCamLookTmp);
       cam.updateMatrixWorld(false);
       return;
     }
@@ -5556,6 +5679,7 @@ export class Game {
     this.freeYaw = 0;
     this.freePitch = 0;
     this.freeIdle = 0;
+    this.vehCamPlaced = false;
     this.vehAudio.setPerspective(this.vehCam.preset === "hood" || this.vehCam.preset === "bumper" ? "cabin" : "exterior");
     this.saveVehicleCameraSettings();
     this.pausedRendered = false;
@@ -5563,15 +5687,29 @@ export class Game {
     this.emitHud();
   }
 
-  setCameraValue(key: "distance" | "height" | "fov" | "lookAhead", value: number) {
-    const limits = {
+  setCameraValue(key: CameraNumberKey, value: number) {
+    const limits: Record<CameraNumberKey, readonly [number, number]> = {
       distance: [1.0, 14],
-      height: [0.4, 6],
-      fov: [45, 95],
+      height: [0.4, 10],
+      fov: [45, 100],
       lookAhead: [3, 40],
-    } as const;
+      pitch: [-30, 40],
+      shoulder: [-4, 4],
+      smoothing: [0, 1],
+      speedFov: [0, 1],
+      bodyMotion: [0, 1],
+      shake: [0, 1],
+    };
     const [lo, hi] = limits[key];
     this.vehCam[key] = clamp(value, lo, hi);
+    this.vehCamPlaced = false;
+    this.saveVehicleCameraSettings();
+    this.pausedRendered = false;
+    this.startLoop();
+  }
+
+  setCameraToggle(key: "collision" | "invertLook", value: boolean) {
+    this.vehCam[key] = value;
     this.saveVehicleCameraSettings();
     this.pausedRendered = false;
     this.startLoop();

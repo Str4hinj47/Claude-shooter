@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowUpRight, Car, Coins, Compass, Flame, MapPin, Navigation, Play, RotateCcw, Shield, Volume2, VolumeX } from "lucide-react";
-import { CAMERA_ORDER, type CameraPreset, type Game, type HudState } from "../game/Game";
+import { CAMERA_ORDER, type CameraNumberKey, type CameraPreset, type Game, type HudState } from "../game/Game";
 import {
   BOSS_TAUNTS,
   getNextChapterAfterMission,
@@ -718,7 +718,7 @@ export function PauseAndEndOverlays({
                     <div className="font-mono text-[10px] font-bold uppercase tracking-[0.24em] text-[#e5a93c]">
                       VEHICLE CAMERA TUNING
                     </div>
-                    <div className="grid grid-cols-6 gap-1">
+                    <div className="grid grid-cols-4 gap-1">
                       {(CAMERA_ORDER as CameraPreset[]).map((p) => (
                         <button
                           key={p}
@@ -739,17 +739,27 @@ export function PauseAndEndOverlays({
                     <div className="grid grid-cols-2 gap-x-4 gap-y-1.5 text-[10px] text-[#cfd4de]">
                       {(
                         [
-                          ["Distance", "distance", 1, 14, 0.2, camCfg.distance],
-                          ["Height", "height", 0.4, 6, 0.1, camCfg.height],
-                          ["FOV", "fov", 45, 95, 1, camCfg.fov],
-                          ["Look Ahead", "lookAhead", 3, 40, 1, camCfg.lookAhead],
-                        ] as [string, "distance" | "height" | "fov" | "lookAhead", number, number, number, number][]
-                      ).map(([label, key, min, max, step, val]) => (
+                          ["Distance", "distance", 1, 14, 0.2, camCfg.distance, "m"],
+                          ["Height", "height", 0.4, 10, 0.1, camCfg.height, "m"],
+                          ["FOV", "fov", 45, 100, 1, camCfg.fov, "°"],
+                          ["Look Ahead", "lookAhead", 3, 40, 1, camCfg.lookAhead, "m"],
+                          ["Pitch", "pitch", -30, 40, 1, camCfg.pitch, "°"],
+                          ["Shoulder", "shoulder", -4, 4, 0.1, camCfg.shoulder, "m"],
+                          ["Smoothing", "smoothing", 0, 1, 0.02, camCfg.smoothing, "pct"],
+                          ["Speed FOV", "speedFov", 0, 1, 0.02, camCfg.speedFov, "pct"],
+                          ["Body Motion", "bodyMotion", 0, 1, 0.02, camCfg.bodyMotion, "pct"],
+                          ["Impact Shake", "shake", 0, 1, 0.02, camCfg.shake, "pct"],
+                        ] as [string, CameraNumberKey, number, number, number, number, string][]
+                      ).map(([label, key, min, max, step, val, unit]) => (
                         <label key={key} className="space-y-0.5">
                           <div className="flex justify-between font-mono">
                             <span>{label}</span>
                             <span className="text-[#e5a93c]">
-                              {val.toFixed(key === "fov" || key === "lookAhead" ? 0 : 1)}
+                              {unit === "pct"
+                                ? `${Math.round(val * 100)}%`
+                                : unit === "°"
+                                  ? `${val > 0 ? "+" : ""}${val.toFixed(0)}°`
+                                  : `${val > 0 && key === "shoulder" ? "+" : ""}${val.toFixed(1)}${unit}`}
                             </span>
                           </div>
                           <input
@@ -795,6 +805,30 @@ export function PauseAndEndOverlays({
                           className="accent-[#e5a93c]"
                         />
                         <span>Auto-Center</span>
+                      </label>
+                      <label className="flex items-center gap-1.5">
+                        <input
+                          type="checkbox"
+                          checked={camCfg.collision}
+                          onChange={(e) => {
+                            gameRef.current?.setCameraToggle("collision", e.target.checked);
+                            setCamTick((t) => t + 1);
+                          }}
+                          className="accent-[#e5a93c]"
+                        />
+                        <span>Collision</span>
+                      </label>
+                      <label className="flex items-center gap-1.5">
+                        <input
+                          type="checkbox"
+                          checked={camCfg.invertLook}
+                          onChange={(e) => {
+                            gameRef.current?.setCameraToggle("invertLook", e.target.checked);
+                            setCamTick((t) => t + 1);
+                          }}
+                          className="accent-[#e5a93c]"
+                        />
+                        <span>Invert Look</span>
                       </label>
                       <label className="flex items-center gap-1.5">
                         <input

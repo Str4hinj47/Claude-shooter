@@ -526,7 +526,7 @@ export const MISSIONS: MissionDef[] = [
       { x: 0, z: 8, y: 3.32, mode: "guard" },
       { x: 0, z: -34, y: 3.5, mode: "guard", boss: true, name: "Commander Ren" },
     ],
-    spawn: [0, -10, 180],
+    spawn: [0, 6, 200],
     extraction: [0, 48, 4],
     destroyables: [
       [14, -4],
