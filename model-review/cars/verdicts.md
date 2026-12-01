@@ -69,3 +69,19 @@ the probe's own light rig, not the model — `sun.shadow.bias = -0.0006`, `norma
 - ~~Delivery van body~~ — resolved: `delivery`/`garbage_truck` now render the kraz heavy-truck body.
 - Real livery/decal textures for ambulance and firetruck (their GLBs ship atlas images with no UVs,
   so nothing can be mapped). Firetruck has no spawn weight today, so it is never seen.
+
+## Real-car material pass (2026-11-28)
+
+Verdict: **the bodies were already the real cars — the surfaces were not.** Every hero GLB ships a
+separate paint shell, glass shell, chrome, lamp units, brake discs and a plate quad, so the fidelity
+gap was entirely in what those surfaces did with light. Fixed in `src/game/vehicles/carEnv.ts`
+(live city reflection probe attached to vehicle materials only), `ModelLibrary.ts` (metallic base
+coat + sharp clearcoat, glass at 0.52 opacity, alloy/chrome/rubber roughness, plate UVs, unmapped
+`other__` lamp lenses, creased body normals) and `vehicleLights.ts` (lamps dark in daylight).
+
+Evidence: `model-review/mechanics/car-graphics.md`, figures `car-before-after.png`,
+`car-after-front.png`, `car-fleet-after.png`, `car-traffic-after.png`; probe
+`test/car-graphics-probe.html` 70/70 over ten vehicles.
+
+Still needs authoring, not shading: door shut lines / panel gaps (one paint mesh per body), badges,
+wipers, and the Audi front track sitting flush with the widest body point.
