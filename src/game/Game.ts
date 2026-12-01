@@ -106,6 +106,7 @@ import {
   type BodyStatsProgress,
 } from "./bodyStats";
 import { type CarId } from "./vehicles/catalog";
+import { captureCarEnvironment, setCarEnvironment } from "./vehicles/carEnv";
 import { WEATHER_MODES, type WeatherMode } from "./vehicles/weather";
 import { VehicleAudio, type EngineHud } from "./vehicles/audio/VehicleAudio";
 import { NpcVoiceSystem } from "./city/NpcVoices";
@@ -825,6 +826,10 @@ export class Game {
   private weaponAmmo = WEAPONS.map((w) => ({ mag: w.magSize, reserve: w.reserveMax, adsFov: w.adsFovDefault }));
   private adsFovSmooth = WEAPONS[0].adsFovDefault;
   private hangarEnv: THREE.Texture | null = null;
+  /* vehicle reflection probe state (see vehicles/carEnv.ts) */
+  private readonly carProbeAt = new THREE.Vector3(0, -9999, 0);
+  private carProbeCooldown = 2.5;
+  private carProbeEnvUuid = "";
   private guardFlashlights: THREE.SpotLight[] = [];
   private tmpFlashOrigin = new THREE.Vector3();
   private tmpFlashTarget = new THREE.Vector3();
@@ -4006,6 +4011,35 @@ export class Game {
     };
   }
 
+  /**
+   * Refresh the vehicle reflection probe. Paint, glass, chrome and rims take an explicit envMap
+   * captured from the live level (road + facades + sky) because the scene IBL is sky-only, which is
+   * what made every car read as flat plastic. Recaptured when the player has moved far enough or the
+   * sky/time-of-day IBL was rebuilt, throttled so it costs at most one cube render every few seconds.
+   */
+  private updateCarReflection(dt: number) {
+    const level = this.level;
+    if (!level || this.menuHangar || this.showcase) return;
+    this.carProbeCooldown = Math.max(0, this.carProbeCooldown - dt);
+    if (this.carProbeCooldown > 0) return;
+    const p = this.rig?.root.position ?? this.camera.position;
+    const envUuid = this.scene.environment?.uuid ?? "";
+    const moved = Math.hypot(p.x - this.carProbeAt.x, p.z - this.carProbeAt.z);
+    if (moved < 240 && envUuid === this.carProbeEnvUuid) return;
+    this.carProbeCooldown = 4;
+    const hide = [level.vehicles?.root].filter(Boolean) as THREE.Object3D[];
+    const tex = captureCarEnvironment(this.renderer, this.scene, new THREE.Vector3(p.x, (p.y || 0) + 1.35, p.z), {
+      size: 128,
+      near: 0.7,
+      far: 320,
+      hide,
+    });
+    if (!tex) return;
+    setCarEnvironment(tex);
+    this.carProbeAt.copy(p);
+    this.carProbeEnvUuid = envUuid;
+  }
+
   private updateThreatLadder(dt: number) {
     const mDef = this.activeContract?.def ?? this.mission;
     if (!mDef || mDef.practice || !this.rig || this.rig.dead) return;
@@ -6056,6 +6090,7 @@ export class Game {
         if (!this.showcase) this.yaw = this.camYaw;
       }
     }
+    this.updateCarReflection(rawDt);
     const vehicles = this.level?.vehicles;
     const gripScale = this.level?.getWeatherGrip?.() ?? 1.0;
     const weatherDarkness = this.level?.weather

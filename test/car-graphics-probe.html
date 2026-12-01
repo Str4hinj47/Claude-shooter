@@ -1,0 +1,123 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Car graphics probe</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #0a0c11; }
+      #tag { position: fixed; left: 8px; top: 8px; color: #9fb3c8; font: 11px ui-monospace, monospace; z-index: 10; white-space: pre; }
+    </style>
+  </head>
+  <body>
+    <div id="tag">probing…</div>
+    <script type="importmap">
+      { "imports": { "three": "/node_modules/three/build/three.module.js", "three/addons/": "/node_modules/three/examples/jsm/" } }
+    </script>
+    <script type="module">
+      import * as THREE from "three";
+      import { ModelLibrary } from "/src/game/vehicles/ModelLibrary.ts";
+      import { setCarEnvironment, getCarEnvironment } from "/src/game/vehicles/carEnv.ts";
+      import { addVehicleLights, updateVehicleLights } from "/src/game/vehicles/vehicleLights.ts";
+
+      const q = new URLSearchParams(location.search);
+      const ids = (q.get("id") ?? "audi,mercedes,ferrari,mustang,golf,rangerover,r8,challenger,police_cruiser,sedan").split(",");
+      const renderer = new THREE.WebGLRenderer({ antialias: false });
+      renderer.setSize(320, 200);
+      document.body.appendChild(renderer.domElement);
+
+      const checks = [];
+      const ok = (car, name, pass, detail) => checks.push({ car, name, pass: !!pass, detail });
+
+      const lib = new ModelLibrary();
+      const rows = [];
+
+      for (const id of ids) {
+        const model = await lib.loadModel(id);
+        const car = model ? lib.create(id, { player: true }) : null;
+        if (!car) { ok(id, "loads", false, "model missing"); continue; }
+        car.updateMatrixWorld(true);
+
+        const mats = new Map();
+        const plateMeshes = [];
+        car.traverse((o) => {
+          if (!o.isMesh) return;
+          const list = Array.isArray(o.material) ? o.material : [o.material];
+          for (const m of list) mats.set(m.uuid, m);
+          const first = list[0];
+          if (first && /^plate__/i.test(first.name || "")) plateMeshes.push(o);
+        });
+
+        // 1. plates are UV-mapped and textured (blank white plate was the old defect)
+        const plateOk = plateMeshes.every((m) => m.geometry.getAttribute("uv") && m.material.map);
+        ok(id, "plate_uv_and_map", plateMeshes.length ? plateOk : true, `${plateMeshes.length} plate mesh(es)`);
+
+        // 2. the reflection probe reaches every vehicle material
+        const probeTex = new THREE.DataTexture(new Uint8Array([40, 60, 90, 255]), 1, 1, THREE.RGBAFormat);
+        probeTex.needsUpdate = true;
+        setCarEnvironment(probeTex);
+        const reflectMats = [...mats.values()].filter((m) => /^(paint|chrome|rim|glass)__/i.test(m.name || ""));
+        const wired = reflectMats.filter((m) => m.envMap === probeTex).length;
+        ok(id, "probe_reaches_materials", reflectMats.length > 0 && wired === reflectMats.length, `${wired}/${reflectMats.length}`);
+
+        // 3. no un-tuned near-white "other__" slabs left on the car
+        const whiteSlabs = [...mats.values()].filter((m) => {
+          if (!/^other__/i.test(m.name || "")) return false;
+          if (!m.color) return false;
+          const lum = m.color.r * 0.299 + m.color.g * 0.587 + m.color.b * 0.114;
+          return lum > 0.6 && (m.metalness ?? 0) > 0.5;
+        });
+        ok(id, "no_unmapped_white_slab", whiteSlabs.length === 0, whiteSlabs.map((m) => m.name).join(","));
+
+        // 4. paint is metallic base coat + sharp clearcoat
+        const paint = [...mats.values()].find((m) => /^paint__/i.test(m.name || ""));
+        ok(id, "paint_clearcoat", paint && paint.clearcoat >= 0.99 && paint.clearcoatRoughness <= 0.06 && paint.metalness >= 0.5,
+          paint ? `metal ${paint.metalness.toFixed(2)} cc ${paint.clearcoat.toFixed(2)}/${paint.clearcoatRoughness.toFixed(3)}` : "no paint");
+
+        // 5. glass is see-through enough to read an interior
+        const glass = [...mats.values()].find((m) => /^glass__/i.test(m.name || ""));
+        ok(id, "glass_depth", glass && glass.opacity <= 0.6 && glass.depthWrite === false,
+          glass ? `opacity ${glass.opacity.toFixed(2)}` : "no glass");
+
+        // 6. body panels shade smoothly (creased Float32 normals, not per-face faceting)
+        let facet = null;
+        car.traverse((o) => {
+          if (facet || !o.isMesh) return;
+          const m = Array.isArray(o.material) ? o.material[0] : o.material;
+          if (!m || !/^paint__/i.test(m.name || "")) return;
+          const n = o.geometry.getAttribute("normal");
+          const tris = (o.geometry.index ? o.geometry.index.count : o.geometry.attributes.position.count) / 3;
+          facet = { float: n && n.array instanceof Float32Array, tris };
+        });
+        ok(id, "body_normals_float32", facet && facet.float, facet ? `tris ${Math.round(facet.tris)}` : "no paint mesh");
+
+        // 7. lamps are dark in daylight and light up at night (real headlights do not glow at noon)
+        if (!car.userData.vehicleLights) addVehicleLights(car, id, false);
+        const cam = new THREE.PerspectiveCamera();
+        cam.position.set(0, 2, 8);
+        cam.updateMatrixWorld(true);
+        updateVehicleLights(car, cam, 0, false);
+        const dayMat = (car.userData.headlightMaterials ?? [])[0];
+        const dayIdx = dayMat ? dayMat.emissiveIntensity : 1;
+        const dayOk = !!dayMat && dayIdx <= 0.12;
+        updateVehicleLights(car, cam, 1, false);
+        const nightIdx = dayMat ? dayMat.emissiveIntensity : 0;
+        const nightOk = nightIdx >= 0.6;
+        updateVehicleLights(car, cam, 0, true);
+        const brakeMats = car.userData.brakeMaterials ?? [];
+        // selectiveBrake lenses are driven by a custom shader chunk and stay at the base level here
+        const brakeOk = brakeMats.some((m) => m.userData.selectiveBrake) || brakeMats.some((m) => m.emissiveIntensity >= 2.0);
+        const brakeMat = brakeMats[0];
+        ok(id, "lamps_day_dark_night_lit", dayOk && nightOk && brakeOk,
+          dayMat ? `day ${dayIdx.toFixed(2)} night ${nightIdx.toFixed(2)} brakes ${brakeOk ? "ok" : "flat"}` : "no headlight mats");
+
+        rows.push({ id, mats: mats.size, plates: plateMeshes.length, reflect: reflectMats.length, brakeOk: !!brakeOk });
+      }
+
+      const pass = checks.filter((c) => c.pass).length;
+      const fail = checks.length - pass;
+      document.getElementById("tag").textContent = `${pass}/${checks.length} checks passed`;
+      window.__probe = { checks, pass, fail, rows, envSet: !!getCarEnvironment() };
+      window.__ready = true;
+    </script>
+  </body>
+</html>

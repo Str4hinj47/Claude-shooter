@@ -166,10 +166,13 @@ export function updateVehicleLights(
   const rearVisible = cameraLocal.z > 0;
   const d = THREE.MathUtils.clamp(darkness, 0, 1);
   for (const mat of (group.userData.headlightMaterials ?? []) as THREE.MeshStandardMaterial[]) {
-    mat.emissiveIntensity = mat.name === "headlight__r8" ? 0.3 + d * 0.42 : 0.45 + d * 0.5;
+    // Lamps are not lit in daylight: a permanently glowing lens is the single biggest
+    // "toy car" tell, so the emissive only comes up as the level darkens.
+    const lit = 0.03 + d * 0.86;
+    mat.emissiveIntensity = mat.name === "headlight__r8" ? lit * 0.8 : lit;
   }
   for (const mat of (group.userData.brakeMaterials ?? []) as THREE.MeshStandardMaterial[]) {
-    mat.emissiveIntensity = braking && !mat.userData.selectiveBrake ? 2.8 : 0.55;
+    mat.emissiveIntensity = braking && !mat.userData.selectiveBrake ? 2.8 : 0.12 + d * 0.5;
   }
   const ind = group.userData.indicatorState as { brake?: { value: number } } | undefined;
   if (ind?.brake) ind.brake.value = braking ? 1 : 0;

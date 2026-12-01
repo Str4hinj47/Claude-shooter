@@ -14,6 +14,7 @@ import {
   type IndicatorUniforms,
 } from "./indicators";
 import { rigWheels } from "./wheels";
+import { registerCarMaterial } from "./carEnv";
 
 export interface CarModel {
   id: TrafficId;
@@ -328,13 +329,13 @@ function tuneAutomotiveMaterial(orig: THREE.Material, id: TrafficId): THREE.Mate
       normalMap: std.normalMap ?? null,
       aoMap: std.aoMap ?? null,
       roughnessMap: std.roughnessMap ?? maps.flakeRoughness,
-      metalness: 0.44,
-      roughness: 0.21,
+      metalness: 0.58,
+      roughness: 0.3,
       clearcoat: 1.0,
-      clearcoatRoughness: 0.06,
+      clearcoatRoughness: 0.035,
       ior: 1.5,
       specularIntensity: 1.0,
-      envMapIntensity: 1.45,
+      envMapIntensity: 1.55,
       side: std.side,
     });
     if (phys.normalMap) phys.normalScale.set(1.15, 1.15);
@@ -344,19 +345,19 @@ function tuneAutomotiveMaterial(orig: THREE.Material, id: TrafficId): THREE.Mate
   if (name.startsWith("glass__")) {
     const phys = new THREE.MeshPhysicalMaterial({
       name,
-      color: new THREE.Color(0x060b12),
-      metalness: 0.16,
-      roughness: 0.04,
+      color: new THREE.Color(0x0a1018),
+      metalness: 0.12,
+      roughness: 0.02,
       clearcoat: 1.0,
-      clearcoatRoughness: 0.03,
+      clearcoatRoughness: 0.02,
       ior: 1.52,
       reflectivity: 1.0,
       transparent: true,
-      opacity: 0.76,
+      opacity: 0.52,
       depthWrite: false,
       depthTest: true,
       side: THREE.DoubleSide,
-      envMapIntensity: 1.9,
+      envMapIntensity: 2.1,
     });
     return phys;
   }
@@ -364,8 +365,8 @@ function tuneAutomotiveMaterial(orig: THREE.Material, id: TrafficId): THREE.Mate
   std.envMapIntensity = 1.15;
   if (name.startsWith("chrome__")) {
     std.metalness = 1.0;
-    std.roughness = 0.08;
-    std.envMapIntensity = 1.65;
+    std.roughness = 0.06;
+    std.envMapIntensity = 1.95;
   } else if (name.startsWith("headlight__")) {
     if (/cover|glass/i.test(name)) {
       const glassCover = new THREE.MeshPhysicalMaterial({
@@ -376,11 +377,11 @@ function tuneAutomotiveMaterial(orig: THREE.Material, id: TrafficId): THREE.Mate
         clearcoat: 1.0,
         clearcoatRoughness: 0.03,
         transparent: true,
-        opacity: 0.22,
+        opacity: 0.3,
         depthWrite: false,
         depthTest: true,
         side: THREE.DoubleSide,
-        envMapIntensity: 1.85,
+        envMapIntensity: 2.0,
       });
       return glassCover;
     } else if (name === "headlight__police_beacon_blue") {
@@ -392,8 +393,13 @@ function tuneAutomotiveMaterial(orig: THREE.Material, id: TrafficId): THREE.Mate
       std.emissive = new THREE.Color(0xf8fafc);
       std.emissiveIntensity = 1.35;
     } else {
+      // Unlit lamp: a dark, highly reflective reflector housing behind the lens cover. Matches what a
+      // real headlight looks like in daylight — the glow is driven by vehicleLights from the darkness.
+      std.color.setHex(0x363d46);
+      std.metalness = 0.92;
+      std.roughness = 0.09;
       std.emissive = new THREE.Color(0xf6f9ff);
-      std.emissiveIntensity = id === "golf" ? 0.35 : 0.85;
+      std.emissiveIntensity = id === "golf" ? 0.05 : 0.03;
     }
   } else if (name.startsWith("taillight__")) {
     if (/cover/i.test(name)) {
@@ -405,26 +411,43 @@ function tuneAutomotiveMaterial(orig: THREE.Material, id: TrafficId): THREE.Mate
         clearcoat: 1.0,
         clearcoatRoughness: 0.04,
         transparent: true,
-        opacity: 0.42,
+        opacity: 0.46,
         depthWrite: false,
         depthTest: true,
         side: THREE.DoubleSide,
-        envMapIntensity: 1.6,
+        envMapIntensity: 1.8,
       });
       return rubyCover;
     }
+    std.color.setHex(0x6b1018);
+    std.metalness = 0.55;
+    std.roughness = 0.16;
     std.emissive = new THREE.Color(0xff2020);
-    std.emissiveIntensity = name === "taillight__police_beacon_red" ? 1.65 : 0.85;
+    std.emissiveIntensity = name === "taillight__police_beacon_red" ? 1.65 : 0.1;
+  } else if (name.startsWith("other__")) {
+    // Unmapped GLB material. Nearly all of these in the hero-car sets are lamp internals (lens,
+    // reflector, projector ring) authored as near-white polished metal, which renders as a flat
+    // white slab across the headlight. Turn those into dark chrome so the lamp reads as glass over
+    // a reflector, and leave genuinely mid-tone parts alone.
+    const lum = std.color.r * 0.299 + std.color.g * 0.587 + std.color.b * 0.114;
+    if (lum > 0.6) {
+      std.color.setHex(0x2f353c);
+      std.metalness = 0.9;
+      std.roughness = 0.12;
+      std.envMapIntensity = 1.6;
+    } else {
+      std.envMapIntensity = 1.1;
+    }
   } else if (name.startsWith("rim__")) {
-    std.metalness = 0.88;
-    std.roughness = 0.18;
-    std.envMapIntensity = 1.45;
+    std.metalness = 0.92;
+    std.roughness = 0.24;
+    std.envMapIntensity = 1.35;
     if (id === "r8") std.side = THREE.DoubleSide;
   } else if (name.startsWith("brake__")) {
     const isDisc = /disc|disk|pad2|brake-discs/i.test(name);
-    std.metalness = isDisc ? 0.90 : 0.55;
-    std.roughness = isDisc ? 0.22 : 0.32;
-    std.envMapIntensity = isDisc ? 1.40 : 1.25;
+    std.metalness = isDisc ? 0.92 : 0.55;
+    std.roughness = isDisc ? 0.26 : 0.34;
+    std.envMapIntensity = isDisc ? 1.5 : 1.35;
   } else if (name.startsWith("plate__")) {
     if (!std.map) {
       std.map = maps.plateTex;
@@ -438,14 +461,14 @@ function tuneAutomotiveMaterial(orig: THREE.Material, id: TrafficId): THREE.Mate
       const lum = std.color.r * 0.299 + std.color.g * 0.587 + std.color.b * 0.114;
       if (lum > 0.72) std.color.setHex(0x181a20);
     }
-    std.roughness = 0.42;
-    std.metalness = 0.16;
+    std.roughness = 0.45;
+    std.metalness = 0.2;
     if (!std.roughnessMap) std.roughnessMap = maps.carbonRoughness;
     if (!std.normalMap && !std.bumpMap) {
       std.bumpMap = maps.carbonRoughness;
       std.bumpScale = 0.005;
     }
-    std.envMapIntensity = 0.95;
+    std.envMapIntensity = 1.1;
   } else if (name.startsWith("tire__")) {
     std.roughness = 0.86;
     std.metalness = 0.02;
@@ -457,10 +480,40 @@ function tuneAutomotiveMaterial(orig: THREE.Material, id: TrafficId): THREE.Mate
       std.bumpMap = maps.treadRoughness;
       std.bumpScale = 0.012;
     }
-    std.envMapIntensity = 0.55;
+    std.envMapIntensity = 0.42;
     if (id === "r8") std.side = THREE.DoubleSide;
   }
   return std;
+}
+
+/**
+ * License-plate quads ship without UVs (they are authored as flat cards), so the procedural plate
+ * texture can never be sampled and every car shows a blank white rectangle. Give them a planar
+ * unwrap across the plate's two long axes. Returns true when UVs were added.
+ */
+function ensurePlateUVs(mesh: THREE.Mesh): boolean {
+  const geometry = mesh.geometry;
+  if (!geometry?.attributes?.position || geometry.attributes.uv) return false;
+  const pos = geometry.attributes.position;
+  geometry.computeBoundingBox();
+  const bb = geometry.boundingBox;
+  if (!bb) return false;
+  const size = bb.getSize(new THREE.Vector3());
+  // plate normal = axis with the smallest extent; unwrap in the remaining plane
+  const normalAxis = size.x <= size.y && size.x <= size.z ? "x" : size.y <= size.z ? "y" : "z";
+  const [idxU, idxV] = normalAxis === "x" ? [2, 1] : normalAxis === "y" ? [0, 2] : [0, 1];
+  const axis = (i: number) => (i === 0 ? "x" : i === 1 ? "y" : "z") as "x" | "y" | "z";
+  const uMin = bb.min[axis(idxU)];
+  const vMin = bb.min[axis(idxV)];
+  const uSpan = Math.max(1e-4, size[axis(idxU)]);
+  const vSpan = Math.max(1e-4, size[axis(idxV)]);
+  const uv = new Float32Array(pos.count * 2);
+  for (let i = 0; i < pos.count; i++) {
+    uv[i * 2] = (pos.getComponent(i, idxU) - uMin) / uSpan;
+    uv[i * 2 + 1] = (pos.getComponent(i, idxV) - vMin) / vSpan;
+  }
+  geometry.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
+  return true;
 }
 
 function separateLampLenses(scene: THREE.Group) {
@@ -511,6 +564,7 @@ function separateLampLenses(scene: THREE.Group) {
         envMapIntensity: 1.75,
       });
       frontLenses.set(mesh.material, m);
+      registerCarMaterial(m);
       frontLens = m;
     }
 
@@ -525,13 +579,14 @@ function separateLampLenses(scene: THREE.Group) {
         clearcoatRoughness: 0.04,
         ior: 1.5,
         transparent: true,
-        opacity: 0.40,
+        opacity: 0.44,
         depthWrite: false,
         depthTest: true,
         side: THREE.DoubleSide,
-        envMapIntensity: 1.65,
+        envMapIntensity: 1.8,
       });
       rearLenses.set(mesh.material, m);
+      registerCarMaterial(m);
       rearLens = m;
     }
 
@@ -665,12 +720,27 @@ function upgradeVehicleMeshResolution(mesh: THREE.Mesh, id: TrafficId): void {
 
   // Upgrade quantized 8-bit/16-bit GLB normals to full Float32 smooth/creased normals
   const norm = geo.getAttribute("normal");
+  let normalsUpgraded = false;
   if (norm && (norm.array instanceof Int8Array || norm.array instanceof Int16Array)) {
     try {
       mesh.geometry = toCreasedNormals(geo, (44 * Math.PI) / 180);
       geo = mesh.geometry;
+      normalsUpgraded = true;
     } catch {
       geo.computeVertexNormals();
+      normalsUpgraded = true;
+    }
+  }
+
+  // Panel shading: body GLBs ship per-face normals, so a hard-shaded shoulder line shows up as a
+  // faceted, folded-paper highlight. Re-derive creased normals (~34°) so curved panels shade
+  // smoothly while shut lines and bumper creases stay crisp — silhouette is untouched.
+  if (!shouldSubdivide && !normalsUpgraded && triCount > 0 && triCount <= 9000 && /^(paint|glass|chrome|trim|carbon)__/i.test(matName)) {
+    try {
+      mesh.geometry = toCreasedNormals(geo, (34 * Math.PI) / 180);
+      geo = mesh.geometry;
+    } catch {
+      // degenerate topology: keep the authored normals
     }
   }
 
@@ -785,11 +855,14 @@ export class ModelLibrary {
               if (!out) {
                 out = tuneAutomotiveMaterial(m, src);
                 tuned.set(m, out);
+                registerCarMaterial(out);
               }
               return out;
             };
             mesh.material = Array.isArray(mesh.material) ? mesh.material.map(tuneOne) : tuneOne(mesh.material);
             const firstMat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
+            const matName = firstMat?.name ?? "";
+            if (/^plate__|plate/i.test(matName)) ensurePlateUVs(mesh);
             if ((firstMat as THREE.MeshStandardMaterial)?.transparent) {
               mesh.receiveShadow = false;
             }
@@ -1028,6 +1101,12 @@ export class ModelLibrary {
     wrapper.userData.headlightMaterials = [...headlightCopies.values(), ...headlightIndicators];
     wrapper.userData.indicatorMaterials = indicatorCopies;
     wrapper.userData.indicatorState = signal;
+    wrapper.traverse((o) => {
+      const mesh = o as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const m of mats) registerCarMaterial(m);
+    });
     wrapper.userData.paintMaterials = [...paintCopies.values()];
     wrapper.userData.rimMaterials = [...rimCopies.values()];
     wrapper.userData.caliperMaterials = [...caliperCopies.values()];

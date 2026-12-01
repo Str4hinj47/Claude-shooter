@@ -1,0 +1,253 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Car studio</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #0a0c11; overflow: hidden; }
+      #tag { position: fixed; left: 8px; top: 8px; color: #9fb3c8; font: 11px ui-monospace, monospace; z-index: 10; white-space: pre; }
+    </style>
+  </head>
+  <body>
+    <div id="tag">loading…</div>
+    <script type="importmap">
+      { "imports": { "three": "/node_modules/three/build/three.module.js", "three/addons/": "/node_modules/three/examples/jsm/" } }
+    </script>
+    <script type="module">
+      import * as THREE from "three";
+      import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+      import { ModelLibrary } from "/src/game/vehicles/ModelLibrary.ts";
+      import { captureCarEnvironment, setCarEnvironment } from "/src/game/vehicles/carEnv.ts";
+
+      const q = new URLSearchParams(location.search);
+      const ids = (q.get("id") ?? "audi").split(",");
+      const paint = q.get("paint") ? parseInt(q.get("paint"), 16) : undefined;
+      const light = q.get("light") ?? "studio"; // studio | day | night
+      const env = q.get("env") ?? "room"; // room | sky | city | none
+      const useProbe = q.get("probe") !== "0";
+      const yaw = Number(q.get("yaw") ?? 0.6);
+      const pitch = Number(q.get("pitch") ?? 0.28);
+      const dist = Number(q.get("dist") ?? 9.5);
+      const fov = Number(q.get("fov") ?? 32);
+      const exposure = Number(q.get("exposure") ?? 1.0);
+
+      const renderer = new THREE.WebGLRenderer({ antialias: true });
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.setPixelRatio(Math.min(2, window.devicePixelRatio));
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = exposure;
+      renderer.shadowMap.enabled = true;
+      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      renderer.outputColorSpace = THREE.SRGBColorSpace;
+      document.body.appendChild(renderer.domElement);
+
+      const scene = new THREE.Scene();
+      scene.background = new THREE.Color(light === "night" ? 0x070a10 : light === "day" ? 0x9fc4e8 : 0x14181f);
+
+      const pmrem = new THREE.PMREMGenerator(renderer);
+      if (env === "room") {
+        scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+        scene.environmentIntensity = Number(q.get("envi") ?? 1.0);
+      } else if (env === "sky") {
+        // bright procedural sky dome -> prefiltered env (approximates the game's sky capture)
+        const dome = new THREE.Mesh(
+          new THREE.SphereGeometry(50, 32, 16),
+          new THREE.ShaderMaterial({
+            side: THREE.BackSide,
+            uniforms: { top: { value: new THREE.Color(0x3f74b5) }, bottom: { value: new THREE.Color(0xd8e3ee) }, sun: { value: new THREE.Vector3(0.4, 0.65, 0.65).normalize() } },
+            vertexShader: "varying vec3 vP; void main(){ vP = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }",
+            fragmentShader:
+              "uniform vec3 top; uniform vec3 bottom; uniform vec3 sun; varying vec3 vP;" +
+              "void main(){ float h = clamp(vP.y*0.5+0.5, 0.0, 1.0); vec3 c = mix(bottom, top, pow(h, 0.8));" +
+              "float s = pow(max(dot(normalize(vP), normalize(sun)), 0.0), 220.0); c += vec3(1.0,0.93,0.82)*s*8.0;" +
+              "gl_FragColor = vec4(c,1.0); }",
+          }),
+        );
+        scene.add(dome);
+        const envScene = new THREE.Scene();
+        envScene.add(dome.clone());
+        scene.environment = pmrem.fromScene(envScene, 0.02).texture;
+        scene.environmentIntensity = Number(q.get("envi") ?? 1.0);
+      }
+
+      const camera = new THREE.PerspectiveCamera(fov, window.innerWidth / window.innerHeight, 0.1, 400);
+
+      // asphalt with a faint wet sheen so paint reflections have something to sit against
+      const ground = new THREE.Mesh(
+        new THREE.PlaneGeometry(160, 160),
+        new THREE.MeshStandardMaterial({ color: 0x23262b, roughness: 0.72, metalness: 0.05 }),
+      );
+      ground.rotation.x = -Math.PI / 2;
+      ground.receiveShadow = true;
+      scene.add(ground);
+
+      // ---- street block: reflective surroundings for the paint (facades, kerbs, lamps) ----
+      if (env === "city") {
+        const facadePalette = [0x9aa3ad, 0x8b8078, 0xa8a2a0, 0x6f7885, 0xb7b2ab, 0x7d848c];
+        const winCanvas = document.createElement("canvas");
+        winCanvas.width = 128;
+        winCanvas.height = 256;
+        const wc = winCanvas.getContext("2d");
+        wc.fillStyle = "#8e9299";
+        wc.fillRect(0, 0, 128, 256);
+        for (let y = 10; y < 250; y += 22) {
+          for (let x = 8; x < 120; x += 20) {
+            const lit = Math.random();
+            wc.fillStyle = lit > 0.86 ? "#cfd8e3" : lit > 0.5 ? "#2e3a47" : "#232c36";
+            wc.fillRect(x, y, 12, 14);
+          }
+        }
+        const winTex = new THREE.CanvasTexture(winCanvas);
+        winTex.colorSpace = THREE.SRGBColorSpace;
+        winTex.wrapS = winTex.wrapT = THREE.RepeatWrapping;
+        const blockDefs = [
+          [-19, 0, -16, 22, 26, 14], [17, 0, -22, 16, 34, 12], [-24, 0, 6, 14, 18, 20],
+          [22, 0, 4, 18, 22, 16], [-6, 0, -34, 26, 40, 14], [10, 0, 30, 24, 16, 18],
+          [-26, 0, 30, 18, 28, 14],
+        ];
+        const cityScale = Number(q.get("cityscale") ?? 1);
+        for (const [bx0, , bz0, bw, bh, bd] of blockDefs) {
+          const bx = bx0 * cityScale;
+          const bz = bz0 * cityScale;
+          const mat = new THREE.MeshStandardMaterial({
+            color: facadePalette[Math.floor(Math.random() * facadePalette.length)],
+            roughness: 0.85,
+            metalness: 0.05,
+          });
+          const texed = mat.clone();
+          texed.map = winTex.clone();
+          texed.map.needsUpdate = true;
+          texed.map.repeat.set(Math.max(2, bw / 6), Math.max(3, bh / 8));
+          const box = new THREE.Mesh(new THREE.BoxGeometry(bw, bh, bd), [texed, texed, mat, mat, texed, texed]);
+          box.position.set(bx, bh / 2, bz);
+          scene.add(box);
+        }
+        // kerbs either side of the road running along X
+        const kerbMat = new THREE.MeshStandardMaterial({ color: 0x9a9d9f, roughness: 0.8 });
+        for (const side of [-1, 1]) {
+          const kerb = new THREE.Mesh(new THREE.BoxGeometry(120, 0.16, 3.2), kerbMat);
+          kerb.position.set(0, 0.08, side * 7.2);
+          kerb.receiveShadow = true;
+          scene.add(kerb);
+        }
+        // centre line + lamp posts so the probe has bright/dark contrast
+        const line = new THREE.Mesh(
+          new THREE.BoxGeometry(120, 0.01, 0.14),
+          new THREE.MeshStandardMaterial({ color: 0xd8d2c4, roughness: 0.6 }),
+        );
+        line.position.set(0, 0.005, 0);
+        scene.add(line);
+        for (const lx of [-9, 9, 27]) {
+          const post = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.09, 0.12, 6.4, 8),
+            new THREE.MeshStandardMaterial({ color: 0x2b3038, roughness: 0.5, metalness: 0.6 }),
+          );
+          post.position.set(lx, 3.2, 6.4);
+          scene.add(post);
+          const head = new THREE.Mesh(
+            new THREE.BoxGeometry(1.1, 0.22, 0.5),
+            new THREE.MeshStandardMaterial({ color: 0x1c2026, roughness: 0.5, metalness: 0.5 }),
+          );
+          head.position.set(lx, 6.4, 5.9);
+          scene.add(head);
+        }
+      }
+
+      if (light === "studio") {
+        const key = new THREE.DirectionalLight(0xffffff, 3.2);
+        key.position.set(6, 9, 7);
+        key.castShadow = true;
+        key.shadow.mapSize.set(2048, 2048);
+        key.shadow.camera.left = -12;
+        key.shadow.camera.right = 12;
+        key.shadow.camera.top = 12;
+        key.shadow.camera.bottom = -12;
+        key.shadow.bias = -0.0004;
+        scene.add(key);
+        const fill = new THREE.DirectionalLight(0xbcd4ff, 1.1);
+        fill.position.set(-8, 5, 4);
+        scene.add(fill);
+        const rim = new THREE.DirectionalLight(0xffffff, 2.4);
+        rim.position.set(-4, 6, -9);
+        scene.add(rim);
+        scene.add(new THREE.HemisphereLight(0x9fb6d8, 0x1a1f27, 0.5));
+      } else if (light === "day") {
+        const sun = new THREE.DirectionalLight(0xfff2dd, 4.2);
+        sun.position.set(14, 20, 12);
+        sun.castShadow = true;
+        sun.shadow.mapSize.set(2048, 2048);
+        sun.shadow.camera.left = -16;
+        sun.shadow.camera.right = 16;
+        sun.shadow.camera.top = 16;
+        sun.shadow.camera.bottom = -16;
+        sun.shadow.bias = -0.0004;
+        scene.add(sun);
+        scene.add(new THREE.HemisphereLight(0xbcd8f5, 0x5a5348, 0.9));
+      } else {
+        scene.add(new THREE.HemisphereLight(0x2a3a55, 0x0c1016, 0.8));
+        const moon = new THREE.DirectionalLight(0xbcd2ff, 1.1);
+        moon.position.set(-8, 12, -6);
+        moon.castShadow = true;
+        scene.add(moon);
+        const lamp = new THREE.PointLight(0xffd9a0, 26, 22, 2);
+        lamp.position.set(3.5, 5.5, 3.5);
+        scene.add(lamp);
+      }
+
+      const lib = new ModelLibrary();
+      const cars = [];
+      const spacing = 5.6;
+      for (let i = 0; i < ids.length; i++) {
+        const id = ids[i].trim();
+        const model = await lib.loadModel(id);
+        if (!model) {
+          document.getElementById("tag").textContent = `failed to load ${id}`;
+          continue;
+        }
+        const car = lib.create(id, { player: true, paint });
+        if (!car) continue;
+        const x = (i - (ids.length - 1) / 2) * spacing;
+        car.position.set(x, 0, 0);
+        car.rotation.y = 0;
+        scene.add(car);
+        cars.push({ id, car, model });
+      }
+
+      // frame the row
+      const target = new THREE.Vector3(0, 0.65, 0);
+      camera.position.set(
+        target.x + Math.sin(yaw) * Math.cos(pitch) * dist * (ids.length > 1 ? 1.55 : 1),
+        target.y + Math.sin(pitch) * dist,
+        target.z + Math.cos(yaw) * Math.cos(pitch) * dist * (ids.length > 1 ? 1.55 : 1),
+      );
+      camera.lookAt(target);
+
+      let t = 0;
+      const clock = new THREE.Clock();
+      const tick = () => {
+        const dt = Math.min(0.05, clock.getDelta());
+        t += dt;
+        for (const { car } of cars) {
+          const wheels = car.userData.wheels ?? [];
+          for (const w of wheels) w.rotation.x += dt * 0.0;
+        }
+        renderer.render(scene, camera);
+        requestAnimationFrame(tick);
+      };
+      tick();
+
+      document.getElementById("tag").textContent = `${ids.join(" · ")}${paint !== undefined ? " · #" + paint.toString(16) : ""}`;
+      if (env === "city" && useProbe) {
+        const tex = captureCarEnvironment(renderer, scene, new THREE.Vector3(0, 1.25, 0), {
+          size: 128,
+          near: 0.5,
+          far: 220,
+          hide: cars.map((c) => c.car),
+        });
+        if (tex) setCarEnvironment(tex);
+      }
+      window.__studio = { scene, camera, renderer, cars, lib, THREE };
+      window.__ready = true;
+    </script>
+  </body>
+</html>
