@@ -195,17 +195,24 @@ export class VehicleCrashDeformer {
       if (/^door_(fl|fr|rl|rr)$/.test(obj.name)) {
         const box = new THREE.Box3().setFromObject(obj);
         const ctr = box.isEmpty() ? new THREE.Vector3() : box.getCenter(new THREE.Vector3()).applyMatrix4(_invRoot);
+        // ModelLibrary hangs every authored door off a hinge pivot. Drive the pivot (a rotation of
+        // the authored node swings the panel around its own origin, i.e. through the bodywork) and
+        // take the outward direction that rigDoors measured — the old sign guess was backwards for
+        // every door except the driver's.
+        const pivot = obj.parent && obj.parent.userData?.isDoorPivot ? obj.parent : null;
         const sideSign =
-          obj === root.userData?.driverDoor && typeof root.userData?.driverDoorSign === "number"
-            ? (root.userData.driverDoorSign as number)
-            : ctr.x < 0
-              ? 1
-              : -1;
+          pivot && typeof pivot.userData.doorSign === "number"
+            ? (pivot.userData.doorSign as number)
+            : obj === root.userData?.driverDoor && typeof root.userData?.driverDoorSign === "number"
+              ? (root.userData.driverDoorSign as number)
+              : ctr.x < 0
+                ? -1
+                : 1;
         this.doors.push({
           name: obj.name,
-          node: obj,
+          node: pivot ?? obj,
           centerChassis: ctr,
-          homeRotY: obj.rotation.y,
+          homeRotY: (pivot ?? obj).rotation.y,
           sign: sideSign,
           ajarAngle: 0,
           detached: false,

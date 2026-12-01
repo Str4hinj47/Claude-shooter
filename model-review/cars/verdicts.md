@@ -143,3 +143,36 @@ Known limits: every lamp (headlight, tail bar, lightbar, grille LEDs) shares one
 braking has no separate tail-lamp material — the game's rear lamp glow sprites are what brighten under
 braking. Front/rear plates are baked into the detail atlas (`211-M138 PURSUIT`), not separate plate
 quads.
+
+## Door animation sweep (2026-11-28)
+
+Verdict: **the animation was fine — the hinges were fiction.** Every body with separate door nodes
+rotated the authored node about its own origin, which for these rips is the model origin or an empty
+marker, so a panel drifted 13–31 cm through the fender/shut face on its way out. The interior climb-in
+animation reads correctly; the door it goes through did not.
+
+What changed (`src/game/vehicles/ModelLibrary.ts`, `VehicleSystem.ts`, `damage/VehicleDamage.ts`):
+
+- `rigDoors()` puts a `door_pivot_<corner>` group on each panel's real shut line and `attach()`es the
+  door to it, so the swing is a rigid rotation about the hinge (probe: vertex slip **0.0 cm**, was
+  13–31 cm on every wired car) and the panel, its glass and its mirror travel together;
+- corner labels are geometric, not authored: the Mercedes and the Mustang both name their `+X` door
+  `door_fl`, so the driver's door was the passenger door on those two — now every car opens the door
+  the body actually climbs through;
+- 64° opening with a smoothstep ease, and a timed enter/exit pulse (crack → swing → dwell → shut over
+  0.9 s) instead of the 0.28 s exponential pop;
+- crash-ajar and door tear-off now drive the pivot with the measured outward sign, so a damaged door
+  hangs on its hinge instead of rotating through the body.
+
+Coverage per body (probe `test/car-door-probe.html`, **56/59**):
+
+| body | doors rigged | verdict |
+| --- | --- | --- |
+| audi, mercedes, sedan, police_cruiser | fl fr rl rr | hinge-correct, 64°, no panel/body clipping |
+| ferrari, r8, mustang, challenger, offroad | fl fr | hinge-correct, 64° |
+| golf (`compact`, `hatch`) | fl | hinge-correct, 64° |
+| rangerover (`crossover`, `van`) | none | **not riggable** — panels are fused into the shell; the door nodes hold only handles |
+| compact/crossover/hatch/van/taxi/kraz/ambulance/semi/firetruck/garbage_truck (Kenney boxes) | none | no door geometry at all |
+
+Figure: `model-review/mechanics/car-doors.png` — driver door open on all ten bodies, same camera.
+Mechanics and the per-car pivot measurements: `model-review/mechanics/car-graphics.md`, "Door rigging".

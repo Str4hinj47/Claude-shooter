@@ -117,6 +117,59 @@ the pipeline asks of such an asset is the material contract: name every material
 reflection probe and tuning all apply without further code. The conversion itself (Z-up → Y-up facing,
 scale, texture atlas → JPEG, `obj2gltf`) is written up in `model-review/cars/verdicts.md`.
 
+## Door rigging (2026-11-28)
+
+Getting in and out is an IK body animation — walk up, open the door, knee on the sill, duck under the
+roof, sit, shut — so a door that pivots off the wrong point reads as a broken car even at traffic
+distance. It did: **every** source that models doors separately leaves `rotation.y` on the authored
+node spinning about the model origin or an empty marker, so the panel swept 13–31 cm through the
+bodywork on the way out (measured hinge slip: challenger 29.6 cm, ferrari 31.2 cm, audi 21.5 cm).
+
+`rigDoors()` in `src/game/vehicles/ModelLibrary.ts` now builds a real hinge per door:
+
+1. find the authored door nodes (`DOOR_NAME`), skipping handles, glass sub-meshes and cards;
+2. measure the panel's bbox in wrapper space;
+3. drop a `door_pivot_<corner>` group on the shut line — leading edge `±0.03 m` inside the outer skin,
+   mid-height, `0.012 m` behind the panel's front edge — and `attach()` the authored node to it, so
+   nothing moves in the shut state;
+4. swing it 0.2 rad and keep the direction that pushes the panel away from the centreline (`sign`);
+5. label corners **geometrically**, not by name: the Mercedes and the Mustang both author `door_fl` on
+   the **+X** side, so name-based corners opened the passenger door while the body climbed in on -X.
+   Within a side the door nearer the nose is the front one; a single door on a side is always front.
+
+`userData.doors` holds `{ pivot, sign, corner, centre, sourceName }` per door, `userData.driverDoor`
+is the front-left pivot and `userData.driverDoorSign` its sign (both still consumed by `vehicleSeats.ts`
+and `VehicleDamage.ts`, which now also drives the pivot instead of the authored node).
+
+The panel opens to 64°, eased with a smoothstep so the 0..1 amount reads as a swing rather than a
+wipe. Enter/exit without a body animation (carjack, eject) runs `doorPulseAmount(u)` — crack, swing,
+dwell, shut over `doorPulseDur = 0.9 s` instead of the old 0.28 s exponential pop; the mount
+animation keeps driving the hinge itself via `setDoorAmount()`.
+
+```
+model-review/mechanics/car-doors.png   driver door at 64° for all ten bodies
+```
+
+Probe `test/car-door-probe.html` (`/tmp/doorprobe.cjs`) measures per car: door nodes found, driver door
+wired, driver door on the driver's side, **hinge slip** = worst change in a vertex's distance to the
+pivot across the swing (a real hinge is a rigid rotation, so this must be 0), free-edge travel,
+free edge behind the hinge line, and the pulse curve. **56/59** — every failure is the rangerover,
+which has no openable door to test (below).
+
+| body | pivots | driver pivot (wrapper space) | slip | free edge | ° |
+| --- | --- | --- | --- | --- | --- |
+| audi | fl fr rl rr | −1.03, 0.71, −0.89 | 0.0 cm | 1.18 m | 64 |
+| mercedes | fl fr rl rr | −1.02, 0.70, −1.08 | 0.0 cm | 1.29 m | 64 |
+| sedan | fl fr rl rr | −0.95, 0.55, −0.92 | 0.0 cm | 1.23 m | 64 |
+| police_cruiser | fl fr rl rr | −0.92, 0.78, −0.78 | 0.0 cm | 1.27 m | 64 |
+| ferrari | fl fr | −0.89, 0.54, −0.65 | 0.0 cm | 1.16 m | 64 |
+| r8 | fl fr | −1.03, 0.53, −0.80 | 0.0 cm | 1.30 m | 64 |
+| mustang | fl fr | −0.87, 0.76, −1.05 | 0.0 cm | 2.02 m | 64 |
+| challenger | fl fr | −1.07, 0.80, −1.14 | 0.0 cm | 1.72 m | 64 |
+| offroad | fl fr | −0.91, 1.12, −0.72 | 0.0 cm | 1.06 m | 64 |
+| golf | fl | −0.89, 0.74, −0.74 | 0.0 cm | 1.18 m | 64 |
+| rangerover / crossover / van | — | — | — | — | — |
+
 ## Known limits
 
 * **Shut lines / panel gaps** are geometry, not shading: each body is one paint mesh, so there are no
@@ -125,5 +178,18 @@ scale, texture atlas → JPEG, `obj2gltf`) is written up in `model-review/cars/v
 * The reflection probe is a single capture at the player's position (one 128² cube + PMREM, measured
   at ~30 ms in the range level under SwiftShader; it runs off-cadence, so it never shows up per frame). Cars far away reflect the player's
   surroundings rather than their own block — standard practice, and invisible in motion.
+* **rangerover, and therefore crossover and van, cannot open a door.** The GLB has proper door
+  *markers* (`door_fl/fr/rl/rr` at ±1.05 m, mid-height) but the only geometry under them is the door
+  handle: the panels are fused into the single body shell (checked in-engine by bbox over all 132
+  meshes — nothing door-shaped exists beside the shell), so there is nothing to swing. The enter
+  animation still routes the body through the door gap.
+* **Sawtooth fringe on the ripper-sourced doors.** The audi / mercedes / mustang / challenger /
+  ferrari door meshes carry hair-thin sliver triangles up to 1.1 m long and ~1 mm wide (worst aspect
+  ratio 17 000). Invisible while the panel sits inside the bodywork, obvious the moment it swings
+  out. A sliver-strip pass was prototyped and rejected: at any threshold that removed the fringe it
+  also ate the challenger's window frame, so the geometry ships as authored and the artifact is
+  documented instead.
+* The same bodies have no door cards — with the door open you look into a hollow shell. The
+  hand-authored cruiser does have them (see its panel in the montage).
 * Wheel track on the Audi sits flush with the widest body point, so the front tyre looks proud of the
   arch in low-angle shots; fixing it means moving the wheel pivots per model.

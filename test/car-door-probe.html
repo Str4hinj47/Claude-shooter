@@ -1,0 +1,143 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Car door probe</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #0a0c11; }
+      #tag { position: fixed; left: 8px; top: 8px; color: #9fb3c8; font: 11px ui-monospace, monospace; z-index: 10; white-space: pre; }
+    </style>
+  </head>
+  <body>
+    <div id="tag">probing…</div>
+    <script type="importmap">
+      { "imports": { "three": "/node_modules/three/build/three.module.js", "three/addons/": "/node_modules/three/examples/jsm/" } }
+    </script>
+    <script type="module">
+      import * as THREE from "three";
+      import { ModelLibrary, setDoorsOpen } from "/src/game/vehicles/ModelLibrary.ts";
+      import { doorPulseAmount } from "/src/game/city/VehicleSystem.ts";
+
+      const q = new URLSearchParams(location.search);
+      const ids = (q.get("id") ?? "audi,mercedes,ferrari,mustang,golf,rangerover,r8,challenger,sedan,offroad,police_cruiser").split(",");
+      const lib = new ModelLibrary();
+      const rows = [];
+      const checks = [];
+      const ok = (car, name, pass, detail) => checks.push({ car, name, pass: !!pass, detail });
+
+      const V = THREE.Vector3;
+
+      for (const id of ids) {
+        const model = await lib.loadModel(id);
+        const car = model ? lib.create(id, { player: true }) : null;
+        if (!car) { ok(id, "loads", false, "no model"); continue; }
+        car.updateMatrixWorld(true);
+
+        // every authored door node (handles and sub-meshes excluded)
+        const doorNodes = [];
+        car.traverse((o) => {
+          if (/^door(s)?(_|$)/i.test(o.name || "") && !/handle|_mesh/i.test(o.name)) doorNodes.push(o);
+        });
+        const driverDoor = car.userData.driverDoor ?? null;
+
+        // car-space measurement helper
+        const toCar = (() => {
+          const inv = new THREE.Matrix4().copy(car.matrixWorld).invert();
+          return (v) => v.clone().applyMatrix4(inv);
+        })();
+
+        const doorVerts = (door) => {
+          const pts = [];
+          door.traverse((o) => {
+            const m = o;
+            if (!m.isMesh || !m.geometry) return;
+            const pos = m.geometry.getAttribute("position");
+            if (!pos) return;
+            for (let i = 0; i < pos.count; i += 3) {
+              pts.push(new V(pos.getX(i), pos.getY(i), pos.getZ(i)).applyMatrix4(m.matrixWorld));
+            }
+          });
+          return pts;
+        };
+
+        ok(id, "has_door_nodes", doorNodes.length > 0, `${doorNodes.length} (${doorNodes.slice(0, 5).map((d) => d.name).join(",")})`);
+        ok(id, "driver_door_wired", !!driverDoor, driverDoor ? driverDoor.name : "none");
+        const driverRig = (car.userData.doors ?? []).find((d) => d.pivot === driverDoor);
+        ok(id, "driver_door_on_driver_side", !driverDoor || (driverRig && driverRig.centre.x < 0),
+          driverRig ? `centre x ${driverRig.centre.x.toFixed(2)}` : "n/a");
+
+        let hingeSlip = null;
+        let freeEdge = null;
+        let pivot = null;
+        let box = null;
+        let openAngle = null;
+        let hingeSide = null;
+        if (driverDoor) {
+          setDoorsOpen(car, 0);
+          car.updateMatrixWorld(true);
+          const shut = doorVerts(driverDoor);
+          const shutCar = shut.map(toCar);
+          box = new THREE.Box3().setFromPoints(shutCar);
+          pivot = toCar(driverDoor.getWorldPosition(new V()));
+          setDoorsOpen(car, 1);
+          car.updateMatrixWorld(true);
+          openAngle = driverDoor.rotation.y;
+          const openCar = doorVerts(driverDoor).map(toCar);
+          // A correct hinge is a rigid rotation about the pivot: every vertex keeps its distance to
+          // the hinge line. Slip = the worst change in that distance.
+          const disp = shutCar.map((p, i) => p.distanceTo(openCar[i]));
+          const distsShut = shutCar.map((p) => p.distanceTo(pivot));
+          const distsOpen = openCar.map((p) => p.distanceTo(pivot));
+          hingeSlip = Math.max(...distsShut.map((d, i) => Math.abs(d - distsOpen[i])));
+          const order = [...distsShut.keys()].sort((a, b) => distsShut[a] - distsShut[b]);
+          freeEdge = disp[order[order.length - 1]];
+          // front-hinged: the free edge has to end up behind the hinge line (nose is -Z)
+          hingeSide = openCar[order[order.length - 1]].z - pivot.z;
+          setDoorsOpen(car, 0);
+          car.updateMatrixWorld(true);
+        }
+
+        const pass = driverDoor ? hingeSlip < 0.02 && freeEdge > 0.25 : false;
+        ok(id, "hinge_is_front", driverDoor ? hingeSide > 0.1 : false,
+          driverDoor ? `free edge ${hingeSide.toFixed(2)} m behind hinge` : "no door");
+        ok(id, "hinge_is_real", pass, driverDoor ? `slip ${(hingeSlip * 100).toFixed(1)} cm · free edge ${freeEdge.toFixed(2)} m · ${(openAngle * 180 / Math.PI).toFixed(0)}°` : "no door");
+
+        rows.push({
+          id,
+          doors: doorNodes.map((d) => d.name),
+          driver: driverDoor ? driverDoor.name : null,
+          pivot: pivot ? pivot.toArray().map((n) => +n.toFixed(2)) : null,
+          box: box ? { min: box.min.toArray().map((n) => +n.toFixed(2)), max: box.max.toArray().map((n) => +n.toFixed(2)) } : null,
+          hingeSlip: hingeSlip === null ? null : +(hingeSlip * 100).toFixed(1),
+          freeEdge: freeEdge === null ? null : +freeEdge.toFixed(2),
+          deg: openAngle === null ? null : Math.round((openAngle * 180) / Math.PI),
+        });
+      }
+
+      // the enter/exit pulse: crack, swing, dwell, shut — and no jump in the curve
+      {
+        const steps = 200;
+        let maxStep = 0;
+        let prev = doorPulseAmount(0);
+        let peak = 0;
+        let peakAt = 0;
+        for (let i = 1; i <= steps; i++) {
+          const u = i / steps;
+          const a = doorPulseAmount(u);
+          maxStep = Math.max(maxStep, Math.abs(a - prev));
+          if (a > peak) { peak = a; peakAt = u; }
+          prev = a;
+        }
+        ok("pulse", "starts_and_ends_shut", doorPulseAmount(0) === 0 && doorPulseAmount(1) === 0, `0 -> ${doorPulseAmount(0)} / 1 -> ${doorPulseAmount(1)}`);
+        ok("pulse", "reaches_full_open", peak > 0.999, `peak ${peak.toFixed(3)} at u ${peakAt.toFixed(2)}`);
+        ok("pulse", "swing_is_smooth", maxStep < 0.05, `worst step ${(maxStep * 100).toFixed(1)}% per 0.5% of pulse`);
+        ok("pulse", "dwells_while_body_climbs", doorPulseAmount(0.5) === 1 && doorPulseAmount(0.62) === 1, "open 0.42-0.66");
+      }
+
+      const pass = checks.filter((c) => c.pass).length;
+      document.getElementById("tag").textContent = `${pass}/${checks.length}`;
+      window.__probe = { checks, pass, fail: checks.length - pass, rows };
+      window.__ready = true;
+    </script>
+  </body>
+</html>

@@ -16,7 +16,7 @@
     <script type="module">
       import * as THREE from "three";
       import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
-      import { ModelLibrary } from "/src/game/vehicles/ModelLibrary.ts";
+      import { ModelLibrary, setDoorOpen, setDoorsOpen } from "/src/game/vehicles/ModelLibrary.ts";
       import { captureCarEnvironment, setCarEnvironment } from "/src/game/vehicles/carEnv.ts";
 
       const q = new URLSearchParams(location.search);
@@ -30,6 +30,8 @@
       const dist = Number(q.get("dist") ?? 9.5);
       const fov = Number(q.get("fov") ?? 32);
       const exposure = Number(q.get("exposure") ?? 1.0);
+      const doorsOpen = q.get("doors") ? Number(q.get("doors")) : 0;
+      const doorCorner = q.get("door") ?? "";
 
       const renderer = new THREE.WebGLRenderer({ antialias: true });
       renderer.setSize(window.innerWidth, window.innerHeight);
@@ -206,6 +208,25 @@
         }
         const car = lib.create(id, { player: true, paint });
         if (!car) continue;
+        if (q.get("ds") === "1") {
+          car.traverse((o) => {
+            if (!o.isMesh) return;
+            const mats = Array.isArray(o.material) ? o.material : [o.material];
+            for (const m of mats) if (m && !m.transparent) { m.side = THREE.DoubleSide; m.needsUpdate = true; }
+          });
+        }
+        if (q.get("only") === "doors") {
+          car.traverse((o) => {
+            if (!o.isMesh) return;
+            let p = o.parent, keep = false;
+            while (p) { if (p.userData && p.userData.isDoorPivot) { keep = true; break; } p = p.parent; }
+            o.visible = keep;
+          });
+        }
+        if (doorsOpen > 0) {
+          if (doorCorner) setDoorOpen(car, doorCorner, doorsOpen);
+          else setDoorsOpen(car, doorsOpen);
+        }
         const x = (i - (ids.length - 1) / 2) * spacing;
         car.position.set(x, 0, 0);
         car.rotation.y = 0;

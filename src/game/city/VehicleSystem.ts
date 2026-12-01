@@ -11,6 +11,26 @@ import {
   type TrafficId,
 } from "../vehicles/catalog";
 import { ModelLibrary, applyCarCustomization, setDoorsOpen } from "../vehicles/ModelLibrary";
+
+/** 0..1 smoothstep, clamped — used by the door swing profile */
+function smooth01(x: number): number {
+  const t = x < 0 ? 0 : x > 1 ? 1 : x;
+  return t * t * (3 - 2 * t);
+}
+
+/**
+ * The enter/exit door pulse as a function of normalised time: crack, swing, dwell, shut.
+ * A door that snaps to full lock and back in a tenth of a second is the single most "programmer
+ * animation" tell in the game, so the swing owns the first 42% of the pulse, the panel sits open
+ * while the body climbs in, and it pulls shut over the last third.
+ */
+export function doorPulseAmount(u: number): number {
+  if (u <= 0) return 0;
+  if (u < 0.42) return smooth01(u / 0.42);
+  if (u < 0.66) return 1;
+  if (u < 1) return 1 - smooth01((u - 0.66) / 0.34);
+  return 0;
+}
 import { VehicleCrashDeformer } from "../vehicles/damage/VehicleDamage";
 import { TireSkidmarks } from "../vehicles/effects/TireSkidmarks";
 import { applyWheelSuspension, spinWheels } from "../vehicles/wheels";
@@ -74,6 +94,8 @@ export interface DriveableVehicle {
   paintHex?: number;
   doorAnim: number;
   doorTimer: number;
+  /** length of the enter/exit door pulse, so the swing keeps its proportions whatever set the timer */
+  doorPulseDur?: number;
   /** when set, the driver door is driven to this 0..1 opening by a mount animation instead of the enter/exit pulse */
   doorHold?: number;
   vx: number;
@@ -1293,7 +1315,8 @@ export class WestgateVehicleManager {
     if (this.activeVehicle === v || v.disabled) return;
     this.claimForPlayer(v);
     this.activeVehicle = v;
-    v.doorTimer = 0.28;
+    v.doorPulseDur = 0.9;
+    v.doorTimer = 0.9;
     syncVehiclePhysicsFromWorld(v.physState, v.vx, v.vz, v.yaw, 0);
     v.physState.steer = 0;
     v.physState.steerAngle = v.steerAngle;
@@ -1320,7 +1343,8 @@ export class WestgateVehicleManager {
     if (!v) return null;
     this.skidmarks.lift();
     v.driverActive = false;
-    v.doorTimer = 0.28;
+    v.doorPulseDur = 0.9;
+    v.doorTimer = 0.9;
     this.activeVehicle = null;
     this.signal = null;
     this.signalElapsed = 0;
@@ -1636,10 +1660,13 @@ export class WestgateVehicleManager {
         v.doorAnim += (v.doorHold - v.doorAnim) * k;
         if (Math.abs(v.doorHold - v.doorAnim) < 0.004) v.doorAnim = v.doorHold;
       } else if (v.doorTimer > 0) {
+        // crack - swing - dwell - shut, in proportions rather than in raw rates
         v.doorTimer = Math.max(0, v.doorTimer - safeDt);
-        v.doorAnim = Math.min(1, v.doorAnim + safeDt * 6.5);
+        const dur = Math.max(0.05, v.doorPulseDur ?? 0.45);
+        const target = doorPulseAmount(1 - v.doorTimer / dur);
+        v.doorAnim += (target - v.doorAnim) * Math.min(1, safeDt * 26);
       } else if (v.doorAnim > 0) {
-        v.doorAnim = Math.max(0, v.doorAnim - safeDt * 7.5);
+        v.doorAnim = Math.max(0, v.doorAnim - safeDt * 3.1);
       }
       if (v.modelRoot && v.doorAnim > 0.001) {
         setDoorsOpen(v.modelRoot, v.doorAnim);

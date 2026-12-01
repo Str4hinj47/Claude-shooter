@@ -1107,49 +1107,24 @@ export class ModelLibrary {
     });
 
     const wheels: THREE.Group[] = [];
-    const doors: THREE.Object3D[] = [];
     inner.traverse((o) => {
       if (o.name.startsWith("wheel_pivot_")) wheels.push(o as THREE.Group);
-      if (/^door_(fl|fr|rl|rr)$/.test(o.name)) doors.push(o);
     });
 
-    // Identify ONLY the single front driver-side door (-X in wrapper space, closest to -Z front)
-    // and compute its outward Y-swing sign from its hinge pivot and mesh centroid.
-    wrapper.updateMatrixWorld(true);
-    const invWrapper = new THREE.Matrix4().copy(wrapper.matrixWorld).invert();
-    let driverDoor: THREE.Object3D | null = null;
-    let driverDoorSign = -1;
-    let bestScore = Infinity;
-    const tmpBox = new THREE.Box3();
-    const tmpPt = new THREE.Vector3();
-    const tmpCenter = new THREE.Vector3();
-    for (const door of doors) {
-      door.getWorldPosition(tmpPt).applyMatrix4(invWrapper);
-      tmpBox.makeEmpty();
-      door.traverse((child) => {
-        const cm = child as THREE.Mesh;
-        if (!cm.isMesh || !cm.geometry) return;
-        if (!cm.geometry.boundingBox) cm.geometry.computeBoundingBox();
-        if (!cm.geometry.boundingBox) return;
-        const m = new THREE.Matrix4().multiplyMatrices(invWrapper, cm.matrixWorld);
-        const bb = cm.geometry.boundingBox.clone().applyMatrix4(m);
-        tmpBox.union(bb);
-      });
-      if (tmpBox.isEmpty()) continue;
-      tmpBox.getCenter(tmpCenter);
-      const score = (tmpPt.x < 0 ? 0 : 10) + tmpCenter.z;
-      if (score < bestScore) {
-        bestScore = score;
-        driverDoor = door;
-        const outX = Math.sign(tmpPt.x) || -1;
-        const armZ = tmpCenter.z - tmpPt.z;
-        driverDoorSign = Math.sign(outX * armZ) || -1;
-      }
-    }
+    // Hinged doors: build a real hinge pivot per door instead of spinning the authored node about
+    // its own origin (which dragged the whole door 10-30 cm through the bodywork).
+    const doorRigs = rigDoors(wrapper);
+    // corners are geometric by now, so the driver's door is simply the front-left one
+    const driverRig =
+      doorRigs.find((d) => d.corner === "fl") ??
+      doorRigs.find((d) => d.centre.x < 0) ??
+      doorRigs[0] ??
+      null;
 
     wrapper.userData.wheels = wheels;
-    wrapper.userData.driverDoor = driverDoor;
-    wrapper.userData.driverDoorSign = driverDoorSign;
+    wrapper.userData.driverDoor = driverRig ? driverRig.pivot : null;
+    wrapper.userData.driverDoorSign = driverRig ? driverRig.sign : -1;
+    wrapper.userData.doors = doorRigs;
     wrapper.userData.brakeMaterials = [...lightCopies.values(), ...brakeIndicatorCopies];
     wrapper.userData.headlightMaterials = [...headlightCopies.values(), ...headlightIndicators];
     wrapper.userData.indicatorMaterials = indicatorCopies;
@@ -1269,20 +1244,160 @@ export function applyCarCustomization(carRoot: THREE.Object3D, custom: CarCustom
   }
 }
 
+/** A hinged door: authored door node re-parented under a pivot placed on the shut line. */
+export interface DoorRig {
+  pivot: THREE.Group;
+  sign: number;
+  corner: "fl" | "fr" | "rl" | "rr";
+  /** door centre in wrapper space (nose -Z, driver's side -X) — used to pick the driver's door */
+  centre: THREE.Vector3;
+  /** the node name the source used, kept for diagnosis: names are not reliable (see rigDoors) */
+  sourceName: string;
+}
+
+const DOOR_NAME = /^doors?[\s_-]*(fl|fr|rl|rr|bl|br|f_l|f_r|r_l|r_r)\b/i;
+const DOOR_SKIP = /handle|mesh|glass|window|mirror|latch|hinge|card|trim/i;
+
+function doorCornerOf(name: string): DoorRig["corner"] | null {
+  const m = DOOR_NAME.exec(name);
+  if (!m) return null;
+  const key = m[1].toLowerCase().replace("_", "");
+  // BL/BR are how the pursuit-cruiser source names its rear doors
+  const map: Record<string, DoorRig["corner"]> = {
+    fl: "fl", fr: "fr", rl: "rl", rr: "rr", bl: "rl", br: "rr",
+  };
+  return map[key] ?? null;
+}
+
+/**
+ * Turn authored door nodes into real hinges.
+ *
+ * Every source that models doors separately puts the pivot *somewhere* — usually the model origin or
+ * an empty marker — so `door.rotation.y` swings the panel around the middle of the car. This finds
+ * each door's shut-line edge, drops a pivot group on the hinge line (leading edge, just inside the
+ * outer skin), re-parents the authored node under it with `attach()` so nothing moves, and measures
+ * which rotation direction opens outward.
+ *
+ * Wrapper space convention (same as the lamp lenses): nose at -Z, driver's side at -X, +Y up.
+ */
+export function rigDoors(wrapper: THREE.Group): DoorRig[] {
+  wrapper.updateMatrixWorld(true);
+  const invWrapper = new THREE.Matrix4().copy(wrapper.matrixWorld).invert();
+  const boxInWrapper = (obj: THREE.Object3D, out: THREE.Box3) => {
+    out.makeEmpty();
+    obj.updateWorldMatrix(true, true);
+    const tmp = new THREE.Box3();
+    obj.traverse((child) => {
+      const mesh = child as THREE.Mesh;
+      if (!mesh.isMesh || !mesh.geometry) return;
+      if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
+      if (!mesh.geometry.boundingBox) return;
+      const m = new THREE.Matrix4().multiplyMatrices(invWrapper, mesh.matrixWorld);
+      tmp.copy(mesh.geometry.boundingBox).applyMatrix4(m);
+      out.union(tmp);
+    });
+    return out;
+  };
+
+  // authored door nodes, top level only (the cruiser nests Door_FR-Mesh underneath)
+  const candidates: THREE.Object3D[] = [];
+  wrapper.traverse((o) => {
+    if (!doorCornerOf(o.name || "")) return;
+    if (DOOR_SKIP.test(o.name || "")) return;
+    for (let p = o.parent; p && p !== wrapper; p = p.parent) {
+      if (doorCornerOf(p.name || "") && !DOOR_SKIP.test(p.name || "")) return;
+    }
+    candidates.push(o);
+  });
+
+  const rigs: DoorRig[] = [];
+  const box = new THREE.Box3();
+  const centre = new THREE.Vector3();
+  for (const door of candidates) {
+    const corner = doorCornerOf(door.name || "");
+    if (!corner) continue;
+    if (boxInWrapper(door, box).isEmpty()) continue; // empty marker node: no geometry to swing
+    box.getCenter(centre);
+    const left = centre.x < 0;
+    const hinge = new THREE.Vector3(
+      left ? box.min.x + 0.03 : box.max.x - 0.03,
+      (box.min.y + box.max.y) * 0.5,
+      box.min.z + 0.012,
+    );
+    const pivot = new THREE.Group();
+    pivot.userData.isDoorPivot = true;
+    pivot.name = `door_pivot_${corner}`;
+    pivot.position.copy(hinge);
+    wrapper.add(pivot);
+    pivot.updateMatrixWorld(true);
+    // attach() keeps the door exactly where it is in world space while re-parenting it
+    pivot.attach(door);
+    pivot.updateMatrixWorld(true);
+
+    // which way is out? swing a little and see whether the panel moves away from the centreline
+    const before = boxInWrapper(door, new THREE.Box3()).getCenter(new THREE.Vector3());
+    pivot.rotation.y = 0.2;
+    pivot.updateMatrixWorld(true);
+    const after = boxInWrapper(door, new THREE.Box3()).getCenter(new THREE.Vector3());
+    pivot.rotation.y = 0;
+    pivot.updateMatrixWorld(true);
+    const sign = Math.abs(after.x) >= Math.abs(before.x) ? 1 : -1;
+    pivot.userData.doorCorner = corner;
+    pivot.userData.doorSign = sign;
+    rigs.push({ pivot, sign, corner, centre: before.clone(), sourceName: door.name || "" });
+  }
+
+  // Corner labels come from geometry, never from the node name: several sources mirror their
+  // naming (the Mercedes and the Mustang both author door_fl on the +X side, so the "front left"
+  // door by name is the passenger door in wrapper space). Within a side, the door nearer the nose
+  // (-Z) is the front one; a side with a single door is always the front one.
+  const relabel = (list: DoorRig[], side: "l" | "r") => {
+    list.sort((a, b) => a.centre.z - b.centre.z);
+    list.forEach((rig, i) => {
+      rig.corner = `${i === 0 ? "f" : "r"}${side}` as DoorRig["corner"];
+      rig.pivot.name = `door_pivot_${rig.corner}`;
+      rig.pivot.userData.doorCorner = rig.corner;
+    });
+  };
+  relabel(rigs.filter((r) => r.centre.x < 0), "l");
+  relabel(rigs.filter((r) => r.centre.x >= 0), "r");
+
+  // front-left first so `doors[0]` is the driver's door on left-hand-drive cars
+  const order: Record<string, number> = { fl: 0, fr: 1, rl: 2, rr: 3 };
+  rigs.sort((a, b) => order[a.corner] - order[b.corner]);
+  return rigs;
+}
+
 export function setDoorsOpen(carRoot: THREE.Object3D, amount: number): void {
   const clamped = Math.max(0, Math.min(1, amount));
-  const maxRad = (62 * Math.PI) / 180;
+  const maxRad = (64 * Math.PI) / 180;
+  // smoothstep so a driven 0..1 reads as a swing rather than a linear wipe
+  const eased = clamped * clamped * (3 - 2 * clamped);
   let handled = false;
   carRoot.traverse((obj) => {
     const door = obj.userData?.driverDoor as THREE.Object3D | null | undefined;
     if (door) {
       const sign = typeof obj.userData.driverDoorSign === "number" ? obj.userData.driverDoorSign : -1;
-      door.rotation.y = sign * maxRad * clamped;
+      door.rotation.y = sign * maxRad * eased;
       handled = true;
     }
   });
   if (!handled) {
     const fallback = carRoot.getObjectByName("door_fl");
-    if (fallback) fallback.rotation.y = -maxRad * clamped;
+    if (fallback) fallback.rotation.y = -maxRad * eased;
+  }
+}
+
+/** Open one specific door (corner) by 0..1 — used for passenger exits and cutscene staging. */
+export function setDoorOpen(carRoot: THREE.Object3D, corner: DoorRig["corner"], amount: number): void {
+  const rigs = carRoot.userData?.doors as DoorRig[] | undefined;
+  if (!rigs) return;
+  const maxRad = (64 * Math.PI) / 180;
+  const clamped = Math.max(0, Math.min(1, amount));
+  const eased = clamped * clamped * (3 - 2 * clamped);
+  for (const rig of rigs) {
+    if (rig.corner !== corner) continue;
+    rig.pivot.rotation.y = rig.sign * maxRad * eased;
+    return;
   }
 }
