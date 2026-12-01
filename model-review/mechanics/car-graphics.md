@@ -26,9 +26,9 @@ plastic. `carEnv.ts` adds a vehicle reflection probe:
 * `setCarEnvironment(texture)` attaches that texture as an explicit `envMap` on those materials only.
   The scene `environment` (and therefore ambient light on the city, NPCs and weapons) is untouched.
 
-`Game.updateCarReflection` refreshes the probe when the player has moved more than 240 m, when the
+`Game.updateCarReflection` refreshes the probe when the player has moved more than 300 m, when the
 time-of-day IBL has been rebuilt, or on the first frames of a level — throttled to at most one cube
-render every 4 s, with the vehicle root hidden during the capture so the player's own car does not
+render every 8 s, with the vehicle root hidden during the capture so the player's own car does not
 flood the probe.
 
 ### 2. Materials: base coat + clearcoat, glass you can see through, dark chrome trim
@@ -114,7 +114,8 @@ clean (see the commit message).
 * **Shut lines / panel gaps** are geometry, not shading: each body is one paint mesh, so there are no
   door shut lines to highlight. Adding them needs per-model UV work or authored cut geometry.
 * **Badges and wipers** are not present in the source GLBs; they would have to be authored as decals.
-* The reflection probe is a single capture at the player's position. Cars far away reflect the player's
+* The reflection probe is a single capture at the player's position (one 128² cube + PMREM, measured
+  at ~30 ms in the range level under SwiftShader; it runs off-cadence, so it never shows up per frame). Cars far away reflect the player's
   surroundings rather than their own block — standard practice, and invisible in motion.
 * Wheel track on the Audi sits flush with the widest body point, so the front tyre looks proud of the
   arch in low-angle shots; fixing it means moving the wheel pivots per model.

@@ -4025,8 +4025,8 @@ export class Game {
     const p = this.rig?.root.position ?? this.camera.position;
     const envUuid = this.scene.environment?.uuid ?? "";
     const moved = Math.hypot(p.x - this.carProbeAt.x, p.z - this.carProbeAt.z);
-    if (moved < 240 && envUuid === this.carProbeEnvUuid) return;
-    this.carProbeCooldown = 4;
+    if (moved < 300 && envUuid === this.carProbeEnvUuid) return;
+    this.carProbeCooldown = 8;
     const hide = [level.vehicles?.root].filter(Boolean) as THREE.Object3D[];
     const tex = captureCarEnvironment(this.renderer, this.scene, new THREE.Vector3(p.x, (p.y || 0) + 1.35, p.z), {
       size: 128,
