@@ -380,7 +380,7 @@
 
       /* ---------------- figure: where they went and what they were doing ----- */
       const W = 1000;
-      const H = 660;
+      const H = 690;
       const cv = document.createElement("canvas");
       cv.id = "map";
       cv.width = W * 2;
@@ -481,6 +481,17 @@
       g.stroke();
       cmp("LEGACY", legacy.metrics, "#8b93a3");
       cmp("NOW", now.metrics, "#e5a93c");
+      g.fillStyle = "#f87171";
+      g.font = "700 11px ui-monospace, monospace";
+      g.fillText("CAMPER", padX, H - 16);
+      g.fillStyle = "#cbd5e1";
+      g.font = "11px ui-monospace, monospace";
+      g.fillText(
+        `player crouched out of sight for 14 s — legacy: ${camperLegacy.thrown} frags · now: ${camperNow.thrown} frag thrown at ` +
+          `${camperNow.firstAt}s, detonating ${camperNow.err} m from him`,
+        padX + 52,
+        H - 16,
+      );
 
       /* ---- job timeline ---- */
       const tlY = mapH + 26;
