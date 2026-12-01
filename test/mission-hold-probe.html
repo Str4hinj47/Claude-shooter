@@ -1,0 +1,184 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Mission hold probe</title>
+    <style>
+      html, body { margin: 0; background: #0a0d12; color: #e5e7eb; font: 12px/1.45 ui-monospace, monospace; }
+      #wrap { padding: 18px 22px; max-width: 980px; }
+      h1 { font-size: 13px; letter-spacing: .22em; text-transform: uppercase; color: #7dd3fc; margin: 0 0 4px; }
+      .sub { color: #8b93a3; margin-bottom: 14px; }
+      .row { display: flex; gap: 8px; padding: 3px 0; border-bottom: 1px solid rgba(255,255,255,.05); }
+      .ok { color: #34d399; }
+      .bad { color: #f87171; }
+      .name { flex: 0 0 46%; }
+      .val { flex: 1; color: #9aa3b2; }
+      .sec { margin: 12px 0 2px; color: #7dd3fc; letter-spacing: .16em; font-size: 10px; text-transform: uppercase; }
+      #sum { margin-top: 14px; padding: 8px 10px; border-left: 3px solid #34d399; background: #0f141c; font-weight: 700; letter-spacing: .1em; }
+      #sum.bad { border-left-color: #f87171; }
+    </style>
+  </head>
+  <body>
+    <div id="wrap">
+      <h1>Hold objectives &middot; pure-function probe</h1>
+      <div class="sub">clock &middot; grace &middot; decay &middot; alarm &middot; HUD copy &middot; mission table</div>
+      <div id="rows"></div>
+      <div id="sum">running&hellip;</div>
+    </div>
+    <script type="importmap">
+      { "imports": { "three": "/node_modules/three/build/three.module.js", "three/addons/": "/node_modules/three/examples/jsm/" } }
+    </script>
+    <script type="module">
+      import {
+        HOLD_ALARM_SEC,
+        HOLD_DECAY,
+        HOLD_GRACE_SEC,
+        clockLabel,
+        holdFraction,
+        holdHud,
+        holdRemaining,
+        holdStatus,
+        newHold,
+        stepHold,
+      } from "/src/game/missionHold.ts";
+      import { MISSIONS } from "/src/game/story.ts";
+
+      const rows = [];
+      let failures = 0;
+      const eq = (name, got, want) => {
+        const ok = JSON.stringify(got) === JSON.stringify(want);
+        if (!ok) failures++;
+        rows.push({ name, ok, got, want });
+      };
+      const ok = (name, cond, detail = "") => {
+        if (!cond) failures++;
+        rows.push({ name, ok: !!cond, got: cond ? "ok" : detail || "failed", want: "ok" });
+      };
+      const near = (name, got, want, tol) => {
+        const good = Math.abs(got - want) <= tol;
+        if (!good) failures++;
+        rows.push({ name, ok: good, got: Math.round(got * 1000) / 1000, want: `${want}±${tol}` });
+      };
+      const section = (t) => rows.push({ section: t });
+      const spec = { seconds: 30, radius: 6 };
+      const run = (state, seconds, dist, alive = true, step = 0.5) => {
+        let st = state;
+        let out = null;
+        const ticks = Math.round(seconds / step);
+        for (let i = 0; i < ticks; i++) {
+          const r = stepHold(st, spec, { dt: step, dist, alive });
+          st = r.state;
+          // events are one-shot: keep them once they fire
+          out = {
+            state: st,
+            started: r.started || out?.started || false,
+            completed: r.completed || out?.completed || false,
+            lost: r.lost || out?.lost || false,
+          };
+        }
+        return { state: st, last: out };
+      };
+
+      section("clock");
+      eq("a fresh hold is at zero", newHold(), { t: 0, out: 0, alerted: false, done: false });
+      const ten = run(newHold(), 10, 2);
+      near("ten seconds in the zone is ten seconds on the clock", ten.state.t, 10, 0.01);
+      eq("ten of thirty is not done", ten.state.done, false);
+      near("remaining counts down", holdRemaining(ten.state, spec), 20, 1);
+      near("fraction is a third", holdFraction(ten.state, spec), 1 / 3, 0.01);
+      const full = run(newHold(), 31, 2);
+      eq("the clock completes at its duration", full.state.done, true);
+      near("it does not overshoot", full.state.t, 30, 0.01);
+      eq("completion is announced exactly once", run(full.state, 5, 2).last.completed, false);
+      eq("done holds freeze", run(full.state, 10, 999).state.t, 30);
+
+      section("zone edge");
+      const edge = run(newHold(), 5, 6.01);
+      eq("outside the radius does not count", edge.state.t, 0);
+      const inside = run(newHold(), 5, 6);
+      near("the radius itself counts", inside.state.t, 5, 0.01);
+
+      section("grace and decay");
+      const warm = run(newHold(), 10, 2).state;
+      const pausing = run(warm, HOLD_GRACE_SEC - 0.5, 40);
+      near("inside the grace window the clock holds", pausing.state.t, 10, 0.01);
+      const bleeding = run(warm, HOLD_GRACE_SEC + 4, 40);
+      near(`after ${HOLD_GRACE_SEC}s out it bleeds at ${HOLD_DECAY}x`, bleeding.state.t, 10 - 4 * HOLD_DECAY, 0.6);
+      const wiped = run(warm, 40, 40);
+      eq("the meter floors at zero", wiped.state.t, 0);
+      eq("losing the last second is reported", wiped.last.lost, true);
+      const back = run(wiped.state, 2, 0);
+      near("coming back restarts the clock", back.state.t, 2, 0.01);
+      eq("coming back does not re-announce the alarm", back.last.started, false);
+
+      section("alarm and life");
+      const first = stepHold(newHold(), spec, { dt: 0.2, dist: 1, alive: true });
+      eq("the first half second is not the alarm", first.started, false);
+      const alarm = stepHold(newHold(), spec, { dt: HOLD_ALARM_SEC, dist: 1, alive: true });
+      eq("committing trips the alarm once", alarm.started, true);
+      eq("the alarm is remembered", alarm.state.alerted, true);
+      eq("a dead operative does not advance the clock", run(newHold(), 5, 1, false).state.t, 0);
+      eq("a dead operative does not lose the clock either", run(warm, 20, 99, false).state.t, 10);
+      eq("zero dt is a no-op", stepHold(warm, spec, { dt: 0, dist: 1, alive: true }).state.t, 10);
+
+      section("clocks and hud copy");
+      eq("clockLabel formats minutes", clockLabel(64), "1:04");
+      eq("clockLabel pads seconds", clockLabel(9), "0:09");
+      eq("clockLabel never goes negative", clockLabel(-3), "0:00");
+      const hudIdle = holdHud(newHold(), spec, 40);
+      eq("idle tells you to get in", hudIdle.detail.toLowerCase().includes("get in the zone"), true);
+      const hudHolding = holdHud(run(newHold(), 8, 1).state, spec, 1);
+      eq("holding shows the countdown", hudHolding.remaining, "0:22");
+      ok("holding says stay", hudHolding.detail.toLowerCase().includes("stay"));
+      eq("holding is not urgent", hudHolding.urgent, false);
+      const hudPaused = holdHud(run(warm, 1.5, 40).state, spec, 40);
+      eq("paused says how long you have", hudPaused.detail.includes("3s"), true);
+      eq("paused is amber", hudPaused.accent, "#f59e0b");
+      const hudLost = holdHud(run(warm, 40, 40).state, spec, 40);
+      eq("lost is red and urgent", [hudLost.accent, hudLost.urgent], ["#ef4444", true]);
+      eq("a finished hold has no hud", holdHud(full.state, spec, 0), null);
+      eq("status: idle", holdStatus(newHold(), spec, 1), "idle");
+      eq("status: holding", holdStatus(run(newHold(), 4, 1).state, spec, 1), "holding");
+      eq("status: returning", holdStatus(run(warm, 1, 40).state, spec, 40), "returning");
+      eq("status: lost", holdStatus(run(warm, 40, 40).state, spec, 40), "lost");
+      eq("status: done", holdStatus(full.state, spec, 0), "done");
+
+      section("the mission table");
+      const holds = MISSIONS.flatMap((m) => m.objectives.filter((o) => o.kind === "hold").map((o) => ({ m, o })));
+      eq("three missions carry a hold beat", holds.map((h) => h.m.id), [2, 3, 5]);
+      ok("holds have a zone", holds.every(({ o }) => Array.isArray(o.at) && o.at.length === 2));
+      ok("holds last ten to sixty seconds", holds.every(({ o }) => (o.count ?? 0) >= 10 && (o.count ?? 0) <= 60), holds.map((h) => h.o.count).join(","));
+      ok("holds have a real radius", holds.every(({ o }) => (o.radius ?? 0) >= 4 && (o.radius ?? 0) <= 12));
+      ok("a hold is never the extraction", holds.every(({ o }) => !/leave the area/i.test(o.label)));
+      ok("every hold sits before the extraction slot", holds.every(({ o, m }) => m.objectives.indexOf(o) < m.objectives.findIndex((x) => x.id === "extract")));
+      ok("a hold is never the opening slot", holds.every(({ o, m }) => m.objectives.indexOf(o) > 0));
+      ok("a hold is never the closing slot", holds.every(({ o, m }) => m.objectives.indexOf(o) < m.objectives.length - 1));
+      const ids = MISSIONS.flatMap((m) => m.objectives.map((o) => o.id));
+      eq("objective ids stay unique per mission", MISSIONS.every((m) => new Set(m.objectives.map((o) => o.id)).size === m.objectives.length), true);
+      void ids;
+
+      const out = document.getElementById("rows");
+      for (const r of rows) {
+        if (r.section) {
+          const d = document.createElement("div");
+          d.className = "sec";
+          d.textContent = `— ${r.section}`;
+          out.appendChild(d);
+          continue;
+        }
+        const d = document.createElement("div");
+        d.className = "row";
+        const mark = r.ok ? "✔" : "✘";
+        const detail = r.ok ? `${JSON.stringify(r.got)}` : `got ${JSON.stringify(r.got)} · want ${JSON.stringify(r.want)}`;
+        d.innerHTML = `<span class="${r.ok ? "ok" : "bad"}">${mark}</span><span class="name">${r.name}</span><span class="val">${detail}</span>`;
+        out.appendChild(d);
+      }
+      const checks = rows.filter((r) => !r.section);
+      const sum = document.getElementById("sum");
+      sum.textContent = failures === 0 ? `PASS · ${checks.length} checks` : `FAIL · ${failures} of ${checks.length} checks`;
+      sum.className = failures === 0 ? "" : "bad";
+      window.__probe = { checks: checks.length, failures, rows: checks };
+      window.__ready = true;
+    </script>
+  </body>
+</html>

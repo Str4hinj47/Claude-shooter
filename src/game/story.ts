@@ -116,10 +116,13 @@ export interface InteractDef {
 export interface ObjectiveDef {
   id: string;
   label: string;
-  kind: "eliminate" | "destroy" | "reach" | "rescue" | "boss" | "interact";
+  kind: "eliminate" | "destroy" | "reach" | "rescue" | "boss" | "interact" | "hold";
+  /** count for interact/destroy/eliminate; seconds for hold */
   count?: number;
-  /** reach/rescue target position */
+  /** reach/rescue/hold target position */
   at?: [number, number];
+  /** hold radius in metres (default 7) */
+  radius?: number;
 }
 
 export interface MissionDef {
@@ -307,7 +310,7 @@ export const MISSIONS: MissionDef[] = [
     },
     briefing: [
       "Commander Ren's bridge log proved the Sovereign Ledger's master cipher is laser-etched inside the Blood Star Diamond — locked in a half-built Midtown tower before concrete seals the vault.",
-      "Countess Elena Vane will pay to recover her stolen gem while Mara clones its cipher facet. Breach the construction yard, steal the Blood Star Diamond, scrub 2 accounting terminals, and destroy 3 signal jammers.",
+      "Countess Elena Vane will pay to recover her stolen gem while Mara clones its cipher facet. Breach the construction yard, steal the Blood Star Diamond, hold the vault floor while the dial case drills, scrub 2 accounting terminals, and destroy 3 signal jammers.",
       "13 armed contractors patrol the yard and steel decks. Secure the cipher key and leave through the south construction gate.",
     ],
     debrief: [
@@ -316,6 +319,7 @@ export const MISSIONS: MissionDef[] = [
     ],
     objectives: [
       { id: "diamond", label: "Steal the Blood Star Diamond", kind: "interact", count: 1 },
+      { id: "drill", label: "Hold the vault floor while the case drills", kind: "hold", count: 25, at: [-15.8, -20], radius: 7 },
       { id: "scrub", label: "Scrub auction accounting terminals", kind: "interact", count: 2 },
       { id: "destroy", label: "Destroy signal jammers", kind: "destroy", count: 3 },
       { id: "extract", label: "Leave the area — construction gate", kind: "reach", at: [0, 46] },
@@ -349,6 +353,7 @@ export const MISSIONS: MissionDef[] = [
     ],
     hints: {
       diamond: "Blood Star sits in the west site office, below the unfinished deck.",
+      drill: "The case is armoured — the drill needs 25 seconds on the vault floor, and the yard will hear it.",
       scrub: "Warehouse ledger terminal east, tower core terminal on the north side.",
       destroy: "Three jammers feed the guard radio net — cut all three and the reinforcements stop.",
       extract: "South construction gate.",
@@ -411,7 +416,7 @@ export const MISSIONS: MissionDef[] = [
     },
     briefing: [
       "With Commander Ren's docks burned and Dr. Kaine's neuro-payout pipeline sunk in the Pacific, spy broker Viktor Kroll is cornered in Downtown Westgate.",
-      "Under cover of midnight, steal both Prototype Drive Cases before Kroll auctions them, wipe his Quantum Mainframe, and terminate Viktor Kroll.",
+      "Under cover of midnight, steal both Prototype Drive Cases before Kroll auctions them, wipe his Quantum Mainframe, hold the uplink for the mirror run, and terminate Viktor Kroll.",
       "15 NVG-equipped guards sweep the avenue with flashlights and rooftop snipers. Drop Kroll and exfiltrate down the south street.",
     ],
     debrief: [
@@ -421,6 +426,7 @@ export const MISSIONS: MissionDef[] = [
     objectives: [
       { id: "files", label: "Steal prototype hard-drive cases", kind: "interact", count: 2 },
       { id: "scrub", label: "Scrub the corporate mainframe", kind: "interact", count: 1 },
+      { id: "mirror", label: "Hold the uplink while the manifest mirrors", kind: "hold", count: 30, at: [6.5, -13.8], radius: 6 },
       { id: "boss", label: "Assassinate Broker Viktor Kroll", kind: "boss", count: 1 },
       { id: "extract", label: "Leave the area — south street", kind: "reach", at: [0, 46] },
     ],
@@ -452,6 +458,7 @@ export const MISSIONS: MissionDef[] = [
     hints: {
       files: "Drive cases are staged either side of the avenue display floor, north of the courtyard.",
       scrub: "Quantum mainframe is in the north-east office, past the server aisle.",
+      mirror: "The mirror holds the uplink open in the mainframe room — 30 seconds standing in the beam-lit open.",
       boss: "Kroll holds the inner courtyard under sniper cover — use the shop connectors.",
       extract: "South street, past the floodlit barricade.",
     },
@@ -615,7 +622,7 @@ export const MISSIONS: MissionDef[] = [
     },
     briefing: [
       "Damon Vale's override codes opened Apex Tower's back gate, an anonymous Apex Board director pulled the interior lockdowns, and ex-black-ops breacher Brick is fighting beside you tonight.",
-      "Scrub 3 Executive Terminals holding Sorin's boardroom blackmail, seize his Bearer Bonds Case in the lobby vault, and eliminate Chairman Viktor Sorin.",
+      "Scrub 3 Executive Terminals holding Sorin's boardroom blackmail, seize his Bearer Bonds Case in the lobby vault, hold the lobby while Brick's truck clears the gate, and eliminate Chairman Viktor Sorin.",
       "12 Obsidian black-ops guards and rooftop snipers defend the storm-lit compound. Break through to the North Helipad once Sorin falls.",
     ],
     debrief: [
@@ -625,6 +632,7 @@ export const MISSIONS: MissionDef[] = [
     objectives: [
       { id: "scrub", label: "Scrub executive blackmail terminals", kind: "interact", count: 3 },
       { id: "files", label: "Steal Sorin's bearer bonds case", kind: "interact", count: 1 },
+      { id: "truck", label: "Hold the lobby until Brick's truck clears the gate", kind: "hold", count: 35, at: [3.2, -31], radius: 7 },
       { id: "boss", label: "Assassinate Viktor Sorin", kind: "boss", count: 1 },
       { id: "extract", label: "Leave the area — North Tower Helipad", kind: "reach", at: [0, -43] },
     ],
@@ -655,6 +663,7 @@ export const MISSIONS: MissionDef[] = [
     hints: {
       scrub: "Three blackmail terminals: west wing, east wing, then the lobby server.",
       files: "Bearer bonds case is in the lobby vault, south-west of the atrium.",
+      truck: "Brick's truck needs the gate clear for 35 seconds — hold the lobby floor while it backs in.",
       boss: "Sorin is in the atrium with two heavies — Brick is holding the perimeter.",
       extract: "North tower helipad, through the lobby and up the north ramp.",
     },

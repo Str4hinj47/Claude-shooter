@@ -89,3 +89,18 @@ Two consequences for this file:
   actually seeing you;
 * `emitNoise` is now kind-aware during the horn — footfalls/landings/reloads are dropped but gunfire
   still carries, so the horn is a movement window and not a free kill window.
+
+## 6. Hold objectives (2026-11 pass)
+
+Written up in `mission-holds.md` (figures `mission-hold-hud.png`, `mission-hold-lost.png`; probes
+`test/mission-hold-probe.html`, `/tmp/holdtest.cjs`). Missions 2, 3 and 5 gained a slot that cannot be
+solved by moving: 25–35 seconds standing in a marked zone while the compound comes to you. The alarm
+floor lifts to SWEEP on the first second of a hold and the reinforcement cadence runs at 0.6× while it
+lasts.
+
+Two consequences for this file:
+
+* the campaign finally has a beat where the pressure system and the objective are the same thing —
+  the threat ladder is no longer something you can outrun;
+* hold progress is deliberately not part of a checkpoint, so a retry after dying mid-hold starts the
+  clock again (see `mission-checkpoints.md` §5 for the same reasoning applied to the world state).

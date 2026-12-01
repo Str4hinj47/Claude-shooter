@@ -2150,10 +2150,19 @@ function ObjectiveRow({ o, accent }: { o: ObjectiveState; accent: string }) {
         >
           {o.label}
         </span>
-        {o.total > 1 && (
-          <span className="font-mono text-[10px] text-[#cfd4de] drop-shadow-[0_1px_3px_rgba(0,0,0,0.95)]">
-            {o.progress}/{o.total}
+        {o.hold && !o.done && o.holdInfo ? (
+          <span
+            className="font-mono text-[10px] font-bold tabular-nums drop-shadow-[0_1px_3px_rgba(0,0,0,0.95)]"
+            style={{ color: o.holdInfo.accent }}
+          >
+            {o.holdInfo.remaining}
           </span>
+        ) : (
+          o.total > 1 && (
+            <span className="font-mono text-[10px] text-[#cfd4de] drop-shadow-[0_1px_3px_rgba(0,0,0,0.95)]">
+              {o.progress}/{o.total}
+            </span>
+          )
         )}
         {active && o.dist != null && (
           <span
@@ -2164,6 +2173,22 @@ function ObjectiveRow({ o, accent }: { o: ObjectiveState; accent: string }) {
           </span>
         )}
       </div>
+      {o.hold && !o.done && o.holdInfo && (
+        <div className="mt-1 space-y-1 pl-[1.4rem]">
+          <div className="h-[2px] w-full overflow-hidden bg-white/10">
+            <div
+              className="h-full transition-[width] duration-150"
+              style={{
+                width: `${Math.round(o.holdInfo.fraction * 100)}%`,
+                background: o.holdInfo.accent,
+              }}
+            />
+          </div>
+          <div className="text-[10px] leading-snug" style={{ color: o.holdInfo.urgent ? "#fca5a5" : "#c6cdd9" }}>
+            {o.holdInfo.detail}
+          </div>
+        </div>
+      )}
       {active && o.hint && (
         <div className="mt-1 pl-[1.4rem] text-[10px] leading-snug text-[#c6cdd9]">
           <span className="font-mono text-[9px] uppercase tracking-[0.18em]" style={{ color: accent }}>

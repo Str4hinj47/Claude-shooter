@@ -48,6 +48,7 @@ import {
   waveSize,
 } from "./missionDirection";
 import { hazardPlanFor, type HazardHud } from "./missionHazards";
+import { holdHud, newHold, stepHold, type HoldHud, type HoldRuntime } from "./missionHold";
 import { SiteHazardSystem } from "./fx/siteHazards";
 import { Ally, Enemy, Fighter, RescueNPC, resolveCircleAABBs, type CombatHost, type SoundKind, type SquadCommsKind } from "./Enemy";
 import {
@@ -224,6 +225,10 @@ export interface ObjectiveState {
   done: boolean;
   progress: number;
   total: number;
+  /** this slot is a hold: progress counts seconds inside a zone */
+  hold?: boolean;
+  /** live countdown copy for a hold (null for every other kind) */
+  holdInfo?: HoldHud | null;
   /** 1-based slot in the mission's intended running order */
   stage?: number;
   /** the slot the player should be working on right now */
@@ -921,6 +926,12 @@ export class Game {
   private practiceRespawnT = 0;
   /** last secured checkpoint (in-place respawn, no level rebuild) */
   private checkpoint: MissionCheckpoint | null = null;
+  /** hold objectives in flight, keyed by objective id */
+  private holds = new Map<string, HoldRuntime>();
+  /** frame delta for objective timers (set once per frame) */
+  private frameDt = 1 / 60;
+  /** a hold objective is running: the compound keeps sending waves */
+  private holdPressure = false;
   /** per-mission site machinery: searchlight masts, storm lightning, the harbour fog horn */
   private siteHazards: SiteHazardSystem | null = null;
   private hazardRaycaster = new THREE.Raycaster();
@@ -970,6 +981,10 @@ export class Game {
   } | null = null;
   private contractGroup: THREE.Group | null = null;
   private approachBeacon: GuidanceBeacon | null = null;
+  /** ground ring marking the standing zone of the active hold objective */
+  private holdZone: THREE.Group | null = null;
+  private holdZoneMat: THREE.MeshBasicMaterial | null = null;
+  private holdZoneCoreMat: THREE.MeshBasicMaterial | null = null;
   private composer: EffectComposer | null = null;
   private n8aoPass: N8AOPostPass | null = null;
   private bloomEffect: BloomEffect | null = null;
@@ -1779,6 +1794,7 @@ export class Game {
       this.objectiveBeacon.dispose();
       this.objectiveBeacon = null;
     }
+    this.disposeHoldZone();
 
     // dispose previous mission content
     if (this.rig) this.rig.setVisible(true);
@@ -1890,12 +1906,16 @@ export class Game {
     this.nearbyVehicleName = initialVeh ? initialVeh.spec.name : null;
 
     // objectives
+    this.holds.clear();
+    this.holdPressure = false;
     this.objectives = mission.objectives.map((o: ObjectiveDef) => ({
       id: o.id,
       label: o.label,
       done: mission.practice === true,
       progress: mission.practice === true ? o.count ?? 1 : 0,
       total: o.count ?? (o.kind === "reach" || o.kind === "rescue" ? 1 : 0),
+      hold: o.kind === "hold",
+      holdInfo: null,
     }));
     if (mission.practice) this.objectives.forEach((o) => (o.done = true));
 
@@ -3598,6 +3618,76 @@ export class Game {
     this.emitHud();
   }
 
+  /**
+   * A hold objective advances only while the operative stands in its zone. The first second trips
+   * the alarm and puts the compound on you; leaving pauses the clock for a grace window and then
+   * bleeds it, so the beat costs time rather than failing the mission.
+   */
+  private stepHoldObjective(o: ObjectiveState, def: ObjectiveDef, mDef: MissionDef) {
+    const spec = { seconds: Math.max(5, def.count ?? 20), radius: def.radius ?? 7 };
+    const at = def.at;
+    const p = this.rig?.root.position;
+    if (!at || !p) return;
+    const site = this.activeContract?.site ?? null;
+    const [tx, , tz] = site ? localToWorldMissionPos(site, at[0], 0, at[1]) : [at[0], 0, at[1]];
+    const dist = Math.hypot(p.x - tx, p.z - tz);
+    const prev = this.holds.get(o.id) ?? newHold();
+    const alive = this.health > 0 && !this.rig?.dead;
+    const step = stepHold(prev, spec, { dt: this.frameDt, dist, alive });
+    this.holds.set(o.id, step.state);
+
+    if (step.started && !mDef.practice) this.onHoldStarted(o, tx, tz);
+    if (step.lost) {
+      this.activityToast = {
+        title: "HOLD LOST",
+        subtitle: "You left the zone too long — the clock has to start again",
+        accent: "#ef4444",
+      };
+      this.activityToastTimer = 3.0;
+      this.sfx.dry();
+    }
+    if (step.completed) {
+      this.holds.delete(o.id);
+      o.done = true;
+      o.holdInfo = null;
+      o.progress = Math.round(spec.seconds);
+      this.holdPressure = this.hasActiveHold();
+      this.sfx.interactDone();
+      return;
+    }
+    o.progress = Math.round(step.state.t);
+    o.holdInfo = holdHud(step.state, spec, dist);
+    this.holdPressure = this.hasActiveHold();
+  }
+
+  private hasActiveHold(): boolean {
+    for (const o of this.objectives) {
+      if (!o.hold || o.done) continue;
+      const rt = this.holds.get(o.id);
+      if (rt && rt.alerted && !rt.done) return true;
+    }
+    return false;
+  }
+
+  private onHoldStarted(o: ObjectiveState, tx: number, tz: number) {
+    this.activityToast = { title: "HOLD THE LINE", subtitle: o.label, accent: "#f59e0b" };
+    this.activityToastTimer = 3.4;
+    this.queueDialogue([
+      { speaker: "Mara", text: "They can hear that thing running. Whatever you are doing in there, do it faster." },
+    ]);
+    // The compound notices: ALERT 2 floor, then waves on the shorter hold cadence.
+    if (this.threatLevel < 2 && !this.mission?.practice) {
+      this.threatLevel = 2;
+      this.onThreatRaised(2);
+    } else {
+      this.scheduleReinforcementWave();
+    }
+    this.sfx.interactTick();
+    this.emitHud();
+    void tx;
+    void tz;
+  }
+
   private updateObjectives() {
     const mDef = this.activeContract?.def ?? this.mission;
     if (!mDef) return;
@@ -3635,6 +3725,9 @@ export class Game {
           o.done = true;
           newlyCompletedMilestone = true;
         }
+      } else if (kind === "hold" && def) {
+        this.stepHoldObjective(o, def, mDef);
+        if (o.done) newlyCompletedMilestone = true;
       }
       // kind "reach" handled by proximity checks in frame
     }
@@ -3705,6 +3798,7 @@ export class Game {
       }
     }
     this.updateObjectiveBeacon(dt, mDef);
+    this.updateHoldZone(dt, mDef);
     this.directionHudT += dt;
     if (changed && this.directionHudT >= 0.35) {
       this.directionHudT = 0;
@@ -3749,7 +3843,7 @@ export class Game {
       }
     } else if (def.kind === "rescue") {
       if (this.npc) consider(this.npc.x, this.npc.y ?? 0, this.npc.z);
-    } else if (def.kind === "reach" && def.at) {
+    } else if ((def.kind === "reach" || def.kind === "hold") && def.at) {
       const [tx, , tz] = site ? localToWorldMissionPos(site, def.at[0], 0, def.at[1]) : [def.at[0], 0, def.at[1]];
       const ty = this.level ? this.level.groundHeightAt(tx, tz, (p?.y ?? 0) + 4) : 0;
       consider(tx, ty, tz);
@@ -3768,6 +3862,86 @@ export class Game {
    * Short column over whatever the active slot points at. Static props only (a boss or a body is
    * not a waypoint), hidden on another storey and once the player is standing on it.
    */
+  /**
+   * The standing zone of a hold objective, drawn on the ground: without it the player is asked to
+   * guess where the clock runs. Ring colour follows the hold state (cyan holding, amber paused,
+   * red lost) so the zone itself tells you what is happening.
+   */
+  private ensureHoldZone() {
+    if (this.holdZone) return;
+    const group = new THREE.Group();
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.5,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const coreMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.16,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const ring = new THREE.Mesh(new THREE.RingGeometry(0.93, 1, 72), ringMat);
+    ring.rotation.x = -Math.PI / 2;
+    const core = new THREE.Mesh(new THREE.CircleGeometry(1, 64), coreMat);
+    core.rotation.x = -Math.PI / 2;
+    core.position.y = -0.01;
+    group.add(ring, core);
+    group.visible = false;
+    this.holdZone = group;
+    this.holdZoneMat = ringMat;
+    this.holdZoneCoreMat = coreMat;
+    this.missionRoot.add(group);
+  }
+
+  private disposeHoldZone() {
+    if (!this.holdZone) return;
+    this.holdZone.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (m.geometry) m.geometry.dispose();
+    });
+    this.holdZoneMat?.dispose();
+    this.holdZoneCoreMat?.dispose();
+    this.holdZoneMat = null;
+    this.holdZoneCoreMat = null;
+    this.missionRoot.remove(this.holdZone);
+    this.holdZone = null;
+  }
+
+  private updateHoldZone(dt: number, mDef: MissionDef) {
+    const active = this.objectives.find((o) => o.hold && !o.done);
+    const def = active ? mDef.objectives.find((x) => x.id === active.id) : undefined;
+    if (!active || !def?.at || !active.holdInfo || active.holdInfo.remaining === "0:00") {
+      if (this.holdZone) this.holdZone.visible = false;
+      return;
+    }
+    this.ensureHoldZone();
+    const zone = this.holdZone;
+    const ringMat = this.holdZoneMat;
+    if (!zone || !ringMat) return;
+    const site = this.activeContract?.site ?? null;
+    const [tx, , tz] = site ? localToWorldMissionPos(site, def.at[0], 0, def.at[1]) : [def.at[0], 0, def.at[1]];
+    const ty = this.level ? this.level.groundHeightAt(tx, tz, 40) : 0;
+    const radius = def.radius ?? 7;
+    const accent = active.holdInfo.accent;
+    zone.visible = true;
+    zone.position.set(tx, ty + 0.06, tz);
+    const pulse = 1 + Math.sin(this.missionElapsedSec * (active.holdInfo.urgent ? 8 : 3.4)) * (active.holdInfo.urgent ? 0.05 : 0.02);
+    zone.scale.set(radius * pulse, 1, radius * pulse);
+    ringMat.color.set(accent);
+    ringMat.opacity = 0.32 + 0.2 * Math.abs(Math.sin(this.missionElapsedSec * 2.2));
+    if (this.holdZoneCoreMat) {
+      this.holdZoneCoreMat.color.set(accent);
+      this.holdZoneCoreMat.opacity = active.holdInfo.fraction * 0.2 + 0.05;
+    }
+    void dt;
+  }
+
   /** Short column over whatever the active objective points at (created once per mission/contract). */
   private ensureObjectiveBeacon(def: MissionDef) {
     if (this.objectiveBeacon) return;
@@ -3918,7 +4092,7 @@ export class Game {
     const mDef = this.activeContract?.def ?? this.mission;
     if (!mDef) return;
     const jamming = mDef.objectives.some((o) => o.kind === "destroy") && !this.threatCommsDown;
-    this.threatWaveT = waveInterval(this.threatLevel, jamming);
+    this.threatWaveT = waveInterval(this.threatLevel, jamming) * (this.holdPressure ? 0.6 : 1);
     this.threatWaveSize = waveSize(this.threatLevel, this.threatBudget);
     this.threatWarned = false;
     this.emitHud();
@@ -6366,6 +6540,8 @@ export class Game {
       this.updateGuardFlashlights();
       this.updateInteractables(dt);
       this.checkProximityObjectives(dt);
+      // objective clocks run on wall time: hitstop and slow-mo must not stretch a hold
+      this.frameDt = Math.min(0.25, rawDt);
       this.updateObjectives();
       this.updateMissionDirection(dt);
       this.updateThreatLadder(dt);
@@ -9802,10 +9978,21 @@ export class Game {
           distM: Math.round(bestD),
         };
       }
+      if (nextObj.hold && nextObj.holdInfo) {
+        const hold = nextObj.holdInfo;
+        return {
+          verb: "HOLD",
+          text: `${nextObj.label} — ${hold.remaining} ${hold.detail.includes("lost") ? "lost" : "on the clock"}`,
+          subtext: hold.detail,
+          accent: hold.accent,
+          distM: nextObj.dist ?? undefined,
+        };
+      }
       return {
         verb: "OBJECTIVE",
         text: nextObj.total > 1 ? `${nextObj.label} (${nextObj.progress}/${nextObj.total})` : nextObj.label,
         accent: m.accent,
+        distM: nextObj.hold ? nextObj.dist ?? undefined : undefined,
       };
     }
 
