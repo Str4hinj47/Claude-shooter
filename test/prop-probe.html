@@ -1,0 +1,145 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Westgate prop probe</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #10131a; overflow: hidden; }
+      #tag { position: fixed; left: 8px; top: 8px; color: #fff; font: 12px monospace; z-index: 10; white-space: pre; }
+    </style>
+  </head>
+  <body>
+    <div id="tag">loading…</div>
+    <script type="importmap">
+      { "imports": { "three": "/node_modules/three/build/three.module.js", "three/addons/": "/node_modules/three/examples/jsm/" } }
+    </script>
+    <script type="module">
+      import * as THREE from "three";
+      import { PropBatcher } from "/src/game/city/PropBatcher.ts";
+      import { registerWestgatePropPrototypes } from "/src/game/city/WestgateProps.ts";
+      import { loadInstancedPartsFromGlb } from "/src/game/city/PropModels.ts";
+
+      const q = new URLSearchParams(location.search);
+      const only = q.get("ids") ? q.get("ids").split(",") : null;
+      const spacing = Number(q.get("spacing") || 5.5);
+      const camY = Number(q.get("camY") || 3.2);
+      const camD = Number(q.get("camD") || 1.0);
+
+      const renderer = new THREE.WebGLRenderer({ antialias: true });
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.setPixelRatio(1);
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 1.15;
+      renderer.shadowMap.enabled = true;
+      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      document.body.appendChild(renderer.domElement);
+
+      const scene = new THREE.Scene();
+      scene.background = new THREE.Color(0x8fa8c4);
+      scene.fog = new THREE.Fog(0x8fa8c4, 60, 200);
+
+      scene.add(new THREE.HemisphereLight(0xcfe0ff, 0x55504a, 1.5));
+      const sun = new THREE.DirectionalLight(0xfff2dc, 2.8);
+      sun.position.set(14, 20, 10);
+      sun.castShadow = true;
+      sun.shadow.mapSize.set(2048, 2048);
+      sun.shadow.bias = -0.0006;
+      sun.shadow.normalBias = 0.03;
+      const sc = sun.shadow.camera;
+      sc.left = -45; sc.right = 45; sc.top = 30; sc.bottom = -20; sc.near = 1; sc.far = 120;
+      scene.add(sun);
+
+      const ground = new THREE.Mesh(
+        new THREE.PlaneGeometry(600, 600),
+        new THREE.MeshStandardMaterial({ color: 0x6b6f75, roughness: 0.95 }),
+      );
+      ground.rotation.x = -Math.PI / 2;
+      ground.receiveShadow = true;
+      scene.add(ground);
+
+      // `?glb=1` renders the GLB street-furniture swap through the real loader path
+      // (loadInstancedPartsFromGlb -> sanitizePropMaterial) instead of the procedural kit.
+      if (q.get("glb") === "1") {
+        const specs = [
+          ["park_bench.glb", 0.88],
+          ["trashcan_metal.glb", 1.02],
+          ["dumpster_bin.glb", 1.45],
+          ["sign_stop.glb", 2.35],
+          ["traffic_cone.glb", 0.68],
+        ];
+        const report = [];
+        let gx = -((specs.length - 1) * 2.6) / 2;
+        for (const [file, meters] of specs) {
+          const parts = await loadInstancedPartsFromGlb(file, "y", meters, 0);
+          if (!parts) { report.push(`${file}:FAIL`); continue; }
+          let tris = 0;
+          const bb = new THREE.Box3().makeEmpty();
+          for (const part of parts) {
+            const im = new THREE.InstancedMesh(part.geometry, part.material, 1);
+            const m = new THREE.Matrix4().makeTranslation(gx, 0, 0);
+            im.setMatrixAt(0, m);
+            im.castShadow = true;
+            im.receiveShadow = true;
+            im.frustumCulled = false;
+            scene.add(im);
+            const g = part.geometry;
+            tris += g.index ? g.index.count / 3 : g.attributes.position.count / 3;
+            g.computeBoundingBox();
+            bb.union(g.boundingBox);
+            const pa = g.attributes.position;
+            report.push(`[${file} n=${pa.count} v0=${pa.getX(0).toFixed(2)},${pa.getY(0).toFixed(2)},${pa.getZ(0).toFixed(2)} v1=${pa.getX(1).toFixed(2)},${pa.getY(1).toFixed(2)},${pa.getZ(1).toFixed(2)}]`);
+          }
+          report.push(`${file.replace(".glb", "")}:${Math.round(tris)} box=${bb.min.y.toFixed(2)}..${bb.max.y.toFixed(2)} w=${(bb.max.x-bb.min.x).toFixed(2)}`);
+          gx += 2.6;
+        }
+        const camera2 = new THREE.PerspectiveCamera(34, window.innerWidth / window.innerHeight, 0.1, 400);
+        camera2.position.set(0, 2.6, 10.5);
+        camera2.lookAt(0, 0.55, 0);
+        renderer.render(scene, camera2);
+        document.getElementById("tag").textContent = report.join("  ");
+        window.__ready = true;
+      } else {
+
+      const batcher = new PropBatcher(480);
+      registerWestgatePropPrototypes(batcher);
+
+      // TS `private` is compile-time only; enumerate prototypes at runtime.
+      const protoIds = only ?? [...batcher.prototypes.keys()];
+      const rows = Number(q.get("rows") || 1);
+      const perRow = Math.ceil(protoIds.length / rows);
+      protoIds.forEach((id, i) => {
+        const col = i % perRow;
+        const row = Math.floor(i / perRow);
+        batcher.addInstance(id, {
+          x: (col - (perRow - 1) / 2) * spacing,
+          y: 0,
+          z: row * spacing * 2.2 - (rows - 1) * spacing * 1.1,
+          ry: 0.35,
+        });
+      });
+
+      const triReport = [];
+      for (const [id, proto] of batcher.prototypes) {
+        let tris = 0;
+        for (const part of proto.parts) {
+          const g = part.geometry;
+          tris += g.index ? g.index.count / 3 : (g.attributes.position ? g.attributes.position.count / 3 : 0);
+        }
+        triReport.push(`${id}:${Math.round(tris)}`);
+      }
+
+      const built = batcher.build(new THREE.Group());
+      scene.add(built);
+
+      const width = (perRow - 1) * spacing;
+      const camera = new THREE.PerspectiveCamera(38, window.innerWidth / window.innerHeight, 0.1, 600);
+      camera.position.set(Number(q.get("camX") || 0), camY, width * 0.55 * camD + spacing * 2.4 + Number(q.get("camAdd") || 0));
+      camera.lookAt(0, camY * 0.40, 0);
+
+      renderer.render(scene, camera);
+      document.getElementById("tag").textContent = triReport.join("  ");
+      window.__ready = true;
+      }
+    </script>
+  </body>
+</html>

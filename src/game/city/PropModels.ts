@@ -269,6 +269,25 @@ export interface InstancedGlbPart {
   material: THREE.MeshStandardMaterial;
 }
 
+/**
+ * Street furniture arrives from the asset packs with metallicFactor 0.4 on painted wood and
+ * plastic. Without an image based light to reflect, that metalness eats the diffuse term and
+ * throws a white specular sheen on tree crowns and benches, which is why the city props used
+ * to render as dark plastic lumps. City props are dielectric: clamp metalness off, keep them
+ * rough, and lift near-black albedo so bins and tyres do not read as holes.
+ */
+function sanitizePropMaterial(mat: THREE.Material): THREE.MeshStandardMaterial {
+  const std = (mat as THREE.MeshStandardMaterial).clone();
+  std.metalness = 0.02;
+  std.roughness = Math.min(0.94, Math.max(0.62, std.roughness ?? 0.85));
+  std.envMapIntensity = 0.35;
+  if (std.color) {
+    const lum = 0.2126 * std.color.r + 0.7152 * std.color.g + 0.0722 * std.color.b;
+    if (lum > 0 && lum < 0.06) std.color.multiplyScalar(Math.min(6, 0.06 / lum));
+  }
+  return std;
+}
+
 const instancedPartsCache = new Map<string, Promise<InstancedGlbPart[] | null>>();
 
 /**
@@ -315,9 +334,7 @@ export function loadInstancedPartsFromGlb(
       const merged = geos.length === 1 ? geos[0] : mergeGeometries(geos, false);
       if (geos.length > 1) geos.forEach((g) => g.dispose());
       if (!merged) continue;
-      const std = (mat as THREE.MeshStandardMaterial).clone();
-      std.roughness = Math.max(0.6, std.roughness ?? 0.8);
-      parts.push({ geometry: merged, material: std });
+      parts.push({ geometry: merged, material: sanitizePropMaterial(mat) });
     }
     return parts.length > 0 ? parts : null;
   });

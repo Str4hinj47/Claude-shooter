@@ -20,6 +20,43 @@ function mulberry32(seed: number): () => number {
   };
 }
 
+/** Cheap deterministic value noise used to knock procedural foliage out of perfect symmetry. */
+function propNoise(x: number, y: number, z: number, seed: number): number {
+  const s = Math.sin(x * 12.9898 + y * 78.233 + z * 37.719 + seed * 4.117) * 43758.5453;
+  return s - Math.floor(s);
+}
+
+/** Displaces vertices along their radial direction so a primitive reads as organic. */
+function roughenSurface(geo: THREE.BufferGeometry, amount: number, freq: number, seed: number): THREE.BufferGeometry {
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    const n = propNoise(Math.round(x * freq), Math.round(y * freq), Math.round(z * freq), seed);
+    const k = 1 + (n - 0.5) * 2 * amount;
+    pos.setXYZ(i, x * k, y * k, z * k);
+  }
+  pos.needsUpdate = true;
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** Bakes a soft vertical gradient into vertex colours so foliage darkens toward the ground. */
+function shadeByHeight(geo: THREE.BufferGeometry, low: number, high: number, baseY: number, spanY: number): THREE.BufferGeometry {
+  const pos = geo.attributes.position;
+  const colors = new Float32Array(pos.count * 3);
+  for (let i = 0; i < pos.count; i++) {
+    const t = THREE.MathUtils.clamp((pos.getY(i) - baseY) / Math.max(0.001, spanY), 0, 1);
+    const v = low + (high - low) * (0.35 + 0.65 * t);
+    colors[i * 3] = v;
+    colors[i * 3 + 1] = v;
+    colors[i * 3 + 2] = v;
+  }
+  geo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+  return geo;
+}
+
 const streetlightGlowMats: THREE.MeshStandardMaterial[] = [];
 
 export function setStreetlightDarkness(darkness: number): void {
@@ -34,6 +71,9 @@ export function registerWestgatePropPrototypes(batcher: PropBatcher): void {
   const barkMat = materialFor(0x694932, { roughness: 0.9, family: "wood", seed: 19, repeat: 2 });
   const palmCrownMat = materialFor(0x3a7a36, { roughness: 0.78, family: "grass", seed: 23, doubleSide: true });
   const oakCrownMat = materialFor(0x376d34, { roughness: 0.84, family: "grass", seed: 29, repeat: 2 });
+  // Same foliage look, but honours the per-vertex height gradient baked into the canopy meshes.
+  const oakCrownLitMat = oakCrownMat.clone();
+  oakCrownLitMat.vertexColors = true;
   const darkPoleMat = materialFor(0x232931, { roughness: 0.4, metalness: 0.78, family: "metal", seed: 31 });
   const alumMat = materialFor(0x8893a0, { roughness: 0.36, metalness: 0.82, family: "metal", seed: 33 });
   const signBladeMat = new THREE.MeshStandardMaterial({ color: 0x166534, roughness: 0.52, metalness: 0.15 });
@@ -136,31 +176,41 @@ export function registerWestgatePropPrototypes(batcher: PropBatcher): void {
   });
   const oakTrunk = mergeGeometries([rootFlare, trunkBase, ...branchGeos], false);
 
+  // Canopy = a dense inner mass plus a scattering of smaller outer clumps. The outer clumps are
+  // detail-1 icosahedra on purpose: they are what breaks the silhouette into leaf-like lobes,
+  // while the four detail-2 cores keep the crown reading as one solid mass from across a street.
   const canopyClusters: Array<[number, number, number, number, number, number]> = [
-    [0, 4.75, 0, 1.9, 1.4, 1.9],
-    [1.18, 4.9, -0.58, 1.38, 1.15, 1.34],
-    [-1.15, 4.65, 0.58, 1.4, 1.1, 1.38],
-    [0.36, 4.6, 1.18, 1.32, 1.06, 1.28],
-    [-0.48, 4.85, -1.16, 1.32, 1.1, 1.28],
-    [0.18, 5.8, 0.22, 1.32, 1.02, 1.28],
-    [-0.82, 5.58, -0.34, 1.08, 0.92, 1.08],
-    [0.88, 5.52, 0.48, 1.05, 0.9, 1.05],
-    [0.05, 6.3, -0.12, 0.88, 0.75, 0.88],
-    [-0.95, 4.4, -0.82, 1.05, 0.88, 1.05],
-    [0.95, 4.45, 0.82, 1.05, 0.86, 1.02],
+    [0, 4.78, 0, 1.86, 1.38, 1.86],
+    [1.2, 4.92, -0.58, 1.28, 1.04, 1.24],
+    [-1.16, 4.66, 0.6, 1.3, 1.0, 1.28],
+    [0.2, 5.74, 0.24, 1.16, 0.94, 1.14],
+    [1.72, 5.22, 0.6, 0.7, 0.6, 0.68],
+    [-1.76, 5.08, -0.52, 0.74, 0.62, 0.7],
+    [0.38, 4.44, 1.6, 0.78, 0.64, 0.74],
+    [-0.54, 4.5, -1.58, 0.76, 0.62, 0.72],
+    [1.14, 4.12, -1.26, 0.7, 0.58, 0.66],
+    [-1.1, 4.22, 1.3, 0.72, 0.6, 0.68],
+    [0.74, 5.98, -0.86, 0.68, 0.56, 0.64],
+    [-0.76, 6.02, 0.72, 0.66, 0.55, 0.62],
+    [0.06, 6.5, 0.06, 0.6, 0.5, 0.58],
+    [1.9, 4.38, -0.18, 0.6, 0.5, 0.58],
+    [-1.92, 4.32, -0.06, 0.58, 0.49, 0.56],
   ];
   const oakFoliageParts = canopyClusters.map(([cx, cy, cz, sx, sy, sz], idx) => {
+    // Every lobe stays at icosahedron detail 2: coarser shells read as boulders, not leaves.
     const g = new THREE.IcosahedronGeometry(1, 2);
+    g.rotateY(idx * 0.71);
     const p = g.attributes.position;
     for (let k = 0; k < p.count; k++) {
       const vx = p.getX(k);
       const vy = p.getY(k);
       const vz = p.getZ(k);
-      const bump = 1 + 0.09 * Math.sin(vx * 5.4 + vy * 3.9 + idx) * Math.cos(vz * 4.7 - idx * 0.7);
+      const bump = 1 + 0.11 * Math.sin(vx * 5.4 + vy * 3.9 + idx) * Math.cos(vz * 4.7 - idx * 0.7);
       p.setXYZ(k, vx * sx * bump, vy * sy * bump, vz * sz * bump);
     }
     g.computeVertexNormals();
     g.translate(cx, cy, cz);
+    shadeByHeight(g, 0.62, 1.08, 3.6, 3.2);
     return g;
   });
   const oakCanopy = mergeGeometries(oakFoliageParts, false);
@@ -171,7 +221,7 @@ export function registerWestgatePropPrototypes(batcher: PropBatcher): void {
     colliderSize: [0.85, 4.6, 0.85],
     parts: [
       { geometry: oakTrunk, material: barkMat, preserveBaseColor: true },
-      { geometry: oakCanopy, material: oakCrownMat },
+      { geometry: oakCanopy, material: oakCrownLitMat },
       { geometry: oakGrate, material: darkPoleMat, preserveBaseColor: true },
     ],
   });
@@ -354,36 +404,71 @@ export function registerWestgatePropPrototypes(batcher: PropBatcher): void {
     ],
   });
 
-  // 7. Foothills Conifer Pine Tree (upgraded in browser to tree_pine.glb)
-  const pineTrunk = new THREE.CylinderGeometry(0.18, 0.34, 2.4, 8);
-  pineTrunk.translate(0, 1.2, 0);
-  const pineTier1 = new THREE.ConeGeometry(1.75, 2.8, 9);
-  pineTier1.translate(0, 3.2, 0);
-  const pineTier2 = new THREE.ConeGeometry(1.35, 2.5, 9);
-  pineTier2.translate(0, 4.7, 0);
-  const pineTier3 = new THREE.ConeGeometry(0.9, 2.1, 9);
-  pineTier3.translate(0, 6.1, 0);
-  const pineCanopy = mergeGeometries([pineTier1, pineTier2, pineTier3], false);
+  // 7. Foothills Conifer Pine Tree: eight ragged bough tiers over a visible trunk, each ring
+  // jittered so the tree never reads as three stacked ice-cream cones.
+  const pineTrunk = new THREE.CylinderGeometry(0.16, 0.36, 3.1, 9);
+  pineTrunk.translate(0, 1.55, 0);
+  const pineBoughs: THREE.BufferGeometry[] = [];
+  const pineTiers = 9;
+  for (let t = 0; t < pineTiers; t++) {
+    const f = t / (pineTiers - 1);
+    const y = 1.55 + f * 5.15;
+    const radius = THREE.MathUtils.lerp(2.05, 0.26, f * f * 0.85 + f * 0.15);
+    const height = THREE.MathUtils.lerp(1.25, 0.55, f);
+    // Open-ended cones: a closed cone shows a flat, dark disc from below, which is what made
+    // the old pines read as stacked plates. Drooping the bottom rim gives a branch-line edge.
+    const tier = new THREE.ConeGeometry(radius, height, 16, 1, true);
+    const tp = tier.attributes.position;
+    for (let k = 0; k < tp.count; k++) {
+      if (tp.getY(k) > -height * 0.45) continue;
+      const vx = tp.getX(k);
+      const vz = tp.getZ(k);
+      const wobble = 0.86 + propNoise(Math.round(vx * 6), t * 3.1, Math.round(vz * 6), t) * 0.28;
+      tp.setXYZ(k, vx * wobble * 1.04, tp.getY(k) - height * 0.24, vz * wobble * 1.04);
+    }
+    tp.needsUpdate = true;
+    tier.rotateY(t * 0.42);
+    tier.translate(0, y, 0);
+    tier.computeVertexNormals();
+    shadeByHeight(tier, 0.58, 1.05, y - height * 0.5, height + 0.4);
+    pineBoughs.push(tier);
+  }
+  const pineCanopy = mergeGeometries(pineBoughs, false);
   batcher.registerPrototype({
     id: "pine_tree",
     colliderSize: [0.7, 5.2, 0.7],
     parts: [
       { geometry: pineTrunk, material: barkMat, preserveBaseColor: true },
-      { geometry: pineCanopy, material: oakCrownMat },
+      { geometry: pineCanopy, material: oakCrownLitMat },
     ],
   });
 
-  // 8. Roadside / Park Shrub Bush (upgraded in browser to bush.glb)
-  const bushGeo = new THREE.IcosahedronGeometry(0.68, 1);
-  bushGeo.scale(1.15, 0.85, 1.05);
-  bushGeo.translate(0, 0.52, 0);
+  // 8. Roadside / Park Shrub Bush: five overlapping clumps instead of one faceted ball.
+  const bushLobes: THREE.BufferGeometry[] = [];
+  const bushClumps: Array<[number, number, number, number]> = [
+    [0, 0.5, 0, 0.62],
+    [0.46, 0.38, 0.2, 0.44],
+    [-0.42, 0.4, -0.24, 0.46],
+    [0.1, 0.34, -0.48, 0.4],
+    [-0.16, 0.62, 0.44, 0.38],
+  ];
+  bushClumps.forEach(([bx, by, bz, br], i) => {
+    const lobe = new THREE.IcosahedronGeometry(br, 1);
+    roughenSurface(lobe, 0.18, 2.6, i * 7.1 + 5);
+    lobe.scale(1.18, 0.92, 1.12);
+    lobe.translate(bx, by, bz);
+    shadeByHeight(lobe, 0.6, 1.05, by - br, br * 2);
+    bushLobes.push(lobe);
+  });
+  const bushGeo = mergeGeometries(bushLobes, false);
   batcher.registerPrototype({
     id: "bush",
-    parts: [{ geometry: bushGeo, material: oakCrownMat }],
+    parts: [{ geometry: bushGeo, material: oakCrownLitMat }],
   });
 
-  // 9. Foothills / Coastal Rock Boulder (upgraded in browser to rock.glb)
-  const rockGeo = new THREE.DodecahedronGeometry(0.65, 0);
+  // 9. Foothills / Coastal Rock Boulder: subdivided and weathered instead of a flat pebble.
+  const rockGeo = new THREE.DodecahedronGeometry(0.65, 1);
+  roughenSurface(rockGeo, 0.085, 1.7, 13.7);
   rockGeo.scale(1.25, 0.85, 1.05);
   rockGeo.translate(0, 0.42, 0);
   const rockMat = materialFor(0x78716c, { roughness: 0.92, family: "stone", seed: 51 });
@@ -392,17 +477,42 @@ export function registerWestgatePropPrototypes(batcher: PropBatcher): void {
     parts: [{ geometry: rockGeo, material: rockMat }],
   });
 
-  // 10. Park / Boardwalk / Plaza Bench (upgraded in browser to park_bench.glb)
-  const benchSeat = new THREE.BoxGeometry(1.65, 0.1, 0.56);
-  benchSeat.translate(0, 0.46, 0);
-  const benchBack = new THREE.BoxGeometry(1.65, 0.44, 0.08);
-  benchBack.translate(0, 0.74, -0.24);
-  const benchWood = mergeGeometries([benchSeat, benchBack], false);
-  const benchLegL = new THREE.BoxGeometry(0.1, 0.46, 0.52);
-  benchLegL.translate(-0.7, 0.23, 0);
-  const benchLegR = new THREE.BoxGeometry(0.1, 0.46, 0.52);
-  benchLegR.translate(0.7, 0.23, 0);
-  const benchLegs = mergeGeometries([benchLegL, benchLegR], false);
+  // 10. Park / Boardwalk / Plaza Bench: four seat slats, three back slats on a cast frame
+  const benchWoodParts: THREE.BufferGeometry[] = [];
+  for (let i = 0; i < 4; i++) {
+    const slat = new THREE.BoxGeometry(1.62, 0.045, 0.105);
+    slat.translate(0, 0.455, -0.205 + i * 0.14);
+    benchWoodParts.push(slat);
+  }
+  for (let i = 0; i < 3; i++) {
+    const slat = new THREE.BoxGeometry(1.62, 0.1, 0.042);
+    slat.rotateX(-0.16);
+    slat.translate(0, 0.62 + i * 0.13, -0.27 - i * 0.022);
+    benchWoodParts.push(slat);
+  }
+  const benchSeatFront = new THREE.BoxGeometry(1.66, 0.06, 0.06);
+  benchSeatFront.translate(0, 0.43, 0.27);
+  benchWoodParts.push(benchSeatFront);
+  const benchWood = mergeGeometries(benchWoodParts, false);
+
+  const benchFrameParts: THREE.BufferGeometry[] = [];
+  for (const sx of [-0.72, 0.72]) {
+    const legFront = new THREE.BoxGeometry(0.05, 0.44, 0.06);
+    legFront.translate(sx, 0.22, 0.22);
+    const legRear = new THREE.BoxGeometry(0.05, 0.44, 0.06);
+    legRear.translate(sx, 0.22, -0.22);
+    const rail = new THREE.BoxGeometry(0.05, 0.05, 0.5);
+    rail.translate(sx, 0.44, 0);
+    const backPost = new THREE.BoxGeometry(0.05, 0.56, 0.05);
+    backPost.rotateX(-0.16);
+    backPost.translate(sx, 0.66, -0.3);
+    const armRest = new THREE.BoxGeometry(0.05, 0.045, 0.46);
+    armRest.translate(sx, 0.68, -0.02);
+    const armPost = new THREE.BoxGeometry(0.045, 0.24, 0.045);
+    armPost.translate(sx, 0.56, 0.2);
+    benchFrameParts.push(legFront, legRear, rail, backPost, armRest, armPost);
+  }
+  const benchLegs = mergeGeometries(benchFrameParts, false);
   batcher.registerPrototype({
     id: "park_bench",
     colliderSize: [1.65, 0.95, 0.62],
@@ -412,37 +522,112 @@ export function registerWestgatePropPrototypes(batcher: PropBatcher): void {
     ],
   });
 
-  // 11. Sidewalk Metal Trash Can (upgraded in browser to trashcan_metal.glb)
-  const canGeo = new THREE.CylinderGeometry(0.28, 0.25, 0.95, 10);
-  canGeo.translate(0, 0.48, 0);
+  // 11. Sidewalk Metal Trash Can: tapered fluted body, rim ring, domed lid with swing flap
+  const canBody = new THREE.CylinderGeometry(0.29, 0.24, 0.86, 14);
+  canBody.translate(0, 0.45, 0);
+  const canRim = new THREE.CylinderGeometry(0.315, 0.315, 0.055, 14);
+  canRim.translate(0, 0.9, 0);
+  const canFoot = new THREE.CylinderGeometry(0.245, 0.265, 0.05, 14);
+  canFoot.translate(0, 0.025, 0);
+  const canLid = new THREE.SphereGeometry(0.305, 14, 6, 0, Math.PI * 2, 0, Math.PI * 0.42);
+  canLid.scale(1, 0.62, 1);
+  canLid.translate(0, 0.93, 0);
+  const canFlutes: THREE.BufferGeometry[] = [];
+  for (let i = 0; i < 10; i++) {
+    const a = (i / 10) * Math.PI * 2;
+    const flute = new THREE.BoxGeometry(0.022, 0.78, 0.022);
+    flute.translate(Math.cos(a) * 0.283, 0.45, Math.sin(a) * 0.283);
+    canFlutes.push(flute);
+  }
+  const canGeo = mergeGeometries([canBody, canRim, canFoot, ...canFlutes], false);
+  const canLidGeo = mergeGeometries([canLid], false);
   batcher.registerPrototype({
     id: "trashcan",
     colliderSize: [0.58, 0.98, 0.58],
-    parts: [{ geometry: canGeo, material: darkPoleMat, preserveBaseColor: true }],
+    parts: [
+      { geometry: canGeo, material: darkPoleMat, preserveBaseColor: true },
+      { geometry: canLidGeo, material: alumMat, preserveBaseColor: true },
+    ],
   });
 
-  // 12. Commercial / Alley Dumpster (upgraded in browser to dumpster_bin.glb)
-  const dumpGeo = new THREE.BoxGeometry(1.65, 1.35, 1.15);
-  dumpGeo.translate(0, 0.68, 0);
-  const dumpMat = materialFor(0x166534, { roughness: 0.72, metalness: 0.25, family: "metal", seed: 59 });
+  // 12. Commercial / Alley Dumpster: ribbed body, hinged sloped lids, pocket bar, castors
+  // Flat painted steel: the procedural "metal" texture tiles into wide stripes across a 1.6 m
+  // face, which read as corrugated siding. The rib geometry carries the detail instead.
+  const dumpMat = new THREE.MeshStandardMaterial({ color: 0x1c6b3a, roughness: 0.62, metalness: 0.18 });
+  const dumpBodyParts: THREE.BufferGeometry[] = [];
+  const dumpBody = new THREE.BoxGeometry(1.62, 1.12, 1.12);
+  dumpBody.translate(0, 0.62, 0);
+  dumpBodyParts.push(dumpBody);
+  for (let i = 0; i < 4; i++) {
+    const rib = new THREE.BoxGeometry(1.66, 0.06, 0.05);
+    rib.translate(0, 0.22 + i * 0.29, i % 2 === 0 ? -0.56 : 0.56);
+    dumpBodyParts.push(rib);
+  }
+  for (const sx of [-0.81, 0.81]) {
+    const sideRib = new THREE.BoxGeometry(0.04, 1.0, 0.06);
+    sideRib.translate(sx, 0.62, 0.34);
+    const sideRibB = new THREE.BoxGeometry(0.04, 1.0, 0.06);
+    sideRibB.translate(sx, 0.62, -0.34);
+    dumpBodyParts.push(sideRib, sideRibB);
+  }
+  const dumpPocket = new THREE.BoxGeometry(0.5, 0.16, 0.12);
+  dumpPocket.translate(0, 0.36, 0.58);
+  const dumpKick = new THREE.BoxGeometry(1.62, 0.12, 1.12);
+  dumpKick.translate(0, 0.1, 0);
+  const dumpBodyGeo = mergeGeometries([...dumpBodyParts, dumpPocket, dumpKick], false);
+
+  const dumpLidParts: THREE.BufferGeometry[] = [];
+  for (const side of [-1, 1]) {
+    const lid = new THREE.BoxGeometry(1.58, 0.055, 0.56);
+    lid.rotateX(side * 0.13);
+    lid.translate(0, 1.2, side * 0.28);
+    dumpLidParts.push(lid);
+    const lidLip = new THREE.BoxGeometry(1.58, 0.06, 0.05);
+    lidLip.translate(0, 1.16, side * 0.55);
+    dumpLidParts.push(lidLip);
+  }
+  const dumpLidGeo = mergeGeometries(dumpLidParts, false);
+
+  const dumpWheelParts: THREE.BufferGeometry[] = [];
+  for (const sx of [-0.62, 0.62]) {
+    for (const sz of [-0.42, 0.42]) {
+      const wheel = new THREE.CylinderGeometry(0.09, 0.09, 0.07, 10);
+      wheel.rotateZ(Math.PI * 0.5);
+      wheel.translate(sx, 0.09, sz);
+      dumpWheelParts.push(wheel);
+    }
+  }
+  const dumpWheelGeo = mergeGeometries(dumpWheelParts, false);
+
   batcher.registerPrototype({
     id: "dumpster",
     colliderSize: [1.65, 1.35, 1.15],
-    parts: [{ geometry: dumpGeo, material: dumpMat, preserveBaseColor: true }],
+    parts: [
+      { geometry: dumpBodyGeo, material: dumpMat, preserveBaseColor: true },
+      { geometry: dumpLidGeo, material: darkPoleMat, preserveBaseColor: true },
+      { geometry: dumpWheelGeo, material: tireMat, preserveBaseColor: true },
+    ],
   });
 
-  // 13. Side-Street Stop Sign (upgraded in browser to sign_stop.glb)
-  const stopPost = new THREE.CylinderGeometry(0.05, 0.05, 2.2, 6);
+  // 13. Side-Street Stop Sign: octagon with a white retro-reflective border ring
+  const stopPost = new THREE.CylinderGeometry(0.045, 0.055, 2.2, 8);
   stopPost.translate(0, 1.1, 0);
-  const stopOct = new THREE.CylinderGeometry(0.38, 0.38, 0.05, 8);
-  stopOct.rotateX(Math.PI * 0.5);
-  stopOct.translate(0, 2.15, 0);
+  const stopPlate = new THREE.CylinderGeometry(0.385, 0.385, 0.03, 8);
+  stopPlate.rotateX(Math.PI * 0.5);
+  stopPlate.rotateZ(Math.PI / 8);
+  stopPlate.translate(0, 2.16, 0.012);
+  const stopBorder = new THREE.CylinderGeometry(0.385, 0.385, 0.022, 8);
+  stopBorder.rotateX(Math.PI * 0.5);
+  stopBorder.rotateZ(Math.PI / 8);
+  stopBorder.translate(0, 2.16, -0.012);
+  const stopWhite = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.45, metalness: 0.05 });
   batcher.registerPrototype({
     id: "stop_sign",
     colliderSize: [0.3, 2.4, 0.3],
     parts: [
       { geometry: stopPost, material: alumMat, preserveBaseColor: true },
-      { geometry: stopOct, material: hydrantRed, preserveBaseColor: true },
+      { geometry: stopPlate, material: hydrantRed, preserveBaseColor: true },
+      { geometry: stopBorder, material: stopWhite, preserveBaseColor: true },
     ],
   });
 }
@@ -741,18 +926,17 @@ export function upgradeWestgatePropsWithGlbs(batcher: PropBatcher): void {
   if (typeof window === "undefined" || typeof fetch !== "function") return;
   if (westgateEngine.activeProfile.id === "safe") return;
 
-  const specs: Array<{ proto: string; file: string; axis: "y" | "z" | "max"; meters: number }> = [
-    { proto: "palm_tree", file: "tree_palm.glb", axis: "y", meters: 9.2 },
-    { proto: "oak_tree", file: "tree_oak.glb", axis: "y", meters: 6.8 },
-    { proto: "pine_tree", file: "tree_pine.glb", axis: "y", meters: 7.5 },
-    { proto: "bush", file: "bush.glb", axis: "y", meters: 1.35 },
-    { proto: "rock", file: "rock.glb", axis: "y", meters: 1.15 },
-    { proto: "park_bench", file: "park_bench.glb", axis: "y", meters: 0.88 },
-    { proto: "trashcan", file: "trashcan_metal.glb", axis: "y", meters: 1.02 },
-    { proto: "dumpster", file: "dumpster_bin.glb", axis: "y", meters: 1.45 },
-    { proto: "stop_sign", file: "sign_stop.glb", axis: "y", meters: 2.35 },
-    { proto: "traffic_cone", file: "traffic_cone.glb", axis: "y", meters: 0.68 },
-  ];
+  // No GLB swaps: every candidate regressed.
+  //
+  //  * Trees (tree_palm/tree_oak/tree_pine/bush/rock) are single-lobe lollipops with ~6 fronds
+  //    and metallicFactor 0.4, so they read as toony plastic and catch white specular highlights.
+  //    The procedural builds carry 18 fronds, a bark texture, boughs and per-instance hue.
+  //  * The furniture GLBs (park_bench/trashcan_metal/dumpster_bin/sign_stop) are meshopt +
+  //    KHR_mesh_quantization exports. Their positions arrive normalized into 0..1 while the
+  //    dequantization scale lives on the node, so after fitGlbToDimension every vertex collapses
+  //    onto the origin and the prop silently disappears from the street. Verified with
+  //    test/prop-probe.html?glb=1: the fitted bench measures 0.00 m wide.
+  const specs: Array<{ proto: string; file: string; axis: "y" | "z" | "max"; meters: number }> = [];
 
   for (const sp of specs) {
     void loadInstancedPartsFromGlb(sp.file, sp.axis, sp.meters, 0).then((parts) => {
