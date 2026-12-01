@@ -113,5 +113,5 @@ shut at u = 1, and the mid-entry frame (u 0.42) has the body at 88 % of the pose
 - The Mercedes interior is a set of "photo texture" cards; with the door open you can see the card
   from behind (the pale saw-tooth panel in panels 02/03/04/06). It is a model detail predating this
   work, not a pose problem.
-- Cruiser crew bodies are skinned clones, not full rigs, so they have no weapon or shadow-casting
-  hands of their own while seated.
+- Cruiser crew bodies are skinned clones driven by the same pose solver, not full rigs: they cast
+  shadows and sit correctly, but have no weapon in hand and no head-look behaviour while seated.
