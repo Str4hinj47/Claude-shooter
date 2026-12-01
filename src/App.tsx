@@ -97,6 +97,7 @@ const initial: HudState = {
   wounds: { blood: 0, leg: 0, arm: 0, bleeding: false, count: 0 },
   suppression: 0,
   load: { kg: 0, walkSlow: 0, sprintSlow: 0, staminaFatigue: 0 },
+  grenade: null,
   timeScale: 1,
   paused: false,
   kills: 0,

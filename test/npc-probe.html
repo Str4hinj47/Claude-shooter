@@ -17,6 +17,7 @@
     <script type="module">
       import * as THREE from "three";
       import { Enemy } from "/src/game/Enemy.ts";
+      import { GrenadeField } from "/src/game/combat/Grenades.ts";
       import { SpatialAABBGrid } from "/src/game/city/SpatialIndex.ts";
 
       const tag = document.getElementById("tag");
@@ -49,7 +50,7 @@
       }
 
       /* ---------------- a deliberately dumb player: stands behind his wall ---- */
-      const player = { x: 0, z: 1.9, y: 1.62 };
+      const player = { x: 0, z: 1.9, y: 1.62, crouch: false };
 
       /* ---------------- stubbed effects so the AI can run headless ------------- */
       const stats = { tracers: 0, playerHits: 0, impacts: 0, nearMiss: 0, comms: [] };
@@ -79,6 +80,20 @@
       );
       const sfx = new Proxy({}, { get: () => noop });
 
+      /* ---------------- real grenade physics, stubbed blast ---------------- */
+      const nadeStats = { thrown: 0, blasted: 0, firstAt: -1, landErr: 0, blastAt: -1 };
+      let simT = 0;
+      const field = new GrenadeField({
+        fx,
+        sfx,
+        groundHeightAt: () => 0,
+        blast: (pos) => {
+          nadeStats.blasted++;
+          nadeStats.blastAt = simT;
+          nadeStats.landErr = Math.hypot(pos.x - player.x, pos.z - player.z);
+        },
+      });
+
       const enemies = [];
       const host = {
         colliders,
@@ -94,7 +109,7 @@
         sfx,
         playerPos: (out) => out.set(player.x, player.y, player.z),
         playerAlive: () => true,
-        playerCrouching: () => false,
+        playerCrouching: () => player.crouch,
         playerSprinting: () => false,
         playerDetectMult: () => 1,
         playerVisionRangeMult: () => 1,
@@ -111,6 +126,11 @@
         onBossEngage: noop,
         onBossHalfHp: noop,
         onSquadComms: (kind) => stats.comms.push(kind),
+        throwGrenade: (from, to) => {
+          nadeStats.thrown++;
+          if (nadeStats.firstAt < 0) nadeStats.firstAt = simT;
+          return field.throwAt(from, to);
+        },
         enemies: () => enemies,
         mission: null,
       };
@@ -167,13 +187,21 @@
             e.updateTactics = () => {};
             e.assignSquadRole = () => {};
             e.updateFlankPoint = () => {};
+            e.considerGrenade = () => {};
+            e.grenades = 0;
             Object.defineProperty(e, "broken", { get: () => false });
             e.coverMode = "none";
           }
           squad.push(e);
         }
 
-        const stat0 = { tracers: stats.tracers, hits: stats.playerHits, nearMiss: stats.nearMiss };
+        const stat0 = {
+          tracers: stats.tracers,
+          hits: stats.playerHits,
+          nearMiss: stats.nearMiss,
+          thrown: nadeStats.thrown,
+          blasted: nadeStats.blasted,
+        };
         const tracks = squad.map(() => []);
         const timeline = [];
         let exposed = 0;
@@ -183,7 +211,11 @@
         let holdFrames = 0;
         const distSamples = [];
 
+        field.clear();
+        simT = 0;
         for (let f = 0; f < 60 * 26; f++) {
+          simT = f / 60;
+          field.update(DT);
           for (let i = 0; i < squad.length; i++) {
             const e = squad[i];
             e.update(DT);
@@ -263,6 +295,10 @@
             peekFrames,
             crouchPct: Math.round((crouchFrames / frames) * 100),
             meanDist: +(distSamples.reduce((a, b) => a + b, 0) / Math.max(1, distSamples.length)).toFixed(1),
+            nades: nadeStats.thrown - stat0.thrown,
+            blasts: nadeStats.blasted - stat0.blasted,
+            firstNade: Math.round(nadeStats.firstAt * 10) / 10,
+            nadeErr: Math.round(nadeStats.landErr * 10) / 10,
             // the man the player shot down to 15% hp: does he keep coming?
             brokenEndDist: +Math.hypot(squad[2].rig.root.position.x - player.x, squad[2].rig.root.position.z - player.z).toFixed(1),
           },
@@ -290,6 +326,57 @@
         const t = tracks[0][k * 10];
         probe.push(`t${String(k).padStart(2)} ${t.cover.padEnd(4)} ${t.role.padEnd(6)} d=${t.dc.toFixed(1)} at(${t.x.toFixed(1)},${t.z.toFixed(1)})${t.peek ? " PEEK" : ""}`);
       }
+
+      /* ---------------- camper scenario: does anyone flush him out? ---------- */
+      async function runCamper(legacy, seed) {
+        seedRandom(seed);
+        player.crouch = true;
+        player.y = 1.22;
+        const squad = [];
+        host.enemies = () => squad;
+        for (const sp of [
+          { x: -4, z: -12, y: 0, mode: "advance" },
+          { x: 5, z: -13, y: 0, mode: "advance" },
+        ]) {
+          const e = new Enemy(host, sp, mission);
+          await e.build(scene, [0x2b3a4a, 0x40546a]);
+          e.state = "attack";
+          e.suspicion = 1;
+          e.lastSeen.set(player.x, 1.0, player.z);
+          if (legacy) {
+            e.updateTactics = () => {};
+            e.assignSquadRole = () => {};
+            e.updateFlankPoint = () => {};
+            e.considerGrenade = () => {};
+            e.grenades = 0;
+          }
+          squad.push(e);
+        }
+        field.clear();
+        const thrown0 = nadeStats.thrown;
+        const blasts0 = nadeStats.blasted;
+        let firstAt = -1;
+        let seenT = 0;
+        for (let f = 0; f < 60 * 14; f++) {
+          simT = f / 60;
+          field.update(DT);
+          for (const e of squad) e.update(DT);
+          if (squad.some((e) => e.isSeeingPlayer)) seenT += DT;
+          if (firstAt < 0 && nadeStats.thrown > thrown0) firstAt = simT;
+        }
+        const res = {
+          thrown: nadeStats.thrown - thrown0,
+          blasted: nadeStats.blasted - blasts0,
+          firstAt: Math.round(firstAt * 10) / 10,
+          err: Math.round(nadeStats.landErr * 10) / 10,
+          seenPct: Math.round((seenT / (14 * squad.length)) * 100),
+        };
+        player.crouch = false;
+        player.y = 1.62;
+        return res;
+      }
+      const camperLegacy = await runCamper(true, 4242);
+      const camperNow = await runCamper(false, 4242);
 
       /* ---------------- figure: where they went and what they were doing ----- */
       const W = 1000;
@@ -438,10 +525,15 @@
       const m = (x) =>
         `${String(x.exposedPct).padStart(3)}% exposed  ${String(x.coverPct).padStart(2)}% in cover  ${String(x.crouchPct).padStart(2)}% crouched  ` +
         `${String(x.peekFrames).padStart(4)} peeks  ${String(x.shots).padStart(3)} shots / ${String(x.hits).padStart(3)} hits  ` +
-        `${String(x.nearMiss).padStart(3)} near misses  mean ${x.meanDist} m  broken man ends at ${x.brokenEndDist} m`;
+        `${String(x.nearMiss).padStart(3)} near misses  mean ${x.meanDist} m  broken man ends at ${x.brokenEndDist} m\n` +
+        `        ${String(x.nades).padStart(2)} frags thrown (first at ${x.firstNade}s, ${x.blasts} of them went off, landed ${x.nadeErr} m from the player)`;
       const text =
         `LEGACY  ${m(legacy.metrics)}\nNOW     ${m(now.metrics)}\n` +
         `comms: ${[...new Set(stats.comms)].join(", ") || "none"}\n` +
+        `CAMPER (player crouched out of sight 14 s)\n` +
+        `  legacy: ${camperLegacy.thrown} frags, ${camperLegacy.seenPct}% of the time seen\n` +
+        `  now:    ${camperNow.thrown} frags, first at ${camperNow.firstAt}s, ${camperNow.blasted} detonated, ` +
+        `${camperNow.err} m from the player, ${camperNow.seenPct}% of the time seen\n` +
         summary
           .map(
             (s, i) =>
@@ -451,7 +543,7 @@
           .join("\n");
 
       tag.textContent = text;
-      window.__npc = { summary, timeline, stats, tracks, text, probe, legacy: legacy.metrics, now: metrics };
+      window.__npc = { summary, timeline, stats, tracks, text, probe, legacy: legacy.metrics, now: metrics, camper: { legacy: camperLegacy, now: camperNow } };
       document.title = "npc-probe done";
     </script>
   </body>

@@ -13,6 +13,7 @@ import {
 import { N8AOPostPass } from "n8ao";
 import { SoldierRig, MAG_SIZE, type RigStatus } from "../character/SoldierRig";
 import { BallisticsSystem, type BulletHit, type BulletRound, type BulletSurface, type BulletCastHit } from "./combat/Ballistics";
+import { GrenadeField } from "./combat/Grenades";
 import type { MeleeMoveDef } from "../character/HandToHandCombat";
 import { WEAPONS, type WeaponId } from "../character/rifle";
 import { type World, type SurfaceKind } from "./world";
@@ -264,6 +265,8 @@ export interface HudState {
   };
   /** 0..1 incoming-fire suppression */
   suppression: number;
+  /** live NPC frag near the player: distance, bearing relative to the camera, seconds left */
+  grenade: { dist: number; dirRad: number; fuse: number } | null;
   /** carried kit: what it weighs and what that costs him */
   load: {
     kg: number;
@@ -591,6 +594,7 @@ function resolveCircleVehicles(
   }
 }
 
+const _blastChest = new THREE.Vector3();
 const UP_AXIS = new THREE.Vector3(0, 1, 0);
 const swayRightTmp = new THREE.Vector3();
 const _vaultScratch: THREE.Box3[] = [];
@@ -653,6 +657,8 @@ export class Game {
   sfx = new Sfx();
   /** live rounds in the air — player fire is projectile, not hitscan */
   private ballistics = new BallisticsSystem();
+  /** NPC frag grenades, owned by the level they are thrown in */
+  private grenades: GrenadeField | null = null;
   private whizzed = new WeakSet<BulletRound>();
   private bulletDirTmp = new THREE.Vector3();
   private bulletPointTmp = new THREE.Vector3();
@@ -1511,6 +1517,7 @@ export class Game {
   async startMission(id: number, cb: GameCallbacks, opts?: { fromOpenWorld?: boolean; surveillanceId?: string }) {
     // nothing from the previous fight carries over
     this.ballistics.clear();
+    this.grenades?.clear();
     this.whizzed = new WeakSet<BulletRound>();
     const isCampaignContract = id >= 1 && id <= 6;
     const pendingSurveillanceId = opts?.surveillanceId ?? null;
@@ -1671,6 +1678,16 @@ export class Game {
     this.world = this.level;
     this.wireOpenWorldCallbacks();
 
+    // NPC grenades live in this level: new arc physics, same ground the player walks on
+    this.grenades?.dispose();
+    this.grenades = new GrenadeField({
+      fx: this.fx,
+      sfx: this.sfx,
+      groundHeightAt: (x, z, y) => (this.level ? this.level.groundHeightAt(x, z, y) : 0),
+      blast: (pos, radius, maxDamage) => this.onGrenadeBlast(pos, radius, maxDamage),
+    });
+    this.missionRoot.add(this.grenades.group);
+
     // player rig (loaded once, reloaded when the selected character changes)
     const wantUrl = cb.characterUrl ?? characterUrl(loadCharacterId());
     await this.ensurePlayerRig(wantUrl);
@@ -1753,6 +1770,7 @@ export class Game {
       onBossHalfHp: (boss) => this.handleBossHalfHp(boss, host),
       onSquadComms: (kind) => this.handleSquadComms(kind),
       enemies: () => this.enemies,
+      throwGrenade: (from, to) => (this.grenades ? this.grenades.throwAt(from, to) : false),
       mission,
     };
 
@@ -2721,6 +2739,29 @@ export class Game {
   }
 
   /**
+   * An NPC frag went off: falloff damage through the normal damage path (so armour, wounds and the
+   * blast damage type all apply), plus a shove to anything physical nearby.
+   */
+  private onGrenadeBlast(pos: THREE.Vector3, radius: number, maxDamage: number) {
+    const r = this.rig?.root.position;
+    this.joltPhysics?.applyExplosionBlast(pos, radius, 18);
+    if (r) {
+      const chest = _blastChest.set(r.x, r.y + 1.0, r.z);
+      const d = chest.distanceTo(pos);
+      if (d < radius) {
+        // close to the centre hurts a lot, the edge of the blast is survivable
+        const falloff = Math.pow(1 - d / radius, 1.35);
+        const dmg = Math.max(4, maxDamage * falloff);
+        this.damage(dmg, Math.atan2(pos.x - r.x, pos.z - r.z), pos.clone(), "blast");
+        this.suppression = Math.min(1, this.suppression + 0.5 + falloff * 0.5);
+      } else if (d < radius + 6) {
+        this.onNearMiss(_blastChest.copy(pos).sub(chest).setY(0).normalize(), pos);
+      }
+    }
+    this.emitNoise(pos, 26, 0.95, "shatter");
+  }
+
+  /**
    * Player takes a hit. `angle` is where it came from, `impact` (optional) the world point of the
    * round so the wound lands on the right limb.
    */
@@ -2878,6 +2919,7 @@ export class Game {
   respawn() {
     if (!this.mission) return;
     this.ballistics.clear();
+    this.grenades?.clear();
     this.stats = getPlayerStats();
     this.maxHealth = this.stats.maxHp;
     this.woundLeg = this.woundArm = this.woundTorso = 0;
@@ -3577,6 +3619,7 @@ export class Game {
       onBossHalfHp: (boss) => this.handleBossHalfHp(boss, host),
       onSquadComms: (kind) => this.handleSquadComms(kind),
       enemies: () => this.enemies,
+      throwGrenade: (from, to) => (this.grenades ? this.grenades.throwAt(from, to) : false),
       mission: def,
     };
 
@@ -5653,6 +5696,7 @@ export class Game {
     this.world.update(dt, rig.root.position);
     this.joltPhysics?.step(dt);
     this.ballistics.update(dt, this.castBullet);
+    this.grenades?.update(dt);
     this.updateWounds(dt);
     this.fx.update(dt);
     this.renderFrame(rawDt);
@@ -8287,6 +8331,16 @@ export class Game {
         count: this.rig?.woundCount ?? 0,
       },
       suppression: this.suppression,
+      grenade: (() => {
+        const g = this.grenades?.nearest(this.rig?.root.position ?? _blastChest);
+        if (!g || !this.rig) return null;
+        const r = this.rig.root.position;
+        return {
+          dist: g.dist,
+          dirRad: Math.atan2(g.x - r.x, g.z - r.z) - this.camYaw,
+          fuse: g.fuse,
+        };
+      })(),
       load: {
         kg: this.rig?.equipMass ?? 0,
         walkSlow: this.rig ? 1 - this.rig.getLoadSlow(false) : 0,

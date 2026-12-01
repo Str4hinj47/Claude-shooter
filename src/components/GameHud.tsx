@@ -358,6 +358,28 @@ export function GameHud({
         </div>
       )}
 
+      {/* A frag on the floor next to him: which way to run, and how long he has */}
+      {hud.phase === "ready" && !hud.dead && hud.grenade && hud.grenade.dist < 22 && (
+        <div className="pointer-events-none fixed inset-x-0 bottom-28 z-30 flex flex-col items-center gap-1.5">
+          <div
+            className={`flex items-center gap-2 border px-3 py-1.5 font-mono text-[11px] font-bold uppercase tracking-[0.24em] ${
+              hud.grenade.dist < 6.5
+                ? "animate-pulse border-[#ef4444]/70 bg-[#230607]/90 text-[#fca5a5]"
+                : "border-[#f59e0b]/60 bg-[#1c1206]/88 text-[#fbbf24]"
+            }`}
+         >
+            <span className="text-[13px]">✷</span>
+            <span>{hud.grenade.dist < 6.5 ? "GRENADE — MOVE" : "GRENADE INCOMING"}</span>
+            <span className="text-white/70 tabular-nums">{hud.grenade.dist.toFixed(0)}m</span>
+          </div>
+          <svg width="132" height="26" viewBox="-66 -13 132 26" className="overflow-visible">
+            <g transform={`rotate(${Math.round((hud.grenade.dirRad * 180) / Math.PI)})`}>
+              <polygon points="0,-11 -7,-2 7,-2" fill={hud.grenade.dist < 6.5 ? "#ef4444" : "#f59e0b"} />
+            </g>
+          </svg>
+        </div>
+      )}
+
       {/* Blood on him, and on the lens: grows with damage taken and fresh wounds */}
       {hud.phase === "ready" && !hud.dead && <BloodOverlay blood={hud.wounds?.blood ?? 0} hitFlash={hud.damageFlash} />}
 

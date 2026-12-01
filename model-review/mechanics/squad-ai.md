@@ -1,14 +1,15 @@
-# Squad AI — cover, fire and movement, morale
+# Squad AI — cover, fire and movement, morale, frags
 
 Probe: `test/npc-probe.html` (runs a three-man advance twice — legacy brain and new brain — on
-identical seeded geometry, then draws the map and job timeline).
+identical seeded geometry, then a camper scenario, then draws the map and job timeline).
 Image in this folder: `squad-ai.png`.
 
 ```
 LD_LIBRARY_PATH=/tmp/al2023/lib:/tmp/swift node /tmp/npcprobe.cjs /tmp/squad.png
 ```
 
-Everything lives in `src/game/Enemy.ts` (`Fighter`), one small change in `onShoot` for cover fire.
+Everything lives in `src/game/Enemy.ts` (`Fighter`) apart from the grenade physics, which is
+`src/game/combat/Grenades.ts`; `Game.ts` supplies the field, the blast damage and the HUD warning.
 The ally (`Ally`) and bosses are excluded from the retreat rules.
 
 ## 1. They look for cover now
@@ -78,13 +79,43 @@ whose impact lands within 3.6 m of the player's chest raises suppression — the
 a whizzing round uses (screen shake, sway, flinch). Pinning fire is now a real mechanic: it keeps
 the player's own aim unsteady while the flanker closes.
 
-## 7. Steadiness
+## 7. Frags, for the player who will not move
+
+A pinner who cannot finish the job now has a frag (`src/game/combat/Grenades.ts`, wired through the
+new `host.throwGrenade`). The rule is deliberately narrow, so it is a punctuation mark rather than
+a rain of explosives:
+
+* only a **pin**-role man, a **heavy**, or a boss carries one (heavies and bosses carry two, snipers
+  none);
+* the player has to have **sat inside a 3.5 m circle for 5 s** and be out of the thrower's sight at
+  7–30 m — i.e. he is camping an angle nobody can shoot into;
+* 9–13 s cooldown afterwards, and the throw goes on the squad radio (`under_fire`).
+
+The grenade is real physics, not a scripted explosion: `throwAt` solves a ballistic arc for the
+target point (with ~1.8 m of scatter), the body falls under 9.81 m/s², bounces off whatever ground
+height is under it with 0.34 restitution and 0.66 friction, and the 2.35 s fuse runs from the
+throw. Blast radius 6.2 m, 92 damage at the centre falling off as `(1 − d/r)^1.35` — through the
+normal `damage(..., "blast")` path, so armour, wounds and the blast damage type all apply — plus a
+suppression spike and a Jolt impulse on nearby debris.
+
+The HUD shows `GRENADE INCOMING · 8m` with a bearing pip while one is live, turning red and pulsing
+inside 6.5 m: you get roughly two seconds to leave. That is the whole point — cover stops being a
+place to live.
+
+Measured (camper scenario, player crouched out of sight behind his wall for 14 s):
+
+```
+legacy  0 frags thrown, never flushed out
+now     1 frag, thrown at t=5.0 s, detonated 3.2 m from him (well inside the 6.2 m lethal radius)
+```
+
+## 8. Steadiness
 
 A man who has stopped to plant his feet is 16% tighter than one at a run, and one running is 18%
 wider. Combined with the peek cadence this rewards the AI for shooting from a braced position, and
 means the player can read a sprinting enemy as the less dangerous one.
 
-## 8. Measured
+## 9. Measured
 
 Three seeded 26 s trials per brain, same arena, same RNG stream, three attackers advancing on a
 player entrenched behind a wall who fires a burst every 2.4 s (`squad-ai.png`):
@@ -98,6 +129,7 @@ player entrenched behind a wall who fires a burst every 2.4 s (`squad-ai.png`):
 | rounds fired | 95 | 83 |
 | hits taken by the player | 36 | **19** |
 | mean engagement range | 14.0 m | 17.0 m |
+| frags thrown at a camping player | 0 | 1 (t = 5.0 s) |
 
 The squad gives up a little volume of fire and half of its hits, in exchange for spending a third of
 the fight behind cover. Fights get longer and less lethal: the player has to move and flank rather
@@ -108,7 +140,7 @@ Job timeline from the same run (bottom half of the figure): one man pins for the
 works the flank, one assaults — and the two healthy men keep bounding between cover while the
 wounded one stays put.
 
-## 9. What you see in play
+## 10. What you see in play
 
 * Guards break off the advance, run to a wall, drop behind it, and lean out in bursts rather than
   standing in the open trading shots.
@@ -116,3 +148,4 @@ wounded one stays put.
 * Rounds start cracking into the wall next to your head and your aim goes to pieces — that is the
   pinner doing his job.
 * Shoot a man down to a fifth of his health and he stops coming, hides, and calls for help.
+* Camp the same corner and someone lobs a frag over the wall with a shout — `GRENADE INCOMING`, move.

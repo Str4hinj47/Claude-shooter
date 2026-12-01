@@ -41,6 +41,8 @@ export interface CombatHost {
   onBossEngage?: (e: Fighter) => void;
   onBossHalfHp?: (e: Fighter) => void;
   onSquadComms?: (kind: SquadCommsKind, reporter: Fighter, pos: THREE.Vector3) => void;
+  /** lob a frag from a hand to a point; false when the game has no grenade field going */
+  throwGrenade?: (from: THREE.Vector3, to: THREE.Vector3) => boolean;
   enemies: () => Enemy[];
   mission: MissionDef;
 }
@@ -206,6 +208,11 @@ export class Fighter {
   private readonly flankPoint = new THREE.Vector3(Infinity, 0, Infinity);
   private flankCd = 0;
   private brokenAnnounced = false;
+  /** frags on his rig, and the camp timer that earns one */
+  grenades = 1;
+  private grenadeCd = 0;
+  private readonly playerAnchor = new THREE.Vector3(Infinity, 0, Infinity);
+  private campT = 0;
   private readonly coverA = new THREE.Vector3();
   private readonly coverB = new THREE.Vector3();
   private static readonly coverScratch: THREE.Box3[] = [];
@@ -1224,6 +1231,41 @@ export class Fighter {
     this.flankPoint.set(p.x + Math.sin(ang) * reach, my.y, p.z + Math.cos(ang) * reach);
   }
 
+  /**
+   * A frag to flush a camper: only when the player has sat still out of sight for a while, only
+   * from a man who has him pinned, and only at a range where the throw can actually reach.
+   */
+  private considerGrenade(dt: number, p: THREE.Vector3, dist: number, sees: boolean) {
+    if (this.grenadeCd > 0) this.grenadeCd -= dt;
+    if (this.grenades <= 0 || !this.host.throwGrenade) return;
+    if (this.unarmedOnly || this.broken || this.role === "sniper") return;
+    if (this.squadRole !== "pin" && this.role !== "heavy" && !this.boss) return;
+
+    // has the player been sitting in the same hole?
+    if (this.playerAnchor.x === Infinity || Math.hypot(p.x - this.playerAnchor.x, p.z - this.playerAnchor.z) > 3.5) {
+      this.playerAnchor.set(p.x, p.y, p.z);
+      this.campT = 0;
+      return;
+    }
+    this.campT += dt;
+    if (this.campT < 5 || sees || dist < 7 || dist > 30 || this.grenadeCd > 0) return;
+
+    const my = this.rig.root.position;
+    const to = this.tmp4.copy(this.lastSeen.lengthSq() > 0.01 ? this.lastSeen : p);
+    // lobbed, not guided: a metre or so of scatter
+    to.x += (Math.random() - 0.5) * 1.8;
+    to.z += (Math.random() - 0.5) * 1.8;
+    to.y = this.host.groundHeightAt(to.x, to.z, p.y);
+    const hand = this.tmp2.copy(my).setY(my.y + 1.4);
+    if (this.host.throwGrenade(hand, to)) {
+      this.grenades--;
+      this.grenadeCd = 9 + Math.random() * 4;
+      this.campT = 0;
+      this.playerAnchor.set(p.x, p.y, p.z);
+      this.broadcastComms("under_fire", my.clone(), 24, 0.7);
+    }
+  }
+
   /** shared AI brain for enemies (ally overrides targeting/fire) */
   protected aiUpdate(dt: number, opts: { prefDist: number; burstSize: number; canFire: boolean }) {
     const rig = this.rig;
@@ -1394,6 +1436,7 @@ export class Fighter {
       // squad job, cover, and the will to keep going
       this.assignSquadRole(p, dt);
       if (!holdPerch) this.updateTactics(dt, p, dist, pref);
+      this.considerGrenade(dt, p, dist, sees);
       if (this.squadRole === "flank") this.updateFlankPoint(p, dt);
       if (this.broken && !this.brokenAnnounced) {
         this.brokenAnnounced = true;
@@ -1697,6 +1740,8 @@ export class Enemy extends Fighter {
       opts?.hpOverride ??
       (boss ? (spawn.name && BOSS_HP[spawn.name] ? BOSS_HP[spawn.name] : mission.enemyHp * 2) : mission.enemyHp);
     super(host, spawn, mission, Math.round(baseHp * roleHp * diffHp), boss);
+    // how many frags he carries: heavies and bosses carry a pair, snipers none
+    this.grenades = this.role === "sniper" ? 0 : this.boss || this.role === "heavy" ? 2 : 1;
     if (opts?.customModelUrl) this.customModelUrl = opts.customModelUrl;
     if (opts?.unarmedOnly) this.unarmedOnly = opts.unarmedOnly;
     if (opts?.meleeDamageScale) this.meleeDamageScale = opts.meleeDamageScale;
