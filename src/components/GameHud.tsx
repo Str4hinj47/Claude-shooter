@@ -512,6 +512,28 @@ export function GameHud({
               </div>
             )}
 
+            {hud.hazard && (
+              <div
+                className="flex w-fit max-w-[20rem] flex-col gap-1 border-l-2 bg-[#070a10]/75 py-1 pl-2 pr-2.5"
+                style={{ borderLeftColor: hud.hazard.accent }}
+              >
+                <div
+                  className="flex items-center gap-1.5 font-mono text-[9px] font-bold uppercase tracking-[0.18em]"
+                  style={{ color: hud.hazard.accent }}
+                >
+                  <span>◈</span>
+                  <span className="truncate">{hud.hazard.label}</span>
+                </div>
+                <div className="font-mono text-[8px] uppercase tracking-[0.14em] text-[#aeb6c4]">{hud.hazard.detail}</div>
+                <div className="h-[2px] w-40 overflow-hidden bg-white/10">
+                  <div
+                    className="h-full transition-[width] duration-150"
+                    style={{ width: `${Math.round(hud.hazard.level * 100)}%`, background: hud.hazard.accent }}
+                  />
+                </div>
+              </div>
+            )}
+
             {/* radio traffic belongs under the objective chain, not on top of it */}
             {hud.dialogue && <DialogueCard d={hud.dialogue} />}
 

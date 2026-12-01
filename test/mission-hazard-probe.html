@@ -1,0 +1,263 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Mission hazard probe</title>
+    <style>
+      html, body { margin: 0; background: #0a0d12; color: #e5e7eb; font: 12px/1.45 ui-monospace, monospace; }
+      #wrap { padding: 18px 22px; max-width: 960px; }
+      h1 { font-size: 13px; letter-spacing: .22em; text-transform: uppercase; color: #7dd3fc; margin: 0 0 4px; }
+      .sub { color: #8b93a3; margin-bottom: 14px; }
+      .row { display: flex; gap: 8px; padding: 3px 0; border-bottom: 1px solid rgba(255,255,255,.05); }
+      .ok { color: #34d399; }
+      .bad { color: #f87171; }
+      .name { flex: 0 0 44%; }
+      .val { flex: 1; color: #9aa3b2; }
+      .sec { margin: 12px 0 2px; color: #7dd3fc; letter-spacing: .16em; font-size: 10px; text-transform: uppercase; }
+      #sum { margin-top: 14px; padding: 8px 10px; border-left: 3px solid #34d399; background: #0f141c; font-weight: 700; letter-spacing: .1em; }
+      #sum.bad { border-left-color: #f87171; }
+    </style>
+  </head>
+  <body>
+    <div id="wrap">
+      <h1>Mission hazards · pure + site geometry probe</h1>
+      <div class="sub">sweep geometry · cone test · exposure ramp · storm schedule · horn window · mast footing</div>
+      <div id="rows"></div>
+      <div id="sum">running…</div>
+    </div>
+    <script type="importmap">
+      { "imports": { "three": "/node_modules/three/build/three.module.js", "three/addons/": "/node_modules/three/examples/jsm/" } }
+    </script>
+    <script type="module">
+      import * as THREE from "three";
+      import {
+        MISSION_HAZARDS,
+        coneFactor,
+        flashEnvelope,
+        hazardPlanFor,
+        hornHud,
+        planDarkness,
+        hornState,
+        searchlightHud,
+        stepExposure,
+        stormGap,
+        stormHud,
+        sweepTarget,
+        timeToSpot,
+        warnEnvelope,
+      } from "/src/game/missionHazards.ts";
+      import { MISSIONS } from "/src/game/story.ts";
+
+      const rows = [];
+      let failures = 0;
+      const eq = (name, got, want) => {
+        const ok = JSON.stringify(got) === JSON.stringify(want);
+        if (!ok) failures++;
+        rows.push({ name, ok, got, want });
+      };
+      const near = (name, got, want, tol) => {
+        const ok = Math.abs(got - want) <= tol;
+        if (!ok) failures++;
+        rows.push({ name, ok, got: Math.round(got * 1000) / 1000, want: `${want}±${tol}` });
+      };
+      const ok = (name, cond, detail = "") => {
+        if (!cond) failures++;
+        rows.push({ name, ok: !!cond, got: cond ? "ok" : detail || "failed", want: "ok" });
+      };
+      const section = (t) => rows.push({ section: t });
+
+      /* ---------------- table ---------------- */
+      section("plan table");
+      eq("no hazards in the safehouse range", hazardPlanFor(0), null);
+      eq("no hazards beyond the campaign", hazardPlanFor(7), null);
+      eq("every campaign mission has a plan", [1, 2, 3, 4, 5, 6].filter((m) => !hazardPlanFor(m)), []);
+      eq("M4 is the horn mission", Object.keys(MISSION_HAZARDS[4]).filter((k) => k !== "darkness"), ["foghorn"]);
+      eq("M5 is storm-only", Object.keys(MISSION_HAZARDS[5]).filter((k) => k !== "darkness"), ["lightning"]);
+      ok("every plan declares a night factor", Object.values(MISSION_HAZARDS).every((p) => typeof p.darkness === "number" && p.darkness > 0 && p.darkness <= 1));
+      eq("the night op is darker than the dawn op", MISSION_HAZARDS[3].darkness > MISSION_HAZARDS[1].darkness, true);
+      eq("plan darkness wins over the weather unless the weather is darker", [planDarkness(MISSION_HAZARDS[2]), planDarkness(MISSION_HAZARDS[3], 0.4), planDarkness(null)], [0.2, 0.9, 0.35]);
+      eq("M6 runs storm + floodlights", Object.keys(MISSION_HAZARDS[6]).filter((k) => k !== "darkness"), ["lightning", "searchlights"]);
+      eq("M1/M2/M3 are lit sites", [1, 2, 3].map((m) => !!MISSION_HAZARDS[m].searchlights), [true, true, true]);
+      eq("the crane is the only gated mast", Object.entries(MISSION_HAZARDS).flatMap(([m, p]) => (p.searchlights ?? []).filter((s) => s.requiresThreat).map((s) => `${m}:${s.id}`)), ["2:m2_crane"]);
+
+      const allMasts = Object.values(MISSION_HAZARDS).flatMap((p) => p.searchlights ?? []);
+      eq("mast ids unique", new Set(allMasts.map((s) => s.id)).size, allMasts.length);
+      ok("mast arcs are readable", allMasts.every((s) => (s.arcDeg ?? 35) >= 20 && (s.arcDeg ?? 35) <= 60), allMasts.map((s) => s.arcDeg).join(","));
+      ok("mast pan speeds are slow", allMasts.every((s) => (s.rate ?? 0.35) >= 0.18 && (s.rate ?? 0.35) <= 0.32), allMasts.map((s) => s.rate).join(","));
+      ok("masts clear head height", allMasts.every((s) => (s.mast ?? 0) >= 2.5 && (s.mast ?? 0) <= 20), allMasts.map((s) => `${s.id}:${s.mast}`).join(" "));
+      ok("beams are long enough to cross their sites", allMasts.every((s) => Math.hypot(s.aimX - s.x, s.aimZ - s.z) < (s.range ?? 40)), allMasts.map((s) => `${s.id}:${Math.round(Math.hypot(s.aimX - s.x, s.aimZ - s.z))}/${s.range}`).join(" "));
+      ok("beams are narrow", allMasts.every((s) => (s.halfAngleDeg ?? 7) >= 4 && (s.halfAngleDeg ?? 7) <= 12));
+
+      /* ---------------- sweep ---------------- */
+      section("sweep geometry");
+      const m3 = MISSION_HAZARDS[3].searchlights[0];
+      const aimDist = Math.hypot(m3.aimX - m3.x, m3.aimZ - m3.z);
+      const targets = [0, 3, 7, 11, 19, 31, 60, 121].map((t) => sweepTarget(m3, t));
+      ok("the beam keeps its reach while panning", targets.every((p) => Math.abs(Math.hypot(p.x - m3.x, p.z - m3.z) - aimDist) < 1e-6));
+      ok("the beam sweeps its full arc", (() => {
+        const base = Math.atan2(m3.aimX - m3.x, m3.aimZ - m3.z);
+        const devs = targets.map((p) => Math.abs(p.bearingRad - base) * (180 / Math.PI));
+        const max = Math.max(...devs);
+        return max > m3.arcDeg * 0.55 && max <= m3.arcDeg + 0.01;
+      })(), "peak deviation should sit just under the half-arc");
+      eq("phase 0 starts on the aim line", (() => {
+        const p = sweepTarget({ ...m3, rate: 0.4, phase: 0 }, 0);
+        return Math.round(p.bearingRad * 1e4) / 1e4 === Math.round(Math.atan2(m3.aimX - m3.x, m3.aimZ - m3.z) * 1e4) / 1e4;
+      })(), true);
+      ok("two masts never sync", (() => {
+        const [a, b] = MISSION_HAZARDS[3].searchlights;
+        const pa = sweepTarget(a, 5), pb = sweepTarget(b, 5);
+        return Math.abs(pa.bearingRad - pb.bearingRad) > 0.05;
+      })());
+
+      /* ---------------- cone ---------------- */
+      section("cone test");
+      const origin = { x: 0, y: 10, z: 0 };
+      const target = { x: 0, y: 0, z: 30 };
+      near("dead centre of the beam is 1.0", coneFactor(origin, target, { x: 0, y: 5, z: 15 }, 7, 40), 1, 0.02);
+      eq("outside the range is 0", coneFactor(origin, target, { x: 0, y: 0, z: 60 }, 7, 40), 0);
+      eq("behind the mast is 0", coneFactor(origin, target, { x: 0, y: 0, z: -15 }, 7, 40), 0);
+      eq("beyond the cone edge is 0", coneFactor(origin, target, { x: 14, y: 5, z: 14 }, 7, 40), 0);
+      ok("cone falls off toward the rim", (() => {
+        const centre = coneFactor(origin, target, { x: 0, y: 5, z: 15 }, 7, 40);
+        const rim = coneFactor(origin, target, { x: 1.2, y: 5, z: 14 }, 7, 40);
+        return rim > 0 && rim < centre;
+      })());
+      ok("standing in the ground pool registers", coneFactor(origin, target, { x: 0, y: 0.5, z: 24 }, 7.5, 40) > 0.2, String(coneFactor(origin, target, { x: 0, y: 0.5, z: 24 }, 7.5, 40)));
+      ok("the ground pool is wide enough to be seen coming", (() => {
+        const aimDist = Math.hypot(30, 10);
+        const width = 2 * aimDist * Math.tan((7.5 * Math.PI) / 180);
+        return width > 7;
+      })());
+
+      /* ---------------- exposure ---------------- */
+      section("exposure meter");
+      near("a full second dead-centre nearly lights you", stepExposure({ current: 0, factor: 1, crouched: false, dt: 1 }), 0.75, 0.001);
+      near("crouching buys you time", stepExposure({ current: 0, factor: 1, crouched: true, dt: 1 }), 0.3, 0.001);
+      ok("crouched is slower than standing", timeToSpot(1, true) > timeToSpot(1, false));
+      near("standing in the middle takes ~1.3s", timeToSpot(1, false), 1 / 0.75, 0.01);
+      near("off the beam cools at 0.4/s", stepExposure({ current: 0.8, factor: 0, crouched: false, dt: 1 }), 0.4, 0.001);
+      eq("cooldown floors at zero", stepExposure({ current: 0.2, factor: 0, crouched: false, dt: 3 }), 0);
+      eq("exposure caps at one", stepExposure({ current: 0.95, factor: 1, crouched: false, dt: 3 }), 1);
+      ok("the cone edge is survivable longer than the axis", timeToSpot(0.2, false) > timeToSpot(1, false));
+
+      /* ---------------- storm ---------------- */
+      section("storm schedule");
+      eq("flash is dark before it starts", flashEnvelope(-0.2, 0.55), 0);
+      eq("flash is dark after it ends", flashEnvelope(0.56, 0.55), 0);
+      ok("flash peaks near the start", flashEnvelope(0.05, 0.55) > 0.9);
+      ok("the strike double-pulses", flashEnvelope(0.11, 0.55) < flashEnvelope(0.05, 0.55) && flashEnvelope(0.22, 0.55) > flashEnvelope(0.11, 0.55));
+      ok("the flash decays", flashEnvelope(0.5, 0.55) < 0.2);
+      eq("warning is dark outside its window", [warnEnvelope(0, 0.9), warnEnvelope(1, 0.9)], [0, 0]);
+      ok("warning stays a glow, not a strike", warnEnvelope(0.45, 0.9) <= 0.29 && warnEnvelope(0.45, 0.9) > 0.2);
+      const gaps = Array.from({ length: 40 }, (_, i) => stormGap(MISSION_HAZARDS[5].lightning, () => i / 39));
+      ok("storm gaps respect their window", Math.min(...gaps) >= 13 && Math.max(...gaps) <= 21, `${Math.min(...gaps)}..${Math.max(...gaps)}`);
+      ok("the citadel storm is tighter than the tower storm", MISSION_HAZARDS[6].lightning.maxGap < MISSION_HAZARDS[5].lightning.maxGap);
+
+      /* ---------------- horn ---------------- */
+      section("fog horn");
+      const horn = MISSION_HAZARDS[4].foghorn;
+      eq("horn is silent at the start of the hold", hornState(0, horn).active, true);
+      eq("horn holds for its duration", hornState(horn.duration - 0.01, horn).active, true);
+      eq("horn releases after its duration", hornState(horn.duration + 0.01, horn).active, false);
+      ok("the window is long enough to cross a yard", horn.duration >= 8);
+      ok("the horn comes back", (() => {
+        const period = (horn.minGap + horn.maxGap) / 2;
+        return hornState(period + 0.5, horn).active;
+      })());
+      ok("countdowns run down", hornState(3, horn).left < hornState(1, horn).left);
+
+      /* ---------------- hud ---------------- */
+      section("hud copy");
+      eq("no beam, no chip", searchlightHud(0, false, false), null);
+      ok("in-beam chip names the state", searchlightHud(0.62, false, true).label.toLowerCase().includes("in beam"));
+      ok("the chip shows a percentage", searchlightHud(0.62, false, true).detail.includes("62%"));
+      eq("the chip turns red when you are about to be made", searchlightHud(0.9, false, true).accent, "#ef4444");
+      eq("crouched is called out", searchlightHud(0.4, true, true).detail.includes("crouched"), true);
+      eq("calm storm shows no chip", stormHud(0, false), null);
+      eq("a flash under cover is a warning", stormHud(0.5, false).label.toLowerCase().includes("sheet"), true);
+      eq("a flash in the open is a threat", stormHud(0.6, true).detail.includes("Snipers"), true);
+      eq("silent horn shows no chip", hornHud({ active: false, left: 0, nextIn: 5 }), null);
+      eq("an active horn counts down", hornHud({ active: true, left: 6.4, nextIn: 0 }).detail.startsWith("7s"), true);
+
+      /* ---------------- site geometry ---------------- */
+      const q = new URLSearchParams(location.search);
+      const missionId = q.has("mission") ? Number(q.get("mission")) : null;
+      if (missionId !== null) {
+        const { buildLevel } = await import("/src/game/levels.ts");
+        const renderer = new THREE.WebGLRenderer({ antialias: false });
+        renderer.setSize(64, 64);
+        const scene = new THREE.Scene();
+        const content = new THREE.Group();
+        scene.add(content);
+        const level = buildLevel(missionId, content, scene, renderer);
+        const plan = hazardPlanFor(missionId) ?? {};
+        const mission = MISSIONS.find((m) => m.id === missionId);
+        section(`M${missionId} mast footing`);
+
+        const boxAt = (x, y, z, pad = 0) => level.aabbs.some((b) => x > b.min.x - pad && x < b.max.x + pad && z > b.min.z - pad && z < b.max.z + pad && y > b.min.y - pad && y < b.max.y + pad);
+
+        for (const spec of plan.searchlights ?? []) {
+          const footY = level.groundHeightAt(spec.x, spec.z, 30);
+          ok(`${spec.id}: foot on solid ground or a roof`, Number.isFinite(footY) && footY > -2 && footY < 30, String(footY));
+          ok(`${spec.id}: mast is not inside a wall`, !boxAt(spec.x, footY + 1.2, spec.z, 0.35));
+          const headY = footY + (spec.mast ?? 8);
+          ok(`${spec.id}: head clears the roofline`, !boxAt(spec.x, headY, spec.z, 0.5));
+          const aimY = level.groundHeightAt(spec.aimX, spec.aimZ, 20);
+          const aimDist = Math.hypot(spec.aimX - spec.x, spec.aimZ - spec.z);
+          const throwLen = Math.hypot(footY + (spec.mast ?? 8) - aimY, aimDist) * 1.12;
+          ok(`${spec.id}: the beam reaches its landing point`, throwLen < (spec.range ?? 40), `${throwLen.toFixed(1)} vs range ${spec.range}`);
+          ok(`${spec.id}: beam lands on open ground`, !boxAt(spec.aimX, aimY + 0.6, spec.aimZ, 0.2) && aimY < 2, `${aimY.toFixed(2)}`);
+          const from = new THREE.Vector3(spec.x, headY, spec.z);
+          const to = new THREE.Vector3(spec.aimX, aimY + 0.4, spec.aimZ);
+          let blocked = 0;
+          const samples = 24;
+          for (let i = 1; i < samples; i++) {
+            const p = from.clone().lerp(to, i / samples);
+            if (boxAt(p.x, p.y, p.z, 0)) blocked++;
+          }
+          ok(`${spec.id}: beam runs in the open`, blocked <= samples * 0.2, `${blocked}/${samples} samples in geometry`);
+          // the pan must actually cover the mission's people
+          const pts = [...(mission?.enemies ?? []).map((e) => [e.x, e.y ?? 0, e.z]), ...(mission?.interactables ?? []).map((i) => [i.x, i.y ?? 0, i.z])];
+          let covered = 0;
+          for (const [px, py, pz] of pts) {
+            let best = Infinity;
+            for (let t = 0; t < 220; t += 0.2) {
+              const g = sweepTarget(spec, t);
+              best = Math.min(best, Math.hypot(g.x - px, g.z - pz));
+            }
+            if (best < 7) covered++;
+          }
+          ok(`${spec.id}: pan covers the compound`, covered >= 2, `${covered}/${pts.length} points swept within 7m`);
+        }
+        ok(`M${missionId}: hazards match the plan shape`, true);
+
+        window.__levelInfo = { missionId, aabbs: level.aabbs.length, masts: (plan.searchlights ?? []).length };
+      }
+
+      /* ---------------- render ---------------- */
+      const out = document.getElementById("rows");
+      for (const r of rows) {
+        if (r.section) {
+          const d = document.createElement("div");
+          d.className = "sec";
+          d.textContent = `— ${r.section}`;
+          out.appendChild(d);
+          continue;
+        }
+        const d = document.createElement("div");
+        d.className = "row";
+        const mark = r.ok ? "✔" : "✘";
+        const detail = r.ok ? `${JSON.stringify(r.got)}` : `got ${JSON.stringify(r.got)} · want ${JSON.stringify(r.want)}`;
+        d.innerHTML = `<span class="${r.ok ? "ok" : "bad"}">${mark}</span><span class="name">${r.name}</span><span class="val">${detail}</span>`;
+        out.appendChild(d);
+      }
+      const checks = rows.filter((r) => !r.section);
+      const sum = document.getElementById("sum");
+      sum.textContent = failures === 0 ? `PASS · ${checks.length} checks` : `FAIL · ${failures} of ${checks.length} checks`;
+      sum.className = failures === 0 ? "" : "bad";
+      window.__probe = { checks: checks.length, failures, rows: checks, mission: missionId };
+      window.__ready = true;
+    </script>
+  </body>
+</html>

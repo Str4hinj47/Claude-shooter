@@ -66,6 +66,7 @@ const initial: HudState = {
   objectives: [],
   dialogue: null,
   checkpoint: null,
+  hazard: null,
   boss: null,
   ammo: 30,
   reserve: 120,

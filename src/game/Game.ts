@@ -47,6 +47,8 @@ import {
   waveInterval,
   waveSize,
 } from "./missionDirection";
+import { hazardPlanFor, type HazardHud } from "./missionHazards";
+import { SiteHazardSystem } from "./fx/siteHazards";
 import { Ally, Enemy, Fighter, RescueNPC, resolveCircleAABBs, type CombatHost, type SoundKind, type SquadCommsKind } from "./Enemy";
 import {
   BOSS_TAUNTS,
@@ -273,6 +275,8 @@ export interface HudState {
   dialogue: DialogueLine | null;
   /** where "Retry" resumes: null on missions that have not secured a checkpoint yet */
   checkpoint: { label: string; objectiveIndex: number } | null;
+  /** live site machinery the operative is currently dealing with (searchlight, storm, fog horn) */
+  hazard: HazardHud | null;
   boss: BossHud | null;
   paused: boolean;
   kills: number;
@@ -917,6 +921,11 @@ export class Game {
   private practiceRespawnT = 0;
   /** last secured checkpoint (in-place respawn, no level rebuild) */
   private checkpoint: MissionCheckpoint | null = null;
+  /** per-mission site machinery: searchlight masts, storm lightning, the harbour fog horn */
+  private siteHazards: SiteHazardSystem | null = null;
+  private hazardRaycaster = new THREE.Raycaster();
+  private hazardEye = new THREE.Vector3();
+  private hazardVec = new THREE.Vector3();
   /** seconds of post-respawn damage immunity */
   private spawnGraceT = 0;
   private nearbyVehicleName: string | null = null;
@@ -1542,6 +1551,8 @@ export class Game {
 
   private emitNoise(pos: THREE.Vector3, baseRadius: number, strength: number, kind: SoundKind) {
     if (this.phase !== "ready" || baseRadius <= 0.1) return;
+    // The harbour horn swallows soft sounds but never a gunshot.
+    if (this.siteHazards?.noiseMasked && (kind === "footstep" || kind === "land" || kind === "reload")) return;
     if (kind === "gunshot" || kind === "vehicle" || kind === "shatter") {
       this.level?.wildlife?.alertNear(pos.x, pos.z, Math.min(48, baseRadius));
     }
@@ -1775,6 +1786,8 @@ export class Game {
     this.navMesh = null;
     this.joltPhysics?.dispose();
     this.joltPhysics = null;
+    this.siteHazards?.dispose();
+    this.siteHazards = null;
     if (this.level) {
       this.level.vehicles?.dispose();
       this.level.openWorld?.dispose();
@@ -1801,6 +1814,30 @@ export class Game {
     buildBvhForObjects(this.level.colliders);
     this.world = this.level;
     this.wireOpenWorldCallbacks();
+
+    // Per-mission site machinery: searchlight masts, storm lightning, the harbour fog horn.
+    // Built with the level so a retry inside the same mission keeps the same lamps.
+    const hazardPlan = hazardPlanFor(mission.id);
+    if (hazardPlan) {
+      this.siteHazards = new SiteHazardSystem(hazardPlan, {
+        scene: this.scene,
+        parent: this.missionRoot,
+        groundAt: (x, z) => (this.level ? this.level.groundHeightAt(x, z, 90) : 0),
+        callbacks: {
+          onSpotted: (id, at) => this.onSpotlightMade(id, at),
+          onThunder: (near) => this.sfx.thunder(near),
+          onHornStart: () => {
+            this.sfx.fogHorn();
+            this.activityToast = {
+              title: "FOG HORN",
+              subtitle: "Ten seconds of cover — nothing soft carries over that",
+              accent: "#22d3ee",
+            };
+            this.activityToastTimer = 3.6;
+          },
+        },
+      });
+    }
 
     // NPC grenades live in this level: new arc physics, same ground the player walks on
     this.grenades?.dispose();
@@ -1883,7 +1920,7 @@ export class Game {
       playerCrouching: () => this.crouchToggle,
       playerSprinting: () => this.rig?.status === "Sprinting",
       playerDetectMult: () => this.stats.enemyDetectSpeedMult * conseq.detectSpeedMult,
-      playerVisionRangeMult: () => this.stats.enemyVisionRangeMult * conseq.visionRangeMult,
+      playerVisionRangeMult: () => this.stats.enemyVisionRangeMult * conseq.visionRangeMult * (this.siteHazards?.visionBoost ?? 1),
       difficultyScale: () => DIFFICULTY_PROFILES[this.activeDifficulty],
       onPlayerHit: (dmg, from, impact) => this.applyPlayerHit(dmg, from, impact),
       onNearMiss: (dir, point) => this.onNearMiss(dir, point),
@@ -3315,6 +3352,56 @@ export class Game {
     }
   }
 
+  /** Per-mission site machinery: masts, storm, horn. */
+  private updateSiteHazards(dt: number) {
+    const hz = this.siteHazards;
+    const rig = this.rig;
+    if (!hz || !rig || this.phase !== "ready" || rig.dead) return;
+    this.hazardEye.set(rig.root.position.x, rig.root.position.y + rig.eyeHeight, rig.root.position.z);
+    hz.update(dt, {
+      playerEye: this.hazardEye,
+      crouched: this.crouchToggle,
+      threatLevel: this.threatLevel,
+      darkness:
+        Math.max(
+          this.level?.getTimeOfDayDarkness?.() ?? 0,
+          this.level?.weather ? Math.max(this.level.weather.rain * 0.55, this.level.weather.snow * 0.45) : 0,
+        ),
+      losClear: (from, to) => this.hazardLosClear(from, to),
+    });
+  }
+
+  /** Ray between a mast head and the operative, through the level's collider grid. */
+  private hazardLosClear(from: THREE.Vector3, to: THREE.Vector3): boolean {
+    const dir = this.hazardVec.copy(to).sub(from);
+    const dist = dir.length();
+    if (dist < 0.6) return true;
+    dir.divideScalar(dist);
+    const list = this.level?.spatialColliders?.queryRay(from, dir, dist) ?? this.level?.colliders ?? [];
+    if (list.length === 0) return true;
+    this.hazardRaycaster.set(from, dir);
+    this.hazardRaycaster.far = dist - 0.4;
+    this.hazardRaycaster.near = 0.1;
+    return this.hazardRaycaster.intersectObjects(list as THREE.Object3D[], false).length === 0;
+  }
+
+  /** A mast held its beam on the operative long enough to call it in. */
+  private onSpotlightMade(_id: string, at: THREE.Vector3) {
+    this.sfx.ping();
+    this.activityToast = {
+      title: "SPOTLIGHT · MADE",
+      subtitle: "The lamp found you — break the beam or get under cover",
+      accent: "#ef4444",
+    };
+    this.activityToastTimer = 3.0;
+    for (const e of this.enemies) {
+      if (e.isDead) continue;
+      const p = e.rig.root.position;
+      if (Math.hypot(p.x - at.x, p.z - at.z) > 34) continue;
+      e.alertFrom(at, 0.05, 1.0);
+    }
+  }
+
   private updateBossHazards(dt: number) {
     // 1. Ren's deck smoke screen
     if (this.bossSmokeT > 0 && this.bossSmokePos) {
@@ -4256,7 +4343,7 @@ export class Game {
       playerCrouching: () => this.crouchToggle,
       playerSprinting: () => this.rig?.status === "Sprinting",
       playerDetectMult: () => this.stats.enemyDetectSpeedMult * conseq.detectSpeedMult,
-      playerVisionRangeMult: () => this.stats.enemyVisionRangeMult * conseq.visionRangeMult,
+      playerVisionRangeMult: () => this.stats.enemyVisionRangeMult * conseq.visionRangeMult * (this.siteHazards?.visionBoost ?? 1),
       difficultyScale: () => DIFFICULTY_PROFILES[this.activeDifficulty],
       onPlayerHit: (dmg, from, impact) => this.applyPlayerHit(dmg, from, impact),
       onNearMiss: (dir, point) => this.onNearMiss(dir, point),
@@ -6354,6 +6441,7 @@ export class Game {
 
     /* ---- world / fx / physics ---- */
     this.updateBossHazards(dt);
+    this.updateSiteHazards(dt);
     if (this.safehouseBrickRig) {
       this.safehouseBrickRig.update(dt, this.safehouseBrickRig.root.position.y);
     }
@@ -9139,6 +9227,7 @@ export class Game {
       checkpoint: this.checkpoint
         ? { label: checkpointResumeHint(this.checkpoint) ?? this.checkpoint.label, objectiveIndex: this.checkpoint.objectiveIndex }
         : null,
+      hazard: this.siteHazards?.hud() ?? null,
       boss,
       paused: this.paused,
       kills: this.killed,

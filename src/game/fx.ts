@@ -1162,6 +1162,19 @@ export class Sfx {
     this.burst({ dur: 0.48, freq: 620, sweepTo: 1250, q: 0.7, type: "bandpass", gain: 0.28 });
     this.burst({ dur: 0.55, freq: 920, sweepTo: 1650, q: 0.9, type: "bandpass", gain: 0.2, delay: 0.08 });
   }
+  /** Distant storm: a long low roll with a sharp leading crack when the bolt lands close. */
+  thunder(near = false) {
+    this.burst({ dur: 0.09, freq: 2600, sweepTo: 420, q: 0.7, type: "lowpass", gain: near ? 0.5 : 0.18, pink: true, reverb: 0.5 });
+    this.burst({ dur: 2.6, freq: 240, sweepTo: 42, q: 0.35, type: "lowpass", gain: near ? 0.52 : 0.24, pink: true, delay: 0.12, reverb: 0.7, attack: 0.08 });
+    this.burst({ dur: 3.1, freq: 120, sweepTo: 34, q: 0.3, type: "lowpass", gain: near ? 0.34 : 0.16, pink: true, delay: 0.55, reverb: 0.6, attack: 0.2 });
+    this.tone(48, 26, 2.2, near ? 0.2 : 0.1, "sine", 0.15);
+  }
+  /** Harbour fog horn: two stacked diaphone tones with a slow swell. */
+  fogHorn() {
+    this.tone(112, 106, 2.1, 0.2, "sawtooth", 0, undefined, 0.35);
+    this.tone(84, 80, 2.4, 0.16, "triangle", 0.03, undefined, 0.4);
+    this.burst({ dur: 2.0, freq: 420, q: 0.6, type: "lowpass", gain: 0.1, pink: true, attack: 0.3, reverb: 0.35 });
+  }
   dry() {
     this.burst({ dur: 0.018, freq: 3600, q: 3.0, type: "bandpass", gain: 0.36 });
     this.tone(720, 440, 0.018, 0.14, "triangle");

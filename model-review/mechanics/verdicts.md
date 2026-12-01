@@ -72,3 +72,20 @@ Checkpoints are written up separately in `mission-checkpoints.md` (figures
 `mission-checkpoint-hud.png`, `mission-checkpoint-kia.png`, probe
 `test/mission-checkpoint-probe.html`): death now resumes at the last secured objective on the same
 `missionSeq`, without rebuilding the level or replaying the deployment.
+
+## 5. Site hazards (2026-11 pass)
+
+Written up in `mission-hazards.md` (figures `mission-hazard-m3.png`, `-sweep.png`, `-storm.png`,
+`-hud.png`; probes `test/mission-hazard-probe.html` + `test/mission-hazard-scene.html`). Each
+compound now has one piece of machinery that changes how you move through it: curfew searchlights
+that pan the village square, a crane work light that wakes with the site, three floodlights over the
+night avenue, the harbour fog horn (10 s where footfalls stop carrying), and lightning that warns for
+0.9 s and then multiplies guard vision while it flashes.
+
+Two consequences for this file:
+
+* The downtown avenue and the citadel approach now have a *reason* to be crossed at a crouch and in
+  the dark, which is the first thing in the game that punishes standing in the open without an enemy
+  actually seeing you;
+* `emitNoise` is now kind-aware during the horn — footfalls/landings/reloads are dropped but gunfire
+  still carries, so the horn is a movement window and not a free kill window.

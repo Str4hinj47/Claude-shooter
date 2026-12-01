@@ -1,0 +1,115 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Mission hazard scene</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #080a0f; overflow: hidden; }
+      #tag { position: fixed; left: 8px; top: 8px; color: #9fb3c8; font: 11px ui-monospace, monospace; z-index: 10; white-space: pre; }
+    </style>
+  </head>
+  <body>
+    <div id="tag">loading…</div>
+    <script type="importmap">
+      { "imports": { "three": "/node_modules/three/build/three.module.js", "three/addons/": "/node_modules/three/examples/jsm/" } }
+    </script>
+    <script type="module">
+      import * as THREE from "three";
+      import { buildLevel } from "/src/game/levels.ts";
+      import { SiteHazardSystem } from "/src/game/fx/siteHazards.ts";
+      import { hazardPlanFor } from "/src/game/missionHazards.ts";
+
+      const q = new URLSearchParams(location.search);
+      const missionId = Number(q.get("mission") ?? 3);
+      const cam = (q.get("at") ?? "0,4,22").split(",").map(Number);
+      const look = (q.get("look") ?? "0,1,0").split(",").map(Number);
+      const stormAt = q.get("storm"); // flash strength 0..1, applied once
+      const exposure = Number(q.get("exposure") ?? 0);
+
+      const renderer = new THREE.WebGLRenderer({ antialias: true });
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.setPixelRatio(Math.min(1.5, window.devicePixelRatio));
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 0.98;
+      renderer.shadowMap.enabled = true;
+      document.body.appendChild(renderer.domElement);
+
+      const scene = new THREE.Scene();
+      scene.background = new THREE.Color(0x0b1018);
+      const content = new THREE.Group();
+      scene.add(content);
+      const level = buildLevel(missionId, content, scene, renderer);
+
+      const camera = new THREE.PerspectiveCamera(Number(q.get("fov") ?? 62), window.innerWidth / window.innerHeight, 0.1, 900);
+      camera.position.set(cam[0], cam[1], cam[2]);
+      camera.lookAt(new THREE.Vector3(look[0], look[1], look[2]));
+
+      const plan = hazardPlanFor(missionId) ?? {};
+      const hzEnabled = q.get("hz") !== "0";
+      const groundAt = (x, z) => level.groundHeightAt(x, z, 90);
+      const darkness = level.getTimeOfDayDarkness?.() ?? 0.8;
+      const hz = !hzEnabled ? null : new SiteHazardSystem(plan, {
+        scene,
+        parent: content,
+        groundAt,
+        callbacks: { onSpotted: () => {}, onThunder: () => {}, onHornStart: () => {} },
+      });
+      const eye = new THREE.Vector3(look[0], look[1] + 1.2, look[2]);
+      const ctx = {
+        playerEye: eye,
+        crouched: false,
+        threatLevel: 3,
+        darkness,
+        losClear: () => true,
+      };
+      // settle the fade-in, then apply the requested states
+      if (hz) for (let i = 0; i < 200; i++) hz.update(0.016, ctx);
+      if (hz && exposure > 0) {
+        hz.exposure = exposure;
+        hz["litAny"] = true;
+        hz.update(0.016, ctx);
+        hz.exposure = exposure;
+      }
+      if (hz && stormAt !== null) {
+        hz["stormPhase"] = 2;
+        hz["stormElapsed"] = 0.02;
+        hz["stormLeft"] = 1.0;
+        hz["stormFlashLeft"] = 1.0;
+        hz["stormBoostLeft"] = 1.0;
+        hz["thundered"] = true;
+        hz.update(0.016, ctx);
+      }
+
+      let t = 0;
+      const tick = () => {
+        t += 0.016;
+        if (hz && q.get("live") === "1") hz.update(0.016, ctx);
+        renderer.render(scene, camera);
+        requestAnimationFrame(tick);
+      };
+      tick();
+
+      window.__scene = { scene, camera, renderer, level, hz };
+      if (hz) {
+        const THREE2 = THREE;
+        window.__diag = hz.group.children.filter((c) => c.type === "Group").map((pivot) => {
+          const beam = pivot.children.find((c) => c.isMesh && c.geometry.type === "ConeGeometry");
+          const apex = new THREE2.Vector3();
+          pivot.getWorldPosition(apex);
+          const base = new THREE2.Vector3(0, 0, beam.scale.z).applyMatrix4(pivot.matrixWorld);
+          const bb = new THREE2.Box3().setFromObject(beam);
+          return {
+            apex: apex.toArray().map((v) => +v.toFixed(1)),
+            base: base.toArray().map((v) => +v.toFixed(1)),
+            scale: beam.scale.toArray().map((v) => +v.toFixed(1)),
+            opacity: +beam.material.opacity.toFixed(3),
+            visible: beam.visible,
+            bbox: [bb.min.toArray().map((v) => +v.toFixed(1)), bb.max.toArray().map((v) => +v.toFixed(1))],
+          };
+        });
+      }
+      document.getElementById("tag").textContent = `M${missionId} darkness ${darkness.toFixed(2)} masts ${(plan.searchlights ?? []).length}`;
+      window.__ready = true;
+    </script>
+  </body>
+</html>
