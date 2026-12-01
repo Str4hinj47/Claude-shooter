@@ -455,7 +455,7 @@ export function GameHud({
       {hud.mission && (() => {
         const m = hud.mission;
         return (
-          <div className="pointer-events-none absolute left-5 top-5 max-w-sm space-y-2.5">
+          <div className="pointer-events-none absolute left-5 top-5 w-[24rem] max-w-sm space-y-2.5">
             <div className="border-l-2 pl-3" style={{ borderColor: m.accent }}>
               <div className="font-mono text-[10px] font-bold uppercase tracking-[0.28em]" style={{ color: m.accent }}>
                 {m.id === -1
@@ -472,11 +472,41 @@ export function GameHud({
               </div>
             </div>
 
-            <div className="space-y-1 pl-3">
+            {m.threat && (
+              <div
+                className="border border-white/10 bg-[#070a11]/88 px-2 py-1 backdrop-blur-sm"
+                style={{ borderLeftWidth: 2, borderLeftColor: m.threat.accent }}
+              >
+                <div className="flex items-center gap-2">
+                  <span
+                    className="h-1.5 w-1.5 shrink-0 rounded-full"
+                    style={{ background: m.threat.accent, boxShadow: `0 0 6px ${m.threat.accent}` }}
+                  />
+                  <span
+                    className="font-mono text-[9px] font-bold uppercase tracking-[0.2em]"
+                    style={{ color: m.threat.accent }}
+                  >
+                    Threat · {m.threat.label}
+                  </span>
+                </div>
+                <div className="mt-0.5 pl-[0.9rem] font-mono text-[9px] uppercase tracking-wider text-[#9aa3b2]">
+                  {m.threat.detail}
+                </div>
+              </div>
+            )}
+
+            <div className="space-y-1.5 pl-3">
+              <div className="flex items-baseline gap-2 font-mono text-[9px] uppercase tracking-[0.24em] text-[#aeb6c4] drop-shadow-[0_1px_3px_rgba(0,0,0,0.95)]">
+                <span>Objectives</span>
+                {m.stageLabel && <span className="text-[#e6e9ef]">{m.stageLabel}</span>}
+              </div>
               {hud.objectives.map((o) => (
                 <ObjectiveRow key={o.id} o={o} accent={m.accent} />
               ))}
             </div>
+
+            {/* radio traffic belongs under the objective chain, not on top of it */}
+            {hud.dialogue && <DialogueCard d={hud.dialogue} />}
 
             {hud.isOpenWorld && hud.surveillance && (
               <div className="pointer-events-auto mt-2 border border-amber-400/45 bg-[#080b12]/92 p-2.5">
@@ -919,79 +949,8 @@ export function GameHud({
         </div>
       )}
 
-      {/* RADIO COMMS / BROKER DIALOGUE (Left-anchored below objectives, NEVER overlapping bottom [G]/[F] prompts!) */}
-      {hud.dialogue && (() => {
-        const sp = hud.dialogue.speaker;
-        const isVoss = sp === "Voss";
-        const isMara = sp === "Mara";
-        const isBrick = sp === "Brick";
-        const isBoss = !isVoss && !isMara && !isBrick;
-        const toneColor = isVoss
-          ? "#38bdf8"
-          : isMara
-            ? "#2dd4bf"
-            : isBrick
-              ? "#f59e0b"
-              : "#ff3b30";
-        return (
-          <div
-            key={hud.dialogue.text}
-            className="pointer-events-none absolute left-5 top-36 max-w-sm animate-[fadeIn_0.25s_ease]"
-          >
-            <div
-              data-augmented-ui="tr-clip br-clip border inlay"
-              className="voss-panel-sharp px-4 py-3"
-              style={{ borderColor: `${toneColor}66` }}
-            >
-              <div className="flex items-center gap-2.5">
-                {isVoss ? (
-                  <img
-                    src={characterPreview("business")}
-                    alt="Julian Voss"
-                    className="h-8 w-8 shrink-0 border border-[#38bdf8]/60 object-cover object-top"
-                  />
-                ) : isBrick ? (
-                  <img
-                    src={characterPreview("military")}
-                    alt="Brick Horvat"
-                    className="h-8 w-8 shrink-0 border border-[#f59e0b]/60 object-cover object-top"
-                  />
-                ) : isBoss ? (
-                  <img
-                    src={characterPreview("security")}
-                    alt={sp}
-                    className="h-8 w-8 shrink-0 border border-[#ff3b30]/60 object-cover object-top"
-                  />
-                ) : (
-                  <span
-                    className="flex h-8 w-8 shrink-0 items-center justify-center border border-[#2dd4bf]/60 bg-[#2dd4bf]/15 font-display text-base font-black text-[#2dd4bf]"
-                  >
-                    M
-                  </span>
-                )}
-                <div className="flex min-w-0 flex-1 items-center gap-2 font-mono text-[10px] font-bold uppercase tracking-[0.26em]" style={{ color: toneColor }}>
-                  <Radio className="size-3.5 shrink-0" />
-                  <span className="truncate">{isVoss ? "JULIAN VOSS" : isBoss ? `HOSTILE · ${sp}` : sp}</span>
-                  <span className="ml-auto flex h-2.5 items-end gap-0.5">
-                    {[0, 1, 2, 3].map((i) => (
-                      <span
-                        key={i}
-                        className="w-0.5 origin-bottom"
-                        style={{
-                          height: "100%",
-                          backgroundColor: toneColor,
-                          animation: `eqPulse 0.7s ease-in-out ${i * 0.14}s infinite`,
-                        }}
-                      />
-                    ))}
-                  </span>
-                </div>
-              </div>
-              <div className="mt-1.5 text-xs leading-relaxed text-[#f2efe9]">{hud.dialogue.text}</div>
-            </div>
-          </div>
-        );
-      })()}
+      {/* fallback when there is no mission header to anchor radio traffic under */}
+      {!hud.mission && hud.dialogue && <DialogueCard d={hud.dialogue} />}
 
       {/* TAKEDOWN / INTERACT / VEHICLE / CONTRACT PROMPTS (Bottom-center, cleanly spaced) */}
       {hud.takedownReady && !hud.dead && (
@@ -2064,32 +2023,125 @@ export function GameHud({
   );
 }
 
-function ObjectiveRow({ o, accent }: { o: ObjectiveState; accent: string }) {
+function DialogueCard({ d }: { d: NonNullable<HudState["dialogue"]> }) {
+  const sp = d.speaker;
+  const isVoss = sp === "Voss";
+  const isMara = sp === "Mara";
+  const isBrick = sp === "Brick";
+  const isBoss = !isVoss && !isMara && !isBrick;
+  const toneColor = isVoss ? "#38bdf8" : isMara ? "#2dd4bf" : isBrick ? "#f59e0b" : "#ff3b30";
   return (
-    <div className="flex items-center gap-2 text-xs">
-      <span
-        className="flex h-3.5 w-3.5 items-center justify-center border text-[9px] font-bold"
-        style={{
-          borderColor: o.done ? "#2dd4bf" : accent,
-          background: o.done ? "rgba(45,212,191,0.28)" : "rgba(7,8,11,0.8)",
-          color: o.done ? "#2dd4bf" : "#f2efe9",
-        }}
+    <div key={d.text} className="pointer-events-none animate-[fadeIn_0.25s_ease]">
+      <div
+        data-augmented-ui="tr-clip br-clip border inlay"
+        className="voss-panel-sharp px-4 py-3"
+        style={{ borderColor: `${toneColor}66` }}
       >
-        {o.done ? <Check className="size-2.5" /> : null}
-      </span>
-      <span
-        className={
-          o.done
-            ? "text-[#cfd4de]/80 line-through drop-shadow-[0_1px_3px_rgba(0,0,0,0.95)]"
-            : "text-[#f2efe9] drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]"
-        }
-      >
-        {o.label}
-      </span>
-      {o.total > 1 && (
-        <span className="font-mono text-[10px] text-[#cfd4de] drop-shadow-[0_1px_3px_rgba(0,0,0,0.95)]">
-          {o.progress}/{o.total}
+        <div className="flex items-center gap-2.5">
+          {isVoss ? (
+            <img
+              src={characterPreview("business")}
+              alt="Julian Voss"
+              className="h-8 w-8 shrink-0 border border-[#38bdf8]/60 object-cover object-top"
+            />
+          ) : isBrick ? (
+            <img
+              src={characterPreview("military")}
+              alt="Brick Horvat"
+              className="h-8 w-8 shrink-0 border border-[#f59e0b]/60 object-cover object-top"
+            />
+          ) : isBoss ? (
+            <img
+              src={characterPreview("security")}
+              alt={sp}
+              className="h-8 w-8 shrink-0 border border-[#ff3b30]/60 object-cover object-top"
+            />
+          ) : (
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center border border-[#2dd4bf]/60 bg-[#2dd4bf]/15 font-display text-base font-black text-[#2dd4bf]">
+              M
+            </span>
+          )}
+          <div className="flex min-w-0 flex-1 items-center gap-2 font-mono text-[10px] font-bold uppercase tracking-[0.26em]" style={{ color: toneColor }}>
+            <Radio className="size-3.5 shrink-0" />
+            <span className="truncate">{isVoss ? "JULIAN VOSS" : isBoss ? `HOSTILE · ${sp}` : sp}</span>
+            <span className="ml-auto flex h-2.5 items-end gap-0.5">
+              {[0, 1, 2, 3].map((i) => (
+                <span
+                  key={i}
+                  className="w-0.5 origin-bottom"
+                  style={{
+                    height: "100%",
+                    backgroundColor: toneColor,
+                    animation: `eqPulse 0.7s ease-in-out ${i * 0.14}s infinite`,
+                  }}
+                />
+              ))}
+            </span>
+          </div>
+        </div>
+        <div className="mt-1.5 text-xs leading-relaxed text-[#f2efe9]">{d.text}</div>
+      </div>
+    </div>
+  );
+}
+
+function ObjectiveRow({ o, accent }: { o: ObjectiveState; accent: string }) {
+  const active = Boolean(o.active) && !o.done;
+  return (
+    <div
+      className={
+        active
+          ? "border border-white/10 bg-[#070a11]/88 px-2 py-1.5 backdrop-blur-sm"
+          : o.done
+            ? "px-0.5"
+            : "px-0.5 opacity-70"
+      }
+      style={active ? { borderLeftWidth: 2, borderLeftColor: accent } : undefined}
+    >
+      <div className="flex items-center gap-2">
+        <span
+          className="flex h-3.5 w-3.5 shrink-0 items-center justify-center border text-[9px] font-bold"
+          style={{
+            borderColor: o.done ? "#2dd4bf" : accent,
+            background: o.done ? "rgba(45,212,191,0.28)" : active ? `${accent}33` : "rgba(7,8,11,0.8)",
+            color: o.done ? "#2dd4bf" : "#f2efe9",
+            boxShadow: active ? `0 0 9px ${accent}44` : undefined,
+          }}
+        >
+          {o.done ? <Check className="size-2.5" /> : active && o.stage ? <span className="font-mono text-[8px] leading-none">{o.stage}</span> : null}
         </span>
+        <span
+          className={
+            o.done
+              ? "text-[#cfd4de]/80 line-through drop-shadow-[0_1px_3px_rgba(0,0,0,0.95)]"
+              : active
+                ? "text-[13px] font-semibold text-[#fbf9f3] drop-shadow-[0_1px_5px_rgba(0,0,0,0.95)]"
+                : "text-xs text-[#e7e5df] drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]"
+          }
+        >
+          {o.label}
+        </span>
+        {o.total > 1 && (
+          <span className="font-mono text-[10px] text-[#cfd4de] drop-shadow-[0_1px_3px_rgba(0,0,0,0.95)]">
+            {o.progress}/{o.total}
+          </span>
+        )}
+        {active && o.dist != null && (
+          <span
+            className="ml-auto shrink-0 border px-1 font-mono text-[9px] tabular-nums"
+            style={{ borderColor: `${accent}66`, color: accent, background: "rgba(7,8,11,0.85)" }}
+          >
+            {o.dist}m
+          </span>
+        )}
+      </div>
+      {active && o.hint && (
+        <div className="mt-1 pl-[1.4rem] text-[10px] leading-snug text-[#c6cdd9]">
+          <span className="font-mono text-[9px] uppercase tracking-[0.18em]" style={{ color: accent }}>
+            intel ·{" "}
+          </span>
+          {o.hint}
+        </div>
       )}
     </div>
   );

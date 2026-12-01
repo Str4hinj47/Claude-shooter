@@ -53,5 +53,17 @@ player drives closer. Colour changes are uniform updates, no rebuilds.
 * The construction site ground still reads as snow-white concrete under the overcast sky; that is
   the level's ground material, not a prop.
 * Destroyable "jammer" boxes are still flat red crates with a pole; they could take the same
-  treatment as the containers.
+  treatment as the containers. They now *matter* mechanically — see §4 — so the flat read is a
+  bigger deal than it was.
 * Mission 6 (citadel) and mission 5 (HQ) interior props have not been reviewed yet.
+
+## 4. Mission direction (2026-11 pass)
+
+Objective staging, the escalation ladder and reinforcement waves are written up in
+`mission-direction.md` (figures `mission-direction-hud.png`, `-hud-sweep.png`, `-briefing.png`,
+probe `test/mission-direction-probe.html`). Two consequences for this file:
+
+* jammers / relays are no longer decoration — a live comms net runs reinforcement waves 25 % hotter,
+  and cutting it stops them permanently;
+* the `top-36` dialogue overlap that hid objectives on 4- and 5-objective missions is fixed by
+  putting radio traffic in the same flow column as the objective chain.

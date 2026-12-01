@@ -27,6 +27,18 @@ import { MountAnimation, doorAmountFor, sampleSeated, type MountAnchors, type Mo
 import { doorLocalFor, driverAnchors, seatCarOf, type DoorLocal } from "./vehicles/vehicleSeats";
 import type { DriveableVehicle, WestgateVehicleManager } from "./city/VehicleSystem";
 import { Spring, clamp, damp, lerp } from "../character/math";
+import {
+  compassFromDelta,
+  objectiveTally,
+  reinforcementBudget,
+  stageView,
+  threatDetail,
+  threatTargetLevel,
+  THREAT_ACCENTS,
+  THREAT_LABELS,
+  waveInterval,
+  waveSize,
+} from "./missionDirection";
 import { Ally, Enemy, Fighter, RescueNPC, resolveCircleAABBs, type CombatHost, type SoundKind, type SquadCommsKind } from "./Enemy";
 import {
   BOSS_TAUNTS,
@@ -202,6 +214,26 @@ export interface ObjectiveState {
   done: boolean;
   progress: number;
   total: number;
+  /** 1-based slot in the mission's intended running order */
+  stage?: number;
+  /** the slot the player should be working on right now */
+  active?: boolean;
+  /** metres to the nearest live target for this slot (null = nothing left to walk to) */
+  dist?: number | null;
+  /** authored one-liner that tells the player where to look */
+  hint?: string;
+}
+
+/** Escalation state for a running mission: how loud Voss has been, and what is coming. */
+export interface ThreatHud {
+  level: 0 | 1 | 2 | 3;
+  label: string;
+  detail: string;
+  accent: string;
+  /** guard comms network is fried — no further reinforcements */
+  commsDown: boolean;
+  /** seconds until the next reinforcement squad lands (null = none scheduled) */
+  waveIn: number | null;
 }
 
 export interface MissionHud {
@@ -211,6 +243,10 @@ export interface MissionHud {
   location: string;
   timeOfDay: string;
   accent: string;
+  /** escalation ladder + inbound reinforcements (combat missions only) */
+  threat?: ThreatHud | null;
+  /** "3 / 5" — how far through the objective chain the player is */
+  stageLabel?: string | null;
 }
 
 export interface BossHud {
@@ -791,6 +827,32 @@ export class Game {
   private bossSmokeT = 0;
   private bossSmokeEmitCd = 0;
   private objectives: ObjectiveState[] = [];
+  /** escalation ladder: 0 calm, 1 contact, 2 sweep, 3 lockdown */
+  private threatLevel: 0 | 1 | 2 | 3 = 0;
+  /** how many reinforcements this mission will still send */
+  private threatBudget = 0;
+  /** countdown to the next reinforcement squad (0 = not scheduled) */
+  private threatWaveT = 0;
+  /** squad size for the queued wave */
+  private threatWaveSize = 0;
+  /** pre-wave warning already issued for the queued wave */
+  private threatWarned = false;
+  /** guard comms network destroyed → no more waves */
+  private threatCommsDown = false;
+  /** reinforcement budget seeded from the authored roster */
+  private threatSeeded = false;
+  /** the live combat host, kept so late-spawned squads can build */
+  private combatHost: CombatHost | null = null;
+  private dirScratch = new THREE.Vector3();
+  /** kills of the mission's authored roster (reinforcements excluded) */
+  private coreKills = 0;
+  /** reinforcement fighters, excluded from elimination/halfway maths */
+  private reinforcements = new Set<Fighter>();
+  /** throttles the live objective-distance broadcast */
+  private directionHudT = 0;
+  /** last whole second shown in the reinforcement countdown */
+  private threatHudCeil = -1;
+  private directionDirty = true;
   private dialogueQueue: DialogueLine[] = [];
   private dialogue: DialogueLine | null = null;
   private dialogueT = 0;
@@ -1633,6 +1695,18 @@ export class Game {
     this.bossEntity = null;
     this.objectiveDialoguePlayed = false;
     this.halfwayPlayed = false;
+    this.threatLevel = 0;
+    this.threatBudget = 0;
+    this.threatWaveT = 0;
+    this.threatWaveSize = 0;
+    this.threatWarned = false;
+    this.threatCommsDown = false;
+    this.threatSeeded = false;
+    this.threatHudCeil = -1;
+    this.coreKills = 0;
+    this.reinforcements.clear();
+    this.directionHudT = 0;
+    this.directionDirty = true;
     this.paused = false;
     this.enemies = [];
     this.enemyHits = [];
@@ -1799,6 +1873,7 @@ export class Game {
       throwGrenade: (from, to) => (this.grenades ? this.grenades.throwAt(from, to) : false),
       mission,
     };
+    this.combatHost = host;
 
     // Build Recast NavMesh + JoltPhysics rigid-body debris world asynchronously for compound ops
     if (mission.id >= 0 && typeof window !== "undefined") {
@@ -3211,6 +3286,7 @@ export class Game {
 
   private onEnemyKilled(e: Fighter, stealth = false) {
     this.killed++;
+    if (!this.reinforcements.has(e)) this.coreKills++;
     if (stealth) this.stealthKills++;
     this.sfx.thud();
       if (e === this.bossEntity) {
@@ -3221,7 +3297,7 @@ export class Game {
     const mDef = this.activeContract?.def ?? this.mission!;
     // halfway line
     const eliminateTotal = mDef.enemies.filter((s) => !s.boss).length;
-    if (!this.halfwayPlayed && eliminateTotal > 0 && this.killed >= Math.ceil(eliminateTotal / 2)) {
+    if (!this.halfwayPlayed && eliminateTotal > 0 && this.coreKills >= Math.ceil(eliminateTotal / 2)) {
       this.halfwayPlayed = true;
       if (mDef.onHalfway) this.queueDialogue(mDef.onHalfway);
     }
@@ -3291,13 +3367,14 @@ export class Game {
     const mDef = this.activeContract?.def ?? this.mission;
     if (!mDef) return;
     const eliminateTotal = mDef.enemies.filter((e) => !e.boss).length;
+    const wasDone = this.objectives.map((o) => o.done);
     let newlyCompletedMilestone = false;
     for (const o of this.objectives) {
       if (o.done) continue;
       const def = mDef.objectives.find((x) => x.id === o.id);
       const kind = def?.kind;
       if (kind === "eliminate") {
-        o.progress = Math.min(eliminateTotal, this.killed - (this.bossKilled ? 1 : 0));
+        o.progress = Math.min(eliminateTotal, this.coreKills);
         if (o.total > 0 && o.progress >= o.total) o.done = true;
       } else if (kind === "boss") {
         o.progress = this.bossKilled ? 1 : 0;
@@ -3329,12 +3406,322 @@ export class Game {
     if (newlyCompletedMilestone && (!mDef.practice || !!this.activeContract) && this.health > 0) {
       this.health = Math.min(this.maxHealth, this.health + 25);
     }
+    this.announceObjectiveFlips(wasDone);
     const nonExtract = this.objectives.filter((o) => o.id !== "extract" && o.id !== "travel");
     const doneNonExtract = nonExtract.filter((o) => o.done).length;
     if (!this.halfwayPlayed && nonExtract.length >= 2 && doneNonExtract >= Math.floor(nonExtract.length / 2)) {
       this.halfwayPlayed = true;
       if (mDef.onHalfway) this.queueDialogue(mDef.onHalfway);
     }
+  }
+
+  /* ---------------------------------------------------------------- *
+   * Mission direction: which objective the player is on, how far it is
+   * ---------------------------------------------------------------- */
+
+  /** Fired once per objective the moment it flips to done (toast + chirp). */
+  private announceObjectiveFlips(wasDone: boolean[]) {
+    let flipped: ObjectiveState | null = null;
+    for (let i = 0; i < this.objectives.length; i++) {
+      if (!wasDone[i] && this.objectives[i].done) flipped = this.objectives[i];
+    }
+    if (!flipped) return;
+    this.onObjectiveStageSecured(flipped);
+  }
+
+  private onObjectiveStageSecured(o: ObjectiveState) {
+    if (o.id === "extract" || o.id === "travel") return;
+    const mDef = this.activeContract?.def ?? this.mission;
+    const tally = objectiveTally(this.objectives);
+    this.activityToast = {
+      title: tally.allDone ? "OBJECTIVES COMPLETE" : `OBJECTIVE SECURED · ${tally.done}/${tally.total}`,
+      subtitle: tally.allDone ? "Exfiltrate — the extraction beacon is live" : o.label,
+      accent: tally.allDone ? "#34d399" : mDef?.accent ?? "#34d399",
+    };
+    this.activityToastTimer = tally.allDone ? 4.6 : 3.2;
+    this.sfx.interactDone();
+    this.directionDirty = true;
+  }
+
+  /** Keeps `stage` / `active` / `dist` / `hint` fresh so the HUD can point the player. */
+  private updateMissionDirection(dt: number) {
+    const mDef = this.activeContract?.def ?? this.mission;
+    if (!mDef) return;
+    const view = stageView(this.objectives.map((o) => o.done));
+    let changed = this.directionDirty;
+    this.directionDirty = false;
+    for (let i = 0; i < this.objectives.length; i++) {
+      const o = this.objectives[i];
+      o.stage = view[i].stage;
+      const def = mDef.objectives.find((x) => x.id === o.id);
+      o.hint = def && mDef.hints ? mDef.hints[def.id] : undefined;
+      const active = view[i].active;
+      if (o.active !== active) {
+        o.active = active;
+        changed = true;
+      }
+      const d = this.objectiveDistanceTo(o, mDef);
+      const prev = o.dist ?? null;
+      if (d === null ? prev !== null : prev === null || Math.abs(d - prev) >= 1) {
+        o.dist = d;
+        changed = true;
+      }
+    }
+    this.directionHudT += dt;
+    if (changed && this.directionHudT >= 0.35) {
+      this.directionHudT = 0;
+      this.emitHud();
+    }
+  }
+
+  private objectiveDistanceTo(o: ObjectiveState, mDef: MissionDef): number | null {
+    const p = this.rig?.root.position;
+    if (!p) return null;
+    const def = mDef.objectives.find((x) => x.id === o.id);
+    if (!def) return null;
+    const site = this.activeContract?.site ?? null;
+    let best = Infinity;
+    const consider = (x: number, z: number) => {
+      const d = Math.hypot(p.x - x, p.z - z);
+      if (d < best) best = d;
+    };
+    if (def.kind === "interact") {
+      for (const inst of this.interactables) {
+        if (!inst.done && inst.def.objId === o.id) consider(inst.pos.x, inst.pos.z);
+      }
+    } else if (def.kind === "destroy") {
+      for (const mesh of this.level?.destroyables ?? []) {
+        if (!mesh.visible) continue;
+        mesh.getWorldPosition(this.dirScratch);
+        consider(this.dirScratch.x, this.dirScratch.z);
+      }
+    } else if (def.kind === "boss") {
+      const b = this.bossEntity;
+      if (b && !b.isDead) consider(b.rig.root.position.x, b.rig.root.position.z);
+    } else if (def.kind === "eliminate") {
+      for (const e of this.enemies) {
+        if (e.isDead || this.reinforcements.has(e)) continue;
+        consider(e.rig.root.position.x, e.rig.root.position.z);
+      }
+    } else if (def.kind === "rescue") {
+      if (this.npc) consider(this.npc.x, this.npc.z);
+    } else if (def.kind === "reach" && def.at) {
+      const [tx, , tz] = site ? localToWorldMissionPos(site, def.at[0], 0, def.at[1]) : [def.at[0], 0, def.at[1]];
+      consider(tx, tz);
+    }
+    return best === Infinity ? null : Math.round(best);
+  }
+
+  /* ---------------------------------------------------------------- *
+   * Escalation ladder + reinforcement waves
+   * ---------------------------------------------------------------- */
+
+  private buildThreatHud(): ThreatHud | null {
+    const mDef = this.activeContract?.def ?? this.mission;
+    if (!mDef || mDef.practice || this.threatLevel === 0) return null;
+    return {
+      level: this.threatLevel,
+      label: THREAT_LABELS[this.threatLevel],
+      detail: threatDetail({
+        commsDown: this.threatCommsDown,
+        waveIn: this.threatWaveT > 0 ? this.threatWaveT : null,
+        budget: this.threatBudget,
+      }),
+      accent: THREAT_ACCENTS[this.threatLevel],
+      commsDown: this.threatCommsDown,
+      waveIn: this.threatWaveT > 0 ? Math.ceil(this.threatWaveT) : null,
+    };
+  }
+
+  private updateThreatLadder(dt: number) {
+    const mDef = this.activeContract?.def ?? this.mission;
+    if (!mDef || mDef.practice || !this.rig || this.rig.dead) return;
+    if (this.activeContract && this.activeContract.stage === "travel") return;
+    const roster = mDef.enemies.filter((e) => !e.boss).length;
+    if (roster === 0 || this.enemies.length === 0) return;
+    if (!this.threatSeeded) {
+      this.threatSeeded = true;
+      this.threatBudget = reinforcementBudget(roster);
+    }
+
+    // A live comms network (jammers / relays) runs the reinforcements hotter; killing it ends them.
+    const hasCommsTargets = mDef.objectives.some((o) => o.kind === "destroy");
+    const destroyObj = this.objectives.find((o) => o.id === "destroy");
+    if (hasCommsTargets && destroyObj?.done && !this.threatCommsDown) {
+      this.threatCommsDown = true;
+      this.threatWaveT = 0;
+      this.threatWaveSize = 0;
+      this.activityToast = {
+        title: "COMMS NETWORK DOWN",
+        subtitle: "Guard radios are dead — no further reinforcements will be dispatched",
+        accent: "#34d399",
+      };
+      this.activityToastTimer = 4.0;
+      this.queueDialogue([
+        { speaker: "Mara", text: "Their radio net just went flat. Nobody else is coming — finish this." },
+      ]);
+      this.emitHud();
+    }
+
+    const bossHurt = Boolean(this.bossEntity && !this.bossEntity.isDead && this.bossEntity.hp < this.bossEntity.maxHp);
+    const want = threatTargetLevel({
+      firstContact: this.firstContact,
+      coreKills: this.coreKills,
+      roster,
+      alerts: this.alerts,
+      bossHurt,
+      bossKilled: this.bossKilled,
+    });
+    if (want > this.threatLevel && want !== 0) {
+      this.threatLevel = want;
+      this.onThreatRaised(want);
+    }
+
+    const waveCeil = this.threatWaveT > 0 ? Math.ceil(this.threatWaveT) : -1;
+    if (waveCeil !== this.threatHudCeil) {
+      this.threatHudCeil = waveCeil;
+      this.directionDirty = true;
+    }
+
+    if (this.threatWaveT > 0 && !this.threatCommsDown && this.threatBudget > 0) {
+      this.threatWaveT = Math.max(0, this.threatWaveT - dt);
+      if (!this.threatWarned && this.threatWaveT <= 3.5) {
+        this.threatWarned = true;
+        this.warnReinforcements();
+      }
+      if (this.threatWaveT === 0) this.deployReinforcementWave();
+    } else if (this.threatWaveT > 0) {
+      this.threatWaveT = 0;
+      this.threatWaveSize = 0;
+    }
+  }
+
+  private onThreatRaised(level: 1 | 2 | 3) {
+    const labels = { 1: "CONTACT", 2: "SWEEP", 3: "LOCKDOWN" } as const;
+    const accents = { 1: "#fbbf24", 2: "#f59e0b", 3: "#ef4444" } as const;
+    const details = {
+      1: "Guards know something is wrong",
+      2: "Squads are sweeping the compound",
+      3: "Every unit is hunting you — expect reinforcements",
+    } as const;
+    this.activityToast = {
+      title: `ALERT LEVEL ${level} · ${labels[level]}`,
+      subtitle: details[level],
+      accent: accents[level],
+    };
+    this.activityToastTimer = 3.6;
+    if (level >= 2) this.scheduleReinforcementWave();
+    this.emitHud();
+  }
+
+  private scheduleReinforcementWave() {
+    if (this.threatCommsDown || this.threatBudget <= 0 || this.threatWaveT > 0) return;
+    const mDef = this.activeContract?.def ?? this.mission;
+    if (!mDef) return;
+    const jamming = mDef.objectives.some((o) => o.kind === "destroy") && !this.threatCommsDown;
+    this.threatWaveT = waveInterval(this.threatLevel, jamming);
+    this.threatWaveSize = waveSize(this.threatLevel, this.threatBudget);
+    this.threatWarned = false;
+    this.emitHud();
+  }
+
+  private warnReinforcements() {
+    const n = this.threatWaveSize;
+    this.activityToast = {
+      title: "REINFORCEMENTS INBOUND",
+      subtitle: `${n} hostiles closing on your position`,
+      accent: "#ef4444",
+    };
+    this.activityToastTimer = 3.0;
+    this.queueDialogue([{ speaker: "Guard Comms", text: `Backup rolling in — ${n} shooters, four mikes out.` }]);
+    this.emitHud();
+  }
+
+  private deployReinforcementWave() {
+    const host = this.combatHost;
+    const mDef = this.activeContract?.def ?? this.mission;
+    const p = this.rig?.root.position;
+    const parentGroup = this.contractGroup ?? this.missionRoot;
+    if (!host || !mDef || !p || !parentGroup) return;
+    this.threatWaveT = 0;
+    const live = this.enemies.filter((e) => !e.isDead).length;
+    if (live > 26) {
+      // compound is already saturated — try again in a few seconds
+      this.threatWaveT = 6;
+      this.threatWarned = false;
+      return;
+    }
+    const point = this.findReinforcementPoint(p);
+    if (!point) {
+      this.threatWaveT = 5;
+      this.threatWarned = false;
+      return;
+    }
+    const n = Math.max(1, this.threatWaveSize);
+    this.threatWaveSize = 0;
+    this.threatBudget = Math.max(0, this.threatBudget - n);
+    const heavyAllowed = this.threatLevel >= 3 && mDef.id >= 4;
+    const seq = this.missionSeq;
+    for (let i = 0; i < n; i++) {
+      const ang = (i / n) * Math.PI * 2 + Math.random() * 0.6;
+      const r = 1.5 + i * 0.8;
+      const sx = point.x + Math.cos(ang) * r;
+      const sz = point.z + Math.sin(ang) * r;
+      const sy = this.level ? this.level.groundHeightAt(sx, sz, point.y + 2) : point.y;
+      const yawDeg = Math.round(THREE.MathUtils.radToDeg(Math.atan2(p.x - sx, p.z - sz)));
+      const role: "guard" | "heavy" = heavyAllowed && i === 0 ? "heavy" : "guard";
+      const guard = new Enemy(host, { x: sx, y: sy, z: sz, mode: "advance", role, yawDeg }, mDef);
+      this.reinforcements.add(guard);
+      void guard.build(parentGroup, mDef.tint, 0.95 + Math.random() * 0.1).then(() => {
+        if (this.disposed || seq !== this.missionSeq) return;
+        this.enemyHits.push(guard.hitbox);
+        this.enemies.push(guard);
+        if (this.rig && !this.rig.dead) guard.alertFrom(this.rig.root.position, 0.05, 1.0);
+      });
+    }
+    const dir = compassFromDelta(point.x - p.x, point.z - p.z);
+    this.activityToast = {
+      title: "REINFORCEMENTS ON SITE",
+      subtitle: `${n} hostiles pushing in from the ${dir}`,
+      accent: "#ef4444",
+    };
+    this.activityToastTimer = 3.2;
+    this.queueDialogue([{ speaker: "Guard Comms", text: `Squad on site, ${dir} side. Close the net on the intruder.` }]);
+    this.emitHud();
+  }
+
+  /** Picks open ground 24–38 m out, on the player's level, so a squad can walk in from the edge. */
+  private findReinforcementPoint(p: THREE.Vector3): THREE.Vector3 | null {
+    const level = this.level;
+    if (!level) return null;
+    let best: THREE.Vector3 | null = null;
+    let bestScore = -Infinity;
+    for (let i = 0; i < 22; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const r = 24 + Math.random() * 14;
+      const x = p.x + Math.cos(ang) * r;
+      const z = p.z + Math.sin(ang) * r;
+      const y = level.groundHeightAt(x, z, p.y + 6);
+      if (Math.abs(y - p.y) > 5) continue;
+      if (this.pointBlocked(x, y, z, 0.6)) continue;
+      const score = 32 - Math.abs(r - 30) - Math.abs(y - p.y) * 1.5;
+      if (score > bestScore) {
+        bestScore = score;
+        best = new THREE.Vector3(x, y, z);
+      }
+    }
+    return best;
+  }
+
+  private pointBlocked(x: number, y: number, z: number, pad: number): boolean {
+    const aabbs = this.level?.aabbs ?? [];
+    for (const b of aabbs) {
+      if (x < b.min.x - pad || x > b.max.x + pad) continue;
+      if (z < b.min.z - pad || z > b.max.z + pad) continue;
+      if (y + 0.4 < b.min.y || y + 1.7 > b.max.y) continue;
+      return true;
+    }
+    return false;
   }
 
   private checkAllNonExtractDone() {
@@ -3426,6 +3813,7 @@ export class Game {
           this.objectiveDialoguePlayed = true;
           if (mDef.onObjective) this.queueDialogue(mDef.onObjective);
         }
+        this.onObjectiveStageSecured(o);
         this.emitHud();
       }
     }
@@ -3471,6 +3859,7 @@ export class Game {
   }
 
   private clearActiveContractEntities() {
+    this.reinforcements.clear();
     for (const [mesh] of this.destroyableHp) {
       if (!mesh.visible) {
         mesh.visible = true;
@@ -3544,6 +3933,18 @@ export class Game {
     this.rescued = false;
     this.objectiveDialoguePlayed = false;
     this.halfwayPlayed = false;
+    this.threatLevel = 0;
+    this.threatBudget = 0;
+    this.threatWaveT = 0;
+    this.threatWaveSize = 0;
+    this.threatWarned = false;
+    this.threatCommsDown = false;
+    this.threatSeeded = false;
+    this.threatHudCeil = -1;
+    this.coreKills = 0;
+    this.reinforcements.clear();
+    this.directionHudT = 0;
+    this.directionDirty = true;
     this.dialogueQueue = [];
     this.dialogue = null;
 
@@ -3648,6 +4049,7 @@ export class Game {
       throwGrenade: (from, to) => (this.grenades ? this.grenades.throwAt(from, to) : false),
       mission: def,
     };
+    this.combatHost = host;
 
     // Build localized Recast NavMesh + JoltPhysics around the active open-world compound
     if (typeof window !== "undefined") {
@@ -5653,6 +6055,8 @@ export class Game {
       this.updateInteractables(dt);
       this.checkProximityObjectives(dt);
       this.updateObjectives();
+      this.updateMissionDirection(dt);
+      this.updateThreatLadder(dt);
       // Out-of-combat triage regeneration up to 45% max HP after 6.5s clean break
       const inActiveFight = this.enemies.some(
         (e) => !e.isDead && e.state === "attack" && e.rig.root.position.distanceToSquared(rig.root.position) < 24 * 24,
@@ -8474,6 +8878,9 @@ export class Game {
       }
     }
     const hasOpenWorldReturn = (!isOpenWorld && this.openWorldReturnSpot !== null) || (isOpenWorld && this.phase === "complete");
+    const threatHud = this.buildThreatHud();
+    const stageTally = objectiveTally(this.objectives);
+    const stageLabel = stageTally.total > 1 ? `${stageTally.done} / ${stageTally.total}` : null;
     const hudMission = this.activeContract
       ? {
           id: this.activeContract.def.id,
@@ -8482,9 +8889,20 @@ export class Game {
           location: this.activeContract.site.districtLabel,
           timeOfDay: timeOfDayLabel,
           accent: this.activeContract.def.accent,
+          threat: threatHud,
+          stageLabel,
         }
       : mission
-        ? { id: mission.id, codename: mission.codename, name: mission.name, location: mission.location, timeOfDay: mission.timeOfDay, accent: mission.accent }
+        ? {
+            id: mission.id,
+            codename: mission.codename,
+            name: mission.name,
+            location: mission.location,
+            timeOfDay: mission.timeOfDay,
+            accent: mission.accent,
+            threat: threatHud,
+            stageLabel,
+          }
         : null;
     this.onHud({
       loading: this.phase === "loading",

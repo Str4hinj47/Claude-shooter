@@ -1,0 +1,162 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Mission direction probe</title>
+    <style>
+      html, body { margin: 0; background: #0a0d12; color: #e5e7eb; font: 12px/1.45 ui-monospace, monospace; }
+      #wrap { padding: 18px 22px; max-width: 900px; }
+      h1 { font-size: 13px; letter-spacing: .22em; text-transform: uppercase; color: #7dd3fc; margin: 0 0 4px; }
+      .sub { color: #8b93a3; margin-bottom: 14px; }
+      .row { display: flex; gap: 8px; padding: 3px 0; border-bottom: 1px solid rgba(255,255,255,.05); }
+      .ok { color: #34d399; }
+      .bad { color: #f87171; }
+      .name { flex: 0 0 42%; }
+      .val { flex: 1; color: #9aa3b2; }
+      #sum { margin-top: 14px; padding: 8px 10px; border-left: 3px solid #34d399; background: #0f141c; font-weight: 700; letter-spacing: .1em; }
+      #sum.bad { border-left-color: #f87171; }
+    </style>
+  </head>
+  <body>
+    <div id="wrap">
+      <h1>Mission direction · pure-function probe</h1>
+      <div class="sub">objective staging · escalation ladder · reinforcement cadence · compass</div>
+      <div id="rows"></div>
+      <div id="sum">running…</div>
+    </div>
+    <script type="importmap">
+      { "imports": { "three": "/node_modules/three/build/three.module.js", "three/addons/": "/node_modules/three/examples/jsm/" } }
+    </script>
+    <script type="module">
+      import {
+        compassFromDelta,
+        distanceLabel,
+        nextActiveIndex,
+        objectiveTally,
+        reinforcementBudget,
+        stageView,
+        threatDetail,
+        threatTargetLevel,
+        THREAT_LABELS,
+        waveInterval,
+        waveSize,
+      } from "/src/game/missionDirection.ts";
+      import { MISSIONS } from "/src/game/story.ts";
+
+      const rows = [];
+      let failures = 0;
+      const eq = (name, got, want) => {
+        const ok = JSON.stringify(got) === JSON.stringify(want);
+        if (!ok) failures++;
+        rows.push({ name, ok, got, want });
+      };
+
+      /* ---- staging ---- */
+      eq("nextActiveIndex: nothing done", nextActiveIndex([false, false, false]), 0);
+      eq("nextActiveIndex: first two done", nextActiveIndex([true, true, false, false]), 2);
+      eq("nextActiveIndex: all done", nextActiveIndex([true, true]), -1);
+      eq("nextActiveIndex: empty", nextActiveIndex([]), -1);
+      eq("stageView: consecutive", stageView([true, false, false]), [
+        { stage: 1, active: false },
+        { stage: 2, active: true },
+        { stage: 3, active: false },
+      ]);
+      eq("stageView: out-of-order clear keeps spotlight on first open", stageView([false, true, false]), [
+        { stage: 1, active: true },
+        { stage: 2, active: false },
+        { stage: 3, active: false },
+      ]);
+      eq(
+        "objectiveTally: ignores extract/travel",
+        objectiveTally([
+          { id: "travel", done: true },
+          { id: "files", done: true },
+          { id: "scrub", done: false },
+          { id: "extract", done: false },
+        ]),
+        { done: 1, total: 2, allDone: false },
+      );
+      eq(
+        "objectiveTally: all done",
+        objectiveTally([{ id: "files", done: true }, { id: "extract", done: false }]),
+        { done: 1, total: 1, allDone: true },
+      );
+
+      /* ---- ladder ---- */
+      const calm = { firstContact: false, coreKills: 0, roster: 11, alerts: 0, bossHurt: false, bossKilled: false };
+      eq("ladder: calm", threatTargetLevel(calm), 0);
+      eq("ladder: first contact", threatTargetLevel({ ...calm, firstContact: true }), 1);
+      eq("ladder: one kill is contact", threatTargetLevel({ ...calm, coreKills: 1 }), 1);
+      eq("ladder: 34% is sweep", threatTargetLevel({ ...calm, coreKills: 4 }), 2);
+      eq("ladder: two alerts is sweep", threatTargetLevel({ ...calm, alerts: 2 }), 2);
+      eq("ladder: 60% is lockdown", threatTargetLevel({ ...calm, coreKills: 7 }), 3);
+      eq("ladder: wounded boss is lockdown", threatTargetLevel({ ...calm, coreKills: 4, bossHurt: true }), 3);
+      eq("ladder: boss killed is lockdown", threatTargetLevel({ ...calm, bossKilled: true }), 3);
+      eq("ladder: zero roster is safe", threatTargetLevel({ ...calm, roster: 0, coreKills: 0 }), 0);
+
+      /* ---- budget / cadence ---- */
+      eq("budget: M1 roster 11", reinforcementBudget(11), 4);
+      eq("budget: M6 roster 25", reinforcementBudget(25), 8);
+      eq("budget: floor of 2", reinforcementBudget(3), 2);
+      eq("budget: cap of 8", reinforcementBudget(40), 8);
+      eq("wave: sweep, no jammer", waveInterval(2, false), 30);
+      eq("wave: sweep, jammer live", waveInterval(2, true), 22.5);
+      eq("wave: lockdown", waveInterval(3, false), 20);
+      eq("wave size: sweep", waveSize(2, 6), 2);
+      eq("wave size: lockdown", waveSize(3, 6), 3);
+      eq("wave size: capped by budget", waveSize(3, 1), 1);
+      eq("wave size: empty budget", waveSize(2, 0), 0);
+
+      /* ---- HUD copy ---- */
+      eq("labels", [THREAT_LABELS[1], THREAT_LABELS[2], THREAT_LABELS[3]], ["CONTACT", "SWEEP", "LOCKDOWN"]);
+      eq("detail: inbound", threatDetail({ commsDown: false, waveIn: 12.4, budget: 4 }), "Reinforcements inbound · 13s");
+      eq("detail: reserve", threatDetail({ commsDown: false, waveIn: null, budget: 4 }), "4 more held in reserve");
+      eq("detail: comms down wins", threatDetail({ commsDown: true, waveIn: 4, budget: 4 }), "Comms network down · no reinforcements");
+      eq("detail: exhausted", threatDetail({ commsDown: false, waveIn: null, budget: 0 }), "No reinforcements left");
+
+      /* ---- compass / distance ---- */
+      eq("compass north", compassFromDelta(0, 1), "north");
+      eq("compass south", compassFromDelta(0, -1), "south");
+      eq("compass east", compassFromDelta(1, 0), "east");
+      eq("compass west", compassFromDelta(-1, 0), "west");
+      eq("distance label", [distanceLabel(12.6), distanceLabel(null), distanceLabel(-3)], ["13m", "", "0m"]);
+
+      /* ---- every shipped mission is direction-complete ---- */
+      for (const m of MISSIONS) {
+        if (m.practice) continue;
+        const ids = m.objectives.map((o) => o.id);
+        const hintIds = Object.keys(m.hints ?? {});
+        const missing = ids.filter((id) => !hintIds.includes(id));
+        eq(`M${m.id} intel hints cover objectives`, missing, []);
+        const stray = hintIds.filter((id) => !ids.includes(id));
+        eq(`M${m.id} no orphan hints`, stray, []);
+        eq(`M${m.id} extract is last`, ids[ids.length - 1] === "extract", true);
+        const destroy = m.objectives.find((o) => o.kind === "destroy");
+        if (destroy) {
+          eq(`M${m.id} destroy count matches props`, [destroy.count ?? 0, (m.destroyables ?? []).length], [
+            (m.destroyables ?? []).length,
+            (m.destroyables ?? []).length,
+          ]);
+        }
+        const boss = m.objectives.find((o) => o.kind === "boss");
+        if (boss) eq(`M${m.id} has a boss spawn`, m.enemies.some((e) => e.boss), true);
+        if (!boss) eq(`M${m.id} no boss objective without a boss`, m.enemies.some((e) => e.boss), false);
+      }
+
+      const out = document.getElementById("rows");
+      for (const r of rows) {
+        const d = document.createElement("div");
+        d.className = "row";
+        const mark = r.ok ? "✔" : "✘";
+        const detail = r.ok ? `${JSON.stringify(r.got)}` : `got ${JSON.stringify(r.got)} · want ${JSON.stringify(r.want)}`;
+        d.innerHTML = `<span class="${r.ok ? "ok" : "bad"}">${mark}</span><span class="name">${r.name}</span><span class="val">${detail}</span>`;
+        out.appendChild(d);
+      }
+      const sum = document.getElementById("sum");
+      sum.textContent = failures === 0 ? `PASS · ${rows.length} checks` : `FAIL · ${failures} of ${rows.length} checks`;
+      sum.className = failures === 0 ? "" : "bad";
+      window.__probe = { checks: rows.length, failures, rows };
+      window.__ready = true;
+    </script>
+  </body>
+</html>

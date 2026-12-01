@@ -35,6 +35,7 @@ import {
   type StoryChapterDef,
 } from "../game/story";
 import { SURVEILLANCE_CONTRACTS } from "../game/city/ContractSurveillance";
+import { reinforcementBudget } from "../game/missionDirection";
 import { characterPreview, getSuitPreset, SUIT_PRESETS, type CharacterDef } from "../game/characters";
 import { CarPreview3D } from "./CarPreview3D";
 import { WeaponOutlineSvg } from "./WeaponOutlineSvg";
@@ -865,7 +866,17 @@ export function MenuShell({
                     </div>
                     <div className="border border-white/10 bg-black/35 p-2.5">
                       <div className="text-[#8a909e]">HOSTILES</div>
-                      <div className="mt-0.5 font-bold text-[#ff3b30]">{activeMissionDef.enemies.length} ARMED</div>
+                      <div className="mt-0.5 font-bold text-[#ff3b30]">
+                        {activeMissionDef.enemies.filter((e) => !e.boss).length} ARMED
+                      </div>
+                      <div className="mt-0.5 font-mono text-[9px] text-[#8a909e]">
+                        {(() => {
+                          const roster = activeMissionDef.enemies.filter((e) => !e.boss).length;
+                          if (roster === 0) return "RANGE · NO HOSTILES";
+                          const net = activeMissionDef.objectives.some((o) => o.kind === "destroy");
+                          return `UP TO +${reinforcementBudget(roster)} REINFORCEMENTS${net ? " · CUT THE COMMS NET" : ""}`;
+                        })()}
+                      </div>
                     </div>
                     <div className="border border-white/10 bg-black/35 p-2.5">
                       <div className="text-[#8a909e]">WINDOW</div>
@@ -895,17 +906,29 @@ export function MenuShell({
                       <div className="mb-2 font-mono text-[10px] font-bold uppercase tracking-[0.26em] text-[#8a909e]">
                         OBJECTIVES
                       </div>
-                      <ul className="space-y-1.5">
-                        {activeMissionDef.objectives.map((o) => (
-                          <li key={o.id} className="flex items-center gap-2 text-xs text-[#f2efe9]">
-                            <Target className="size-3.5 shrink-0 text-[#ff3b30]" />
-                            <span className="truncate">{o.label}</span>
-                            {o.count !== undefined && (
-                              <span className="ml-auto font-mono text-[10px] text-[#8a909e]">×{o.count}</span>
-                            )}
+                      <ol className="space-y-2">
+                        {activeMissionDef.objectives.map((o, i) => (
+                          <li key={o.id} className="flex items-start gap-2 text-xs text-[#f2efe9]">
+                            <span className="mt-px flex h-4 w-4 shrink-0 items-center justify-center border border-[#ff3b30]/55 bg-[#ff3b30]/10 font-mono text-[9px] font-bold text-[#ff8a80]">
+                              {i + 1}
+                            </span>
+                            <span className="min-w-0 flex-1">
+                              <span className="flex items-center gap-2">
+                                <Target className="size-3 shrink-0 text-[#ff3b30]" />
+                                <span className="leading-snug">{o.label}</span>
+                                {o.count !== undefined && (
+                                  <span className="ml-auto shrink-0 font-mono text-[10px] text-[#8a909e]">×{o.count}</span>
+                                )}
+                              </span>
+                              {activeMissionDef.hints?.[o.id] && (
+                                <span className="mt-0.5 block pl-5 font-mono text-[9px] leading-snug text-[#8a909e]">
+                                  {activeMissionDef.hints[o.id]}
+                                </span>
+                              )}
+                            </span>
                           </li>
                         ))}
-                      </ul>
+                      </ol>
                     </div>
 
                     <div className="border border-white/10 bg-black/35 p-4 space-y-3">

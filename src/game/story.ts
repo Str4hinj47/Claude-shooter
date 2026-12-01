@@ -158,6 +158,8 @@ export interface MissionDef {
   onHalfway?: DialogueLine[];
   onObjective?: DialogueLine[];
   onExtraction?: DialogueLine[];
+  /** authored "where to look" line per objective id, surfaced under the active HUD objective */
+  hints?: Record<string, string>;
   /** practice range: no enemies, free play */
   practice?: boolean;
   /** night mission: guard flashlights + illuminated streetlamps */
@@ -260,6 +262,11 @@ export const MISSIONS: MissionDef[] = [
     ],
     spawn: [-6.2, 41.0, 198],
     extraction: [0, 44, 4],
+    hints: {
+      files: "Two couriers hold the cases — the west storefront and the east shop across the square.",
+      scrub: "Archive terminal is in the north-east barn, behind the market stalls.",
+      extract: "Village road, south of the square — back the way you came in.",
+    },
     intro: [
       { speaker: "Mara", text: "Dawn in Highland Village. Sterling thinks we're just burying his bribes — check who's on the other end of those ledgers.", audioUrl: "/audio/story/mara_m1_intro.mp3" },
       { speaker: "Voss", text: "I'm in. Keep it brief.", audioUrl: "/audio/story/voss_m1_intro.mp3" },
@@ -340,6 +347,12 @@ export const MISSIONS: MissionDef[] = [
       [-16, -8],
       [0, -34],
     ],
+    hints: {
+      diamond: "Blood Star sits in the west site office, below the unfinished deck.",
+      scrub: "Warehouse ledger terminal east, tower core terminal on the north side.",
+      destroy: "Three jammers feed the guard radio net — cut all three and the reinforcements stop.",
+      extract: "South construction gate.",
+    },
     intro: [
       { speaker: "Mara", text: "Ren's bridge log didn't lie — Countess Vane's Blood Star Diamond is locked in the west site office, and its facet holds our cipher.", audioUrl: "/audio/story/mara_m2_intro1.mp3" },
       { speaker: "Mara", text: "Lift the diamond, scrub both accounting terminals, and smash those three relay jammers.", audioUrl: "/audio/story/mara_m2_intro2.mp3" },
@@ -436,6 +449,12 @@ export const MISSIONS: MissionDef[] = [
     ],
     spawn: [0, 46, 180],
     extraction: [0, 46, 4],
+    hints: {
+      files: "Drive cases are staged either side of the avenue display floor, north of the courtyard.",
+      scrub: "Quantum mainframe is in the north-east office, past the server aisle.",
+      boss: "Kroll holds the inner courtyard under sniper cover — use the shop connectors.",
+      extract: "South street, past the floodlit barricade.",
+    },
     intro: [
       { speaker: "Mara", text: "Downtown Westgate, midnight. With Ren's port gone and Kaine silenced, Kroll's NVG detail is sweeping the avenue with rooftop snipers.", audioUrl: "/audio/story/mara_m3_intro1.mp3" },
       { speaker: "Mara", text: "Pull Mercer's two drive cases, scrub Kroll's mainframe in the north-east office, and put Kroll down for good.", audioUrl: "/audio/story/mara_m3_intro2.mp3" },
@@ -534,6 +553,13 @@ export const MISSIONS: MissionDef[] = [
       [10, -10],
       [-10, -8],
     ],
+    hints: {
+      relic: "Thorne's bullion is in the east dock office, top of the container stack.",
+      scrub: "Dock office terminal east, ship's bridge terminal up the deck ramp.",
+      destroy: "Four contraband crates are stacked in the container alleys — two per side.",
+      boss: "Ren holds the ship's bridge, and the deck ramp is watched.",
+      extract: "Extraction boat waits on the south pier.",
+    },
     intro: [
       { speaker: "Mara", text: "Westgate Docks, dark and quiet thanks to Bell's disappearance. Thorne's gold is in the east office, and Ren's holding the ship's bridge.", audioUrl: "/audio/story/mara_m4_intro1.mp3" },
       { speaker: "Mara", text: "Recover the gold, torch the four contraband crates, wipe both manifest terminals, and sink Commander Ren.", audioUrl: "/audio/story/mara_m4_intro2.mp3" },
@@ -626,6 +652,12 @@ export const MISSIONS: MissionDef[] = [
     spawn: [0, 44, 180],
     ally: [-4, 42],
     extraction: [0, -43, 4],
+    hints: {
+      scrub: "Three blackmail terminals: west wing, east wing, then the lobby server.",
+      files: "Bearer bonds case is in the lobby vault, south-west of the atrium.",
+      boss: "Sorin is in the atrium with two heavies — Brick is holding the perimeter.",
+      extract: "North tower helipad, through the lobby and up the north ramp.",
+    },
     intro: [
       { speaker: "Brick", text: "Brick here. Lobby breach is open, Voss. Take the upper servers, I've got the perimeter.", audioUrl: "/audio/story/brick_m5_breach.mp3" },
     ],
@@ -743,6 +775,13 @@ export const MISSIONS: MissionDef[] = [
       [-14, -14],
       [14, -14],
     ],
+    hints: {
+      diamond: "The East Vault is in the citadel's north-east wing.",
+      scrub: "Servers: west armory, east comms archive, then the inner vault mainframe.",
+      destroy: "Four relay nodes keep the Praetorian net alive — cut them and the reinforcements stop.",
+      boss: "Kovac is dug in north of the inner citadel, with mortar support on call.",
+      extract: "North citadel helipad.",
+    },
     intro: [
       { speaker: "Voss", text: "Ironridge Citadel. Twenty-six Praetorians, three blackmail servers, and the Sovereign Diamond at the top.", audioUrl: "/audio/story/voss_m6_intro.mp3" },
       { speaker: "Mara", text: "Everything we tracked from Sterling's village ends here. Wipe the bunkers, cut the four relays, rob the East Vault, and drop Kovač.", audioUrl: "/audio/story/mara_m6_intro.mp3" },
