@@ -189,6 +189,8 @@ export interface AttachGlbOptions {
   yawOffset?: number;
   castShadow?: boolean;
   receiveShadow?: boolean;
+  /** Load even on profiles that drop decorative house GLBs (the asset is the site's only geometry). */
+  hero?: boolean;
   /** Optional callback once loaded (e.g. hide procedural placeholder group). */
   onAttached?: (wrapper: THREE.Group) => void;
 }
@@ -226,7 +228,9 @@ export function attachGlbToGroup(
     return;
   }
   if (typeof window === "undefined") return;
-  if (opts.fitFootprint && !getLauncherProfile().maxHouseGlbs) return;
+  // Low-VRAM profiles drop the decorative house GLBs. A hero building is the site's only
+  // geometry, so it must load in every profile — the caller marks it `hero`.
+  if (opts.fitFootprint && !opts.hero && !getLauncherProfile().maxHouseGlbs) return;
   void loadCityGlb(filename).then((raw) => {
     if (!raw) return;
     const fitted = opts.fitFootprint

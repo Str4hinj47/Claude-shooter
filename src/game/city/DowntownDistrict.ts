@@ -18,6 +18,7 @@ import {
   type FacadeStyle,
 } from "./CityBuildingKit";
 import { buildGrammarFacadeShell } from "./FacadeGrammar";
+import { authoredSiteFor, buildAuthoredSite, authoredSiteClearRadius } from "./AuthoredBuildings";
 
 interface SkyscraperSpec {
   id: string;
@@ -721,7 +722,7 @@ function buildParkingDeck(chunk: CityChunk, groundY: number, heightSystem: World
 }
 
 /** Walkable Service Alley between twin riverfront commercial blocks */
-function buildRiverfrontAlleyBlock(chunk: CityChunk, groundY: number): void {
+function buildRiverfrontAlleyBlock(chunk: CityChunk, groundY: number, roads?: RoadNetwork): void {
   const dumpsterMat = materialFor(0x265c3a, { roughness: 0.72, metalness: 0.35, family: "metal", seed: 325 });
   const hvacMat = materialFor(0x7b828a, { roughness: 0.55, metalness: 0.6, family: "metal", seed: 326 });
   const neonMat = registerNightGlowMaterial(
@@ -752,23 +753,30 @@ function buildRiverfrontAlleyBlock(chunk: CityChunk, groundY: number): void {
     storefront: true,
     maxFloors: 10,
   });
-  addHiddenColliderBox(chunk, 384, groundY, 44, 22, 34, 32, 0, "concrete");
-  buildGrammarFacadeShell(chunk.nearGroup, {
-    x: 384,
-    yBase: groundY,
-    z: 44,
-    w: 22,
-    h: 34,
-    d: 32,
-    style: "concrete_mod",
-    kindOverride: "louver",
-    storefront: true,
-    maxFloors: 8,
-  });
   addRooftopDetails(chunk.nearGroup, 342, groundY + 42, 44, 22, 32, 0, { waterTower: true });
-  addRooftopDetails(chunk.nearGroup, 384, groundY + 34, 44, 22, 32, 0, { waterTower: false });
   addLodBox(chunk, 342, groundY, 44, 22, 42, 32, 0x7e4237);
-  addLodBox(chunk, 384, groundY, 44, 22, 34, 32, 0x858a91);
+  // East flank of the alley: the authored foundry stands here instead of a procedural shell. Its
+  // frontage faces the alley (-X), which is why the yaw is fixed rather than taken from the roads.
+  const foundry = authoredSiteFor("riverfront_foundry");
+  if (foundry) {
+    buildAuthoredSite(chunk, foundry, groundY, roads);
+  } else {
+    addHiddenColliderBox(chunk, 384, groundY, 44, 22, 34, 32, 0, "concrete");
+    buildGrammarFacadeShell(chunk.nearGroup, {
+      x: 384,
+      yBase: groundY,
+      z: 44,
+      w: 22,
+      h: 34,
+      d: 32,
+      style: "concrete_mod",
+      kindOverride: "louver",
+      storefront: true,
+      maxFloors: 8,
+    });
+    addRooftopDetails(chunk.nearGroup, 384, groundY + 34, 44, 22, 32, 0, { waterTower: false });
+    addLodBox(chunk, 384, groundY, 44, 22, 34, 32, 0x858a91);
+  }
 
   // Alley props: dumpsters, AC units, wall-mounted steel fire escape landings & stairs, glowing neon sign
   addSolidBox(chunk, 355.5, groundY, 34, 2.2, 1.4, 3.2, dumpsterMat, 0, "metal");
@@ -793,13 +801,16 @@ export function registerDowntownDistrict(
   worldMin = -1200,
   chunkSize = 160,
 ): void {
-  // 1. Register Downtown Skyscrapers (road/viaduct-cleared)
+  // 1. Register Downtown Skyscrapers (road/viaduct-cleared). A tower id that has an authored
+  //    building assigned to it stands that asset on the site instead of the procedural shell.
   for (const tower of DOWNTOWN_TOWERS) {
-    const clearR = Math.hypot(tower.w, tower.d) * 0.5 + 2.0;
+    const authored = authoredSiteFor(tower.id);
+    const clearR = authored ? authoredSiteClearRadius(authored) : Math.hypot(tower.w, tower.d) * 0.5 + 2.0;
     if (!isFootprintClearOfRoads(roads, tower.x, tower.z, clearR)) continue;
     dispatcher.registerAtPoint(tower.x, tower.z, worldMin, chunkSize, (chunk, terrainAt) => {
       const gy = terrainAt(tower.x, tower.z);
-      buildSkyscraper(chunk, tower, gy);
+      if (authored) buildAuthoredSite(chunk, authored, gy, roads);
+      else buildSkyscraper(chunk, tower, gy);
     });
   }
 
@@ -810,12 +821,18 @@ export function registerDowntownDistrict(
 
   // 3. City Hall & Courthouse
   dispatcher.registerAtPoint(158, -162, worldMin, chunkSize, (chunk, terrainAt) => {
-    buildCityHall(chunk, terrainAt(158, -162));
+    const gy = terrainAt(158, -162);
+    const authored = authoredSiteFor("city_hall");
+    if (authored) buildAuthoredSite(chunk, authored, gy, roads);
+    else buildCityHall(chunk, gy);
   });
 
   // 4. Union Depository / Reserve Bank
   dispatcher.registerAtPoint(132, -252, worldMin, chunkSize, (chunk, terrainAt) => {
-    buildUnionDepository(chunk, terrainAt(132, -252));
+    const gy = terrainAt(132, -252);
+    const authored = authoredSiteFor("union_depository");
+    if (authored) buildAuthoredSite(chunk, authored, gy, roads);
+    else buildUnionDepository(chunk, gy);
   });
 
   // 5. Police HQ & Impound Yard
@@ -825,7 +842,10 @@ export function registerDowntownDistrict(
 
   // 6. Downtown Fire Station #1
   dispatcher.registerAtPoint(132, 128, worldMin, chunkSize, (chunk, terrainAt) => {
-    buildFireStation(chunk, terrainAt(132, 128));
+    const gy = terrainAt(132, 128);
+    const authored = authoredSiteFor("fire_station");
+    if (authored) buildAuthoredSite(chunk, authored, gy, roads);
+    else buildFireStation(chunk, gy);
   });
 
   // 6. Walkable 3-Level Parking Deck
@@ -835,7 +855,7 @@ export function registerDowntownDistrict(
 
   // 7. Riverside Corporate & Walkable Alley
   dispatcher.registerAtPoint(362, 44, worldMin, chunkSize, (chunk, terrainAt) => {
-    buildRiverfrontAlleyBlock(chunk, terrainAt(362, 44));
+    buildRiverfrontAlleyBlock(chunk, terrainAt(362, 44), roads);
   });
 }
 

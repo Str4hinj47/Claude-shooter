@@ -1,0 +1,300 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Authored downtown sites probe</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #0a0d12; overflow: hidden; }
+      #tag { position: fixed; left: 8px; top: 8px; color: #cbd5e1; font: 12px ui-monospace, monospace; z-index: 10; white-space: pre; }
+    </style>
+  </head>
+  <body>
+    <div id="tag">building…</div>
+    <script type="importmap">
+      { "imports": { "three": "/node_modules/three/build/three.module.js", "three/addons/": "/node_modules/three/examples/jsm/" } }
+    </script>
+    <script type="module">
+      import * as THREE from "three";
+      import { RoadNetwork } from "/src/game/city/RoadNetwork.ts";
+      import { populateWestgateRoads } from "/src/game/city/WestgateRoads.ts";
+      import { WorldHeightSystem } from "/src/game/city/HeightSystem.ts";
+      import { CityChunkDispatcher, setCityLightingDarkness } from "/src/game/city/CityBuildingKit.ts";
+      import { registerDowntownDistrict } from "/src/game/city/DowntownDistrict.ts";
+      import { AUTHORED_SITES, AUTHORED_BUILDINGS, facingYawForSite } from "/src/game/city/AuthoredBuildings.ts";
+      import { saveLauncherPreset, getLauncherProfile } from "/src/game/launcherConfig.ts";
+
+      const q = new URLSearchParams(location.search);
+      const focus = q.get("site") ?? null;
+      const view = q.get("view") ?? "street"; // street | aerial
+      const night = q.get("night") === "1";
+      const camOverride = q.get("cam") ? new THREE.Vector3(...q.get("cam").split(",").map(Number)) : null;
+      const lookOverride = q.get("look") ? new THREE.Vector3(...q.get("look").split(",").map(Number)) : null;
+      const distOverride = q.get("dist") ? Number(q.get("dist")) : null;
+      const eyeOverride = q.get("eye") ? Number(q.get("eye")) : null;
+
+      const renderer = new THREE.WebGLRenderer({ antialias: true });
+      renderer.setSize(innerWidth, innerHeight);
+      renderer.setPixelRatio(1);
+      renderer.shadowMap.enabled = true;
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 0.95;
+      document.body.appendChild(renderer.domElement);
+
+      const scene = new THREE.Scene();
+      scene.background = new THREE.Color(0x8ea8c6);
+      scene.fog = new THREE.Fog(0x8ea8c6, 320, 900);
+
+      const camera = new THREE.PerspectiveCamera(52, innerWidth / innerHeight, 0.1, 2000);
+
+      const sun = new THREE.DirectionalLight(0xfff2dc, 2.4);
+      sun.position.set(-180, 260, 160);
+      sun.castShadow = true;
+      sun.shadow.mapSize.set(2048, 2048);
+      sun.shadow.camera.left = -420;
+      sun.shadow.camera.right = 420;
+      sun.shadow.camera.top = 420;
+      sun.shadow.camera.bottom = -420;
+      sun.shadow.bias = -0.0006;
+      sun.shadow.normalBias = 0.05;
+      scene.add(sun);
+      scene.add(new THREE.HemisphereLight(0xcfe2f5, 0x4b4740, 1.15));
+
+      // a cheap sky environment so the curtain-wall glass has something to reflect (the game gets
+      // this from its own sky capture; without it every glazed bay renders black)
+      {
+        const c = document.createElement("canvas");
+        c.width = 64;
+        c.height = 32;
+        const g = c.getContext("2d");
+        const grad = g.createLinearGradient(0, 0, 0, 32);
+        grad.addColorStop(0, "#4b7fb5");
+        grad.addColorStop(0.55, "#a8c4dc");
+        grad.addColorStop(0.62, "#6f7d88");
+        grad.addColorStop(1, "#3a4149");
+        g.fillStyle = grad;
+        g.fillRect(0, 0, 64, 32);
+        const tex = new THREE.CanvasTexture(c);
+        tex.mapping = THREE.EquirectangularReflectionMapping;
+        tex.colorSpace = THREE.SRGBColorSpace;
+        const pmrem = new THREE.PMREMGenerator(renderer);
+        scene.environment = pmrem.fromEquirectangular(tex).texture;
+        scene.environmentIntensity = 0.9;
+      }
+
+      const ground = new THREE.Mesh(
+        new THREE.PlaneGeometry(2400, 2400),
+        new THREE.MeshStandardMaterial({ color: 0x5f6468, roughness: 0.95 }),
+      );
+      ground.rotation.x = -Math.PI / 2;
+      ground.receiveShadow = true;
+      scene.add(ground);
+
+      // --- the real Westgate road network, so clearance and frontage match the game --------
+      const roads = new RoadNetwork();
+      populateWestgateRoads(roads);
+      roads.compile();
+
+      // run the whole build under the low-VRAM profile: hero buildings must survive that gate
+      saveLauncherPreset("safe");
+      const profile = getLauncherProfile();
+
+      const heightSystem = new WorldHeightSystem(() => 0);
+      const dispatcher = new CityChunkDispatcher();
+      registerDowntownDistrict(dispatcher, roads, heightSystem, -1200, 160);
+
+      const terrainAt = () => 0;
+      const chunkSize = 160;
+      const worldMin = -1200;
+
+      // one chunk per authored site, with the key the dispatcher registered the handler under
+      const chunks = new Map();
+      const chunkFor = (x, z) => {
+        const cx = Math.floor((x - worldMin) / chunkSize);
+        const cz = Math.floor((z - worldMin) / chunkSize);
+        const key = `${cx},${cz}`;
+        let chunk = chunks.get(key);
+        if (!chunk) {
+          chunk = {
+            cx,
+            cz,
+            key,
+            minX: cx * chunkSize + worldMin,
+            maxX: (cx + 1) * chunkSize + worldMin,
+            minZ: cz * chunkSize + worldMin,
+            maxZ: (cz + 1) * chunkSize + worldMin,
+            centerX: cx * chunkSize + worldMin + chunkSize * 0.5,
+            centerZ: cz * chunkSize + worldMin + chunkSize * 0.5,
+            nearGroup: new THREE.Group(),
+            lodGroup: new THREE.Group(),
+            colliders: [],
+            aabbs: [],
+            aabbIds: [],
+            collidersRegistered: false,
+            built: false,
+            state: 2,
+          };
+          chunks.set(key, chunk);
+          scene.add(chunk.nearGroup);
+          scene.add(chunk.lodGroup);
+        }
+        return chunk;
+      };
+
+      for (const site of AUTHORED_SITES) {
+        const chunk = chunkFor(site.x, site.z);
+        dispatcher.buildChunk(chunk, terrainAt, roads);
+      }
+
+      if (night) {
+        setCityLightingDarkness(1);
+        sun.intensity = 0.18;
+        sun.color.set(0x8fa8cc);
+        scene.background = new THREE.Color(0x080c14);
+        scene.fog = new THREE.Fog(0x080c14, 200, 760);
+        scene.environment = null;
+        scene.environmentIntensity = 0;
+      }
+
+      // --- wait for the GLBs (attachGlbToGroup loads async) --------------------------------
+      const isAuthored = (o) => {
+        if (!o.isMesh) return false;
+        const mats = Array.isArray(o.material) ? o.material : [o.material];
+        for (const m of mats) if (m && typeof m.name === "string" && m.name.startsWith("Mat_")) return true;
+        return false;
+      };
+      const countAuthored = () => {
+        let n = 0;
+        for (const c of chunks.values()) c.nearGroup.traverse((o) => { if (isAuthored(o)) n++; });
+        return n;
+      };
+      const started = performance.now();
+      while (countAuthored() === 0 && performance.now() - started < 90000) {
+        await new Promise((r) => setTimeout(r, 400));
+      }
+      await new Promise((r) => setTimeout(r, 2500));
+
+      // --- checks --------------------------------------------------------------------------
+      const checks = [];
+      const rows = [];
+      const claimed = new Set();
+      const ok = (site, name, pass, detail) => checks.push({ site, name, pass: !!pass, detail });
+
+      for (const site of AUTHORED_SITES) {
+        const spec = AUTHORED_BUILDINGS[site.building];
+        const chunk = chunkFor(site.x, site.z);
+        const wanted = site.yaw ?? facingYawForSite(roads, site.x, site.z);
+
+        // the attached wrapper closest to this site that no other site has claimed
+        let best = null;
+        let bestD = Infinity;
+        chunk.nearGroup.children.forEach((child) => {
+          if (claimed.has(child)) return;
+          let hasAuthored = false;
+          child.traverse((o) => { if (isAuthored(o)) hasAuthored = true; });
+          if (!hasAuthored) return;
+          const box = new THREE.Box3().setFromObject(child);
+          const c = box.getCenter(new THREE.Vector3());
+          const d = Math.hypot(c.x - site.x, c.z - site.z);
+          if (d < bestD) { bestD = d; best = { child, box }; }
+        });
+        if (best) claimed.add(best.child);
+
+        if (!best) {
+          ok(site.site, "glb_attached", false, "no authored mesh in the chunk (site rejected by road clearance?)");
+          rows.push({ site: site.site, building: site.building, attached: false });
+          continue;
+        }
+        const size = best.box.getSize(new THREE.Vector3());
+        const yaw = Math.atan2(Math.sin(best.child.rotation.y), Math.cos(best.child.rotation.y));
+        const yawErr = Math.abs(Math.atan2(Math.sin(yaw - wanted), Math.cos(yaw - wanted)));
+
+        ok(site.site, "glb_attached", bestD < 6, `${spec.file} within ${bestD.toFixed(1)} m`);
+        // the site yaw rotates the footprint, so compare against the rotated AABB
+        const ca = Math.abs(Math.cos(yaw));
+        const sa = Math.abs(Math.sin(yaw));
+        const expW = spec.w * ca + spec.d * sa;
+        const expD = spec.w * sa + spec.d * ca;
+        ok(site.site, "footprint", Math.abs(size.x - expW) < 1.0 && Math.abs(size.z - expD) < 1.0,
+          `${size.x.toFixed(1)} x ${size.z.toFixed(1)} vs ${expW.toFixed(1)} x ${expD.toFixed(1)} (yaw-rotated)`);
+        ok(site.site, "height", Math.abs(size.y - spec.h) < 1.0, `${size.y.toFixed(1)} m vs ${spec.h} m`);
+        ok(site.site, "on_ground", Math.abs(best.box.min.y) < 0.35, `min y ${best.box.min.y.toFixed(2)}`);
+        ok(site.site, "faces_nearest_road", yawErr < 0.02, `yaw ${((yaw * 180) / Math.PI).toFixed(1)}° vs ${((wanted * 180) / Math.PI).toFixed(1)}°`);
+
+        const nearBox = chunk.aabbs.find((b) => {
+          const c = b.getCenter(new THREE.Vector3());
+          return Math.hypot(c.x - site.x, c.z - site.z) < 6;
+        });
+        ok(site.site, "collider", !!nearBox, nearBox ? `h ${(nearBox.max.y - nearBox.min.y).toFixed(1)} m` : "none");
+
+        let lodNear = 0;
+        chunk.lodGroup.traverse((o) => {
+          if (!o.isMesh) return;
+          const b = new THREE.Box3().setFromObject(o);
+          const c = b.getCenter(new THREE.Vector3());
+          if (Math.hypot(c.x - site.x, c.z - site.z) < 26) lodNear++;
+        });
+        ok(site.site, "lod_slab", lodNear > 0, `${lodNear} lod meshes within 26 m`);
+
+        if (night) {
+          let glow = 0;
+          best.child.traverse((o) => {
+            if (!o.isMesh) return;
+            const mats = Array.isArray(o.material) ? o.material : [o.material];
+            for (const m of mats) if (m && m.emissiveIntensity > 0.5 && m.emissive && m.emissive.getHex() !== 0) glow++;
+          });
+          ok(site.site, "night_glow", glow > 0, `${glow} emissive materials lit`);
+        }
+
+        rows.push({
+          site: site.site,
+          building: site.building,
+          attached: true,
+          w: +size.x.toFixed(1),
+          d: +size.z.toFixed(1),
+          h: +size.y.toFixed(1),
+          yawDeg: +((yaw * 180) / Math.PI).toFixed(1),
+          minY: +best.box.min.y.toFixed(2),
+          colliderH: nearBox ? +(nearBox.max.y - nearBox.min.y).toFixed(1) : null,
+        });
+      }
+
+      // --- camera --------------------------------------------------------------------------
+      // the far LOD slabs are what the streamer shows beyond the near radius; hide them here so a
+      // street-level screenshot shows the asset, not its grey box
+      for (const c of chunks.values()) c.lodGroup.visible = false;
+      const target = focus ? AUTHORED_SITES.find((s) => s.site === focus) : null;
+      if (target && (camOverride || lookOverride)) {
+        const spec = AUTHORED_BUILDINGS[target.building];
+        const yaw = target.yaw ?? facingYawForSite(roads, target.x, target.z);
+        camera.position.copy(camOverride ?? new THREE.Vector3(target.x + Math.sin(yaw) * 30, 12, target.z + Math.cos(yaw) * 30));
+        camera.lookAt(lookOverride ?? new THREE.Vector3(target.x, spec.h * 0.4, target.z));
+      } else if (target) {
+        const spec = AUTHORED_BUILDINGS[target.building];
+        const yaw = facingYawForSite(roads, target.x, target.z);
+        if (view === "aerial") {
+          camera.position.set(target.x - 46, spec.h + 42, target.z - 52);
+          camera.lookAt(target.x, spec.h * 0.4, target.z);
+        } else {
+          const dist = distOverride ?? Math.max(spec.w, spec.d) * 2.2 + 16;
+          camera.position.set(
+            target.x + Math.sin(yaw) * dist,
+            eyeOverride ?? Math.max(9, spec.h * 0.42),
+            target.z + Math.cos(yaw) * dist,
+          );
+          camera.lookAt(target.x, spec.h * 0.45, target.z);
+        }
+      } else {
+        camera.position.set(-40, 190, 150);
+        camera.lookAt(120, 0, -120);
+      }
+
+      renderer.render(scene, camera);
+      renderer.render(scene, camera);
+
+      const pass = checks.filter((c) => c.pass).length;
+      document.getElementById("tag").textContent = `${pass}/${checks.length} · profile ${profile.id} · houseGlbs ${profile.maxHouseGlbs}`;
+      window.__probe = { checks, pass, fail: checks.length - pass, rows, chunkCount: chunks.size, profile: profile.id, maxHouseGlbs: profile.maxHouseGlbs };
+      window.__ready = true;
+    </script>
+  </body>
+</html>

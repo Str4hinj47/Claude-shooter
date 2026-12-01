@@ -1,0 +1,171 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Authored building probe</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #0a0c11; }
+      #tag { position: fixed; left: 8px; top: 8px; color: #9fb3c8; font: 11px ui-monospace, monospace; z-index: 10; white-space: pre; }
+    </style>
+  </head>
+  <body>
+    <div id="tag">loading…</div>
+    <script type="importmap">
+      { "imports": { "three": "/node_modules/three/build/three.module.js", "three/addons/": "/node_modules/three/examples/jsm/" } }
+    </script>
+    <script type="module">
+      import * as THREE from "three";
+      import { AUTHORED_BUILDINGS } from "/src/game/city/AuthoredBuildings.ts";
+      import { loadCityGlb } from "/src/game/city/PropModels.ts";
+
+      const q = new URLSearchParams(location.search);
+      const ids = (q.get("id") ?? Object.keys(AUTHORED_BUILDINGS).join(",")).split(",");
+      const view = q.get("view") ?? "hero"; // front | back | left | right | hero
+      const showOnly = q.get("id") && !q.get("id").includes(",") ? ids[0] : null;
+
+      const renderer = new THREE.WebGLRenderer({ antialias: true });
+      renderer.setSize(innerWidth, innerHeight);
+      renderer.setPixelRatio(1);
+      renderer.shadowMap.enabled = true;
+      document.body.appendChild(renderer.domElement);
+
+      const scene = new THREE.Scene();
+      scene.background = new THREE.Color(0x8ea6bd);
+      scene.fog = new THREE.Fog(0x8ea6bd, 260, 620);
+
+      const camera = new THREE.PerspectiveCamera(38, innerWidth / innerHeight, 0.1, 2000);
+      camera.position.set(0, 40, 90);
+      camera.lookAt(0, 14, 0);
+
+      scene.add(new THREE.HemisphereLight(0xdbe9f7, 0x4a4740, 1.5));
+      const sun = new THREE.DirectionalLight(0xfff4e0, 2.6);
+      sun.position.set(-70, 120, 90);
+      sun.castShadow = true;
+      sun.shadow.mapSize.set(2048, 2048);
+      sun.shadow.camera.left = -140;
+      sun.shadow.camera.right = 140;
+      sun.shadow.camera.top = 140;
+      sun.shadow.camera.bottom = -140;
+      sun.shadow.bias = -0.0006;
+      sun.shadow.normalBias = 0.03;
+      scene.add(sun);
+
+      const ground = new THREE.Mesh(
+        new THREE.PlaneGeometry(1200, 1200),
+        new THREE.MeshStandardMaterial({ color: 0x6f6f6c, roughness: 0.95 }),
+      );
+      ground.rotation.x = -Math.PI / 2;
+      ground.receiveShadow = true;
+      scene.add(ground);
+
+      const checks = [];
+      const rows = [];
+      const ok = (id, name, pass, detail) => checks.push({ id, name, pass: !!pass, detail });
+
+      let slot = 0;
+      for (const id of ids) {
+        const spec = AUTHORED_BUILDINGS[id];
+        if (!spec) { ok(id, "known", false, "not in the registry"); continue; }
+        const raw = await loadCityGlb(spec.file);
+        if (!raw) { ok(id, "loads", false, spec.file); continue; }
+        raw.updateMatrixWorld(true);
+
+        const box = new THREE.Box3().setFromObject(raw);
+        const size = new THREE.Vector3();
+        const centre = new THREE.Vector3();
+        box.getSize(size);
+        box.getCenter(centre);
+
+        let tris = 0;
+        let meshes = 0;
+        const mats = new Set();
+        const untextured = new Set();
+        let mapped = 0;
+        let basic = 0;
+        let maxTex = 0;
+        raw.traverse((o) => {
+          const m = o;
+          if (!m.isMesh) return;
+          meshes++;
+          const geo = m.geometry;
+          tris += (geo.index ? geo.index.count : geo.attributes.position.count) / 3;
+          const list = Array.isArray(m.material) ? m.material : [m.material];
+          for (const mat of list) {
+            if (!mat) continue;
+            mats.add(mat.uuid);
+            if (!mat.map) untextured.add(mat.name || "(unnamed)");
+            else mapped++;
+            if (mat.isMeshBasicMaterial) basic++;
+            for (const t of [mat.map, mat.normalMap, mat.roughnessMap, mat.metalnessMap, mat.emissiveMap, mat.aoMap]) {
+              const img = t?.image;
+              if (img && img.width) maxTex = Math.max(maxTex, img.width, img.height);
+            }
+          }
+        });
+
+        ok(id, "loads", true, `${meshes} meshes`);
+        ok(id, "footprint_matches_spec", Math.abs(size.x - spec.w) < 0.6 && Math.abs(size.z - spec.d) < 0.6,
+          `${size.x.toFixed(1)} x ${size.z.toFixed(1)} vs ${spec.w} x ${spec.d}`);
+        ok(id, "height_matches_spec", Math.abs(size.y - spec.h) < 0.6, `${size.y.toFixed(1)} m vs ${spec.h} m`);
+        ok(id, "base_on_ground", Math.abs(box.min.y) < 0.12, `min y ${box.min.y.toFixed(2)} m`);
+        ok(id, "centred_on_origin", Math.abs(centre.x) < 1.2 && Math.abs(centre.z) < 1.2,
+          `centre ${centre.x.toFixed(2)}, ${centre.z.toFixed(2)}`);
+        ok(id, "triangle_budget", tris <= 120000, `${Math.round(tris)} tris`);
+        ok(id, "pbr_maps", mapped >= 8, `${mapped} of ${mats.size} materials carry a map`);
+        ok(id, "no_basic_materials", basic === 0, `${basic} unlit materials`);
+        ok(id, "texture_size", maxTex <= 4096, `max ${maxTex}px`);
+
+        rows.push({
+          id,
+          file: spec.file,
+          w: +size.x.toFixed(1),
+          d: +size.z.toFixed(1),
+          h: +size.y.toFixed(1),
+          tris: Math.round(tris),
+          meshes,
+          materials: mats.size,
+          untextured: [...untextured],
+          maxTex,
+        });
+
+        // lay the buildings out in a row so one screenshot shows the whole set
+        const target = showOnly
+          ? new THREE.Vector3(0, 0, 0)
+          : new THREE.Vector3((slot % 4) * 44 - 66, 0, Math.floor(slot / 4) * 46 - 23);
+        slot++;
+
+        const wrap = new THREE.Group();
+        wrap.position.set(target.x - centre.x, -box.min.y, target.z - centre.z);
+        raw.traverse((o) => {
+          if (!o.isMesh) return;
+          o.castShadow = true;
+          o.receiveShadow = true;
+        });
+        wrap.add(raw);
+        scene.add(wrap);
+
+        const span = Math.max(size.x, size.y, size.z);
+        if (showOnly) {
+          const dist = span * 1.9;
+          const angle = { front: 0, back: Math.PI, left: -Math.PI / 2, right: Math.PI / 2, hero: -0.72 }[view] ?? 0;
+          camera.position.set(Math.sin(angle) * dist, size.y * 0.62 + dist * 0.24, Math.cos(angle) * dist);
+          camera.lookAt(0, size.y * 0.42, 0);
+        }
+      }
+
+      if (!showOnly) {
+        camera.position.set(-40, 78, 132);
+        camera.lookAt(0, 16, 0);
+      }
+
+      renderer.shadowMap.needsUpdate = true;
+      renderer.render(scene, camera);
+      renderer.render(scene, camera);
+
+      const pass = checks.filter((c) => c.pass).length;
+      document.getElementById("tag").textContent = `${pass}/${checks.length} · ${rows.map((r) => `${r.id} ${r.w}x${r.d}x${r.h}`).join(" · ")}`;
+      window.__probe = { checks, pass, fail: checks.length - pass, rows };
+      window.__ready = true;
+    </script>
+  </body>
+</html>
