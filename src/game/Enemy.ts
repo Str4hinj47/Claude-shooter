@@ -182,6 +182,34 @@ export class Fighter {
   private pitBlockTimer = 0;
   private pitDodgeCooldown = 0;
 
+  /* ---- fire and movement: cover, squad job, morale ---- */
+  /** where he stands, runs and peeks from — driven by `findCover` */
+  coverMode: "none" | "move" | "hold" = "none";
+  readonly coverPos = new THREE.Vector3();
+  private readonly coverTangent = new THREE.Vector3(1, 0, 0);
+  private coverSearchCd = 0;
+  private coverCheckCd = 0;
+  private coverHoldT = 0;
+  private coverRest = 0;
+  private coverPatience = 6;
+  private peekTimer = 0;
+  peeking = false;
+  private peekSide = 1;
+  /** which way round the wall his line of fire clears (set when the cover is picked) */
+  private coverPeekSign = 1;
+  private peekAge = 0;
+  /** pinner keeps the player's head down, flanker works round the side, assault pushes */
+  squadRole: "pin" | "flank" | "assault" = "assault";
+  private roleCd = 0;
+  private pendingRole: "pin" | "flank" | "assault" | null = null;
+  private roleAssigned = false;
+  private readonly flankPoint = new THREE.Vector3(Infinity, 0, Infinity);
+  private flankCd = 0;
+  private brokenAnnounced = false;
+  private readonly coverA = new THREE.Vector3();
+  private readonly coverB = new THREE.Vector3();
+  private static readonly coverScratch: THREE.Box3[] = [];
+
   constructor(host: CombatHost, spawn: EnemySpawn, mission: MissionDef, hp: number, boss: boolean) {
     this.host = host;
     this.spawn = spawn;
@@ -808,7 +836,15 @@ export class Fighter {
     const accBase = this.mission.enemyAccuracy * (diff?.accuracy ?? 1) * (this.role === "sniper" ? 1.15 : 1);
     const acc = Math.max(0.1, Math.min(0.95, accBase));
     // A man being shot at shoots worse: suppression widens his cone and slows his cadence.
-    const spreadRad = ((this.role === "sniper" ? 0.006 : 0.012) + (1 - acc) * 0.085) * (1 + this.suppressed * 1.6);
+    // a wounded or rattled man shoots worse than a fresh one, and a moving man shoots worse
+    // than one who has stopped to plant his feet
+    const speed = Math.hypot(this.rig.vel.x, this.rig.vel.z);
+    const steadiness = speed < 0.7 ? 0.84 : speed < 2.2 ? 1.0 : 1.18;
+    const spreadRad =
+      ((this.role === "sniper" ? 0.006 : 0.012) + (1 - acc) * 0.085) *
+      (1 + this.suppressed * 1.6) *
+      (1 + (1 - this.morale) * 0.7) *
+      steadiness;
     const dir = this.tmp.copy(this.aimPoint).sub(muzzle);
     const baseDist = Math.max(0.5, dir.length());
     dir.divideScalar(baseDist);
@@ -857,6 +893,11 @@ export class Fighter {
         ? this.tmp4.copy(coverHit.face.normal).transformDirection(coverHit.object.matrixWorld)
         : this.tmp4.set(0, 1, 0);
       this.host.fx.impact(coverHit.point, n, (coverHit.object.userData.kind as "concrete" | "metal" | "dirt") ?? "concrete");
+      // cover fire that lands next to the player is still cover fire
+      if (this.host.playerAlive()) {
+        const pEye = this.host.playerPos(this.tmp2);
+        if (coverHit.point.distanceTo(pEye) < 3.6) this.host.onNearMiss?.(dir, coverHit.point);
+      }
     } else {
       const end = this.tmp4.copy(muzzle).addScaledVector(dir, Math.min(maxRange, baseDist + 14));
       this.host.fx.tracer(muzzle, end, this.role === "sniper" ? 840 : 760, 7);
@@ -929,6 +970,258 @@ export class Fighter {
         break;
       }
     }
+  }
+
+  /* ------------------------------------------------------------------ */
+  /*  Fire and movement                                                  */
+  /*  A guard who is being shot at should not keep walking at the muzzle.*/
+  /*  These three helpers give him somewhere to hide, a job in the      */
+  /*  squad, and a reason to give ground when he is losing.             */
+  /* ------------------------------------------------------------------ */
+
+  /** how much fight is left in him: blood loss and incoming fire both eat it */
+  get morale(): number {
+    const hpFrac = clamp(this.hp / Math.max(1, this.maxHp), 0, 1);
+    return clamp(hpFrac * 1.25 - this.suppressed * 0.3, 0.12, 1);
+  }
+
+  /** shot to pieces but still standing: he stops pushing and looks for a way out */
+  get broken(): boolean {
+    return !this.boss && !(this instanceof Ally) && this.hp / Math.max(1, this.maxHp) < 0.22;
+  }
+
+  /**
+   * Look for a piece of cover within a short sprint: a waist-high-or-better box whose face
+   * hides his chest from the player's eye, with enough of an edge that he can lean out and
+   * shoot back. Scored for travel distance, the range band he wants to fight at, and how far
+   * the rest of the squad already is from it.
+   */
+  private findCover(eye: THREE.Vector3, p: THREE.Vector3, desiredDist: number): boolean {
+    void eye;
+    const my = this.rig.root.position;
+    const grid = this.host.spatialAABBs;
+    const list = grid
+      ? grid.queryPoint(my.x, my.z, 15, Fighter.coverScratch)
+      : this.host.aabbs;
+    const others = this.host.enemies();
+    let bestScore = -Infinity;
+    let bx = 0, by = 0, bz = 0, btx = 0, btz = 0, bestSign = 1;
+    let considered = 0;
+
+    for (let i = 0; i < list.length && considered < 18; i++) {
+      const b = list[i];
+      const height = b.max.y - b.min.y;
+      if (height < 1.05 || height > 9) continue; // too low to hide behind, or a whole building
+      if (Math.min(b.max.x - b.min.x, b.max.z - b.min.z) < 0.35) continue; // rails and posts
+
+      // the face of the box that points at the player
+      const px = clamp(p.x, b.min.x, b.max.x);
+      const pz = clamp(p.z, b.min.z, b.max.z);
+      const outX = p.x - px;
+      const outZ = p.z - pz;
+      if (Math.abs(outX) < 0.02 && Math.abs(outZ) < 0.02) continue; // player is inside it
+      const axisX = Math.abs(outX) >= Math.abs(outZ);
+      const nx = axisX ? Math.sign(outX) || 1 : 0;
+      const nz = axisX ? 0 : Math.sign(outZ) || 1;
+      const fx = nx !== 0 ? (nx > 0 ? b.max.x : b.min.x) : (b.min.x + b.max.x) * 0.5;
+      const fz = nz !== 0 ? (nz > 0 ? b.max.z : b.min.z) : (b.min.z + b.max.z) * 0.5;
+
+      // stand on the far side of that face, with the wall between him and the player
+      const sx = fx - nx * 0.62;
+      const sz = fz - nz * 0.62;
+      const dSelf = Math.hypot(sx - my.x, sz - my.z);
+      if (dSelf < 0.4 || dSelf > 15) continue;
+      const dPlayer = Math.hypot(p.x - sx, p.z - sz);
+      if (dPlayer < 4.5 || dPlayer > (this.broken ? 70 : 54)) continue;
+
+      const gy = this.host.groundHeightAt(sx, sz, my.y);
+      const chest = this.coverA.set(sx, gy + 1.15, sz);
+      // the spot has to actually be hidden from the player's eye…
+      if (this.hasLineOfSight(p, chest)) continue;
+      // …and he has to be able to lean out of it and shoot back
+      const tanX = -nz;
+      const tanZ = nx;
+      const peek = this.coverB.set(sx + tanX * 1.2, gy + 1.32, sz + tanZ * 1.2);
+      if (!this.hasLineOfSight(peek, p)) continue;
+      considered++;
+
+      // which shoulder clears the wall: the edge he can actually shoot round
+      const peekSign = this.hasLineOfSight(this.coverB.set(sx + tanX * 1.2, gy + 1.32, sz + tanZ * 1.2), p)
+        ? 1
+        : this.hasLineOfSight(this.coverB.set(sx - tanX * 1.2, gy + 1.32, sz - tanZ * 1.2), p)
+          ? -1
+          : 0;
+      if (peekSign === 0) continue;
+
+      let score = 24 - dSelf * 1.15 - Math.abs(dPlayer - desiredDist) * 0.5;
+      // a man who has had enough looks for cover further back, not closer
+      if (this.broken) score += dPlayer * 0.55;
+      // low cover leaves his head out when he crouches — worse than a chest-high wall
+      if (this.hasLineOfSight(p, this.coverA.set(sx, gy + 1.62, sz))) score -= 7;
+      for (const o of others) {
+        const other = o as Fighter;
+        if (other === this || other.isDead) continue;
+        if (Math.hypot(other.coverPos.x - sx, other.coverPos.z - sz) < 1.7) score -= 15;
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        bestSign = peekSign;
+        bx = sx;
+        by = gy;
+        bz = sz;
+        btx = tanX;
+        btz = tanZ;
+      }
+    }
+
+    if (bestScore === -Infinity) return false;
+    this.coverPos.set(bx, by, bz);
+    this.coverTangent.set(btx, 0, btz);
+    this.coverPeekSign = bestSign;
+    return true;
+  }
+
+  /**
+   * Own the decision of where he wants to be: hold an angle and peek it, fall back to cover,
+   * or (if he is healthy and nobody is shooting at him) keep pushing.
+   */
+  private updateTactics(dt: number, p: THREE.Vector3, dist: number, pref: number) {
+    if (this.coverSearchCd > 0) this.coverSearchCd -= dt;
+    if (this.coverCheckCd > 0) this.coverCheckCd -= dt;
+    if (this.coverRest > 0) this.coverRest -= dt;
+    const my = this.rig.root.position;
+    const hpFrac = this.hp / Math.max(1, this.maxHp);
+
+    // holding an angle is a bound, not a life sentence: after a few seconds he pushes again
+    if (this.coverMode === "hold") {
+      this.coverHoldT += dt;
+      // a broken man does not hold the line — each bound takes him further from the fight
+      if (this.broken && this.coverHoldT > 2.5) {
+        this.coverMode = "none";
+        this.peeking = false;
+        this.coverHoldT = 0;
+        this.coverSearchCd = 0;
+      }
+      if (this.coverHoldT > this.coverPatience && !this.broken) {
+        this.coverMode = "none";
+        this.peeking = false;
+        this.coverHoldT = 0;
+        this.coverPatience = 5.5 + Math.random() * 4;
+        this.coverRest = 3.5 + Math.random() * 2;
+      }
+    } else {
+      this.coverHoldT = 0;
+    }
+
+    // what makes a man want a wall between himself and the player
+    const wantsCover =
+      !this.unarmedOnly &&
+      !this.boss &&
+      !(this instanceof Ally) &&
+      (this.coverRest <= 0 || this.broken) &&
+      dist > 6.5 &&
+      (this.suppressed > 0.18 ||
+        this.rig.isReloading ||
+        this.broken ||
+        this.coverTimer > 0 ||
+        hpFrac < 0.6 ||
+        this.squadRole === "pin");
+
+    // an occupied spot stops being cover once the player can see into it
+    if (this.coverMode !== "none" && this.coverCheckCd <= 0) {
+      this.coverCheckCd = 0.6;
+      const gy = this.host.groundHeightAt(this.coverPos.x, this.coverPos.z, my.y);
+      const chest = this.coverA.set(this.coverPos.x, gy + 1.15, this.coverPos.z);
+      const exposed = this.hasLineOfSight(p, chest);
+      const strayed = Math.hypot(this.coverPos.x - my.x, this.coverPos.z - my.z) > 17;
+      // a broken man yields ground: when the player closes on his hole, he moves
+      if (exposed || strayed || dist < 4.5 || (this.broken && dist < 11)) {
+        this.coverMode = "none";
+        this.peeking = false;
+      }
+    }
+
+    if (this.coverMode === "none") {
+      if (wantsCover && this.coverSearchCd <= 0) {
+        this.coverSearchCd = 1.3 + Math.random() * 0.9;
+        if (this.findCover(this.coverA.set(p.x, p.y, p.z), p, pref)) this.coverMode = "move";
+      }
+      return;
+    }
+
+    if (this.coverMode === "move" && Math.hypot(this.coverPos.x - my.x, this.coverPos.z - my.z) < 1.35) {
+      this.coverMode = "hold";
+      this.peeking = false;
+      this.peekSide = this.coverPeekSign || 1;
+      this.peekTimer = 0.4 + Math.random() * 0.5;
+    }
+    if (this.coverMode === "hold" && !wantsCover && this.suppressed < 0.35) {
+      this.coverMode = "none";
+      this.peeking = false;
+    }
+  }
+
+  /**
+   * Squads fight as a pair, not a crowd: whoever is nearest the player pins him from cover
+   * while the rest work round a shoulder. Re-evaluated every few seconds with a jitter so a
+   * squad does not all swap jobs on the same frame.
+   */
+  private assignSquadRole(p: THREE.Vector3, dt: number) {
+    if (this.roleCd > 0) {
+      this.roleCd -= dt;
+      return;
+    }
+    this.roleCd = 5.5 + Math.random() * 2.2;
+    if (this.boss) {
+      this.squadRole = "assault";
+      return;
+    }
+    const my = this.rig.root.position;
+    const rows: { i: number; d: number }[] = [{ i: -1, d: Math.hypot(p.x - my.x, p.z - my.z) }];
+    const units = this.host.enemies();
+    for (let i = 0; i < units.length; i++) {
+      const f = units[i] as Fighter;
+      if (f === this || f.isDead || f.state !== "attack") continue;
+      const fp = f.rig.root.position;
+      if (Math.hypot(fp.x - my.x, fp.z - my.z) > 34) continue;
+      rows.push({ i, d: Math.hypot(p.x - fp.x, p.z - fp.z) });
+    }
+    if (rows.length === 1) {
+      // alone: no one to flank with, so he fights
+      this.squadRole = this.role === "sniper" ? "pin" : "assault";
+      return;
+    }
+    rows.sort((a, b) => a.d - b.d || a.i - b.i);
+    const rank = rows.findIndex((r) => r.i === -1);
+    const want: "pin" | "flank" | "assault" = rank === 0 ? "pin" : rank % 2 === 1 ? "flank" : "assault";
+    // jobs have to stick: a squad that swaps every few seconds just mills about. Change only when
+    // two consecutive decisions agree.
+    if (!this.roleAssigned) {
+      this.roleAssigned = true;
+      this.squadRole = want;
+      return;
+    }
+    if (want === this.squadRole) {
+      this.pendingRole = null;
+      return;
+    }
+    if (this.pendingRole === want) {
+      this.squadRole = want;
+      this.pendingRole = null;
+    } else {
+      this.pendingRole = want;
+    }
+  }
+
+  /** pick a spot off the player's shoulder to work toward */
+  private updateFlankPoint(p: THREE.Vector3, dt: number) {
+    this.flankCd -= dt;
+    if (this.flankCd > 0) return;
+    this.flankCd = 3.6 + Math.random() * 1.8;
+    const my = this.rig.root.position;
+    const ang = Math.atan2(p.x - my.x, p.z - my.z) + this.flankSign * 1.15;
+    const reach = 12 + Math.random() * 4;
+    this.flankPoint.set(p.x + Math.sin(ang) * reach, my.y, p.z + Math.cos(ang) * reach);
   }
 
   /** shared AI brain for enemies (ally overrides targeting/fire) */
@@ -1027,8 +1320,8 @@ export class Fighter {
       this.suspicion = Math.max(0, this.suspicion - decayRate * dt);
       if (this.state === "attack") {
         this.sightLost += dt;
-        // lose pursuit if player breaks line-of-sight and vanishes
-        if (this.sightLost > 7.2) {
+        // a man deliberately tucked behind cover is not "losing" the player, he is waiting him out
+        if (this.sightLost > (this.coverMode === "hold" ? 15 : 7.2)) {
           this.state = "alert";
           this.suspicion = 0.6;
           this.searchTimer = 3.6;
@@ -1098,6 +1391,15 @@ export class Fighter {
       const perpX = -dirZ * this.strafeSign;
       const perpZ = dirX * this.strafeSign;
 
+      // squad job, cover, and the will to keep going
+      this.assignSquadRole(p, dt);
+      if (!holdPerch) this.updateTactics(dt, p, dist, pref);
+      if (this.squadRole === "flank") this.updateFlankPoint(p, dt);
+      if (this.broken && !this.brokenAnnounced) {
+        this.brokenAnnounced = true;
+        this.broadcastComms("under_fire", my.clone(), 30, 0.7);
+      }
+
       if (holdPerch) {
         // sniper / elevated guard: small lateral peek jiggle without walking off rooftop
         this.strafeTimer -= dt;
@@ -1114,6 +1416,46 @@ export class Fighter {
           mvx = perpX * 0.45;
           mvz = perpZ * 0.45;
         }
+      } else if (this.coverMode === "move") {
+        // get behind the wall he picked
+        const cdx = this.coverPos.x - my.x;
+        const cdz = this.coverPos.z - my.z;
+        const cd = Math.hypot(cdx, cdz) || 1;
+        if (cd < 2.4) {
+          // close enough for a straight line in — the wall probe would just skid him along it
+          mvx = cdx / cd;
+          mvz = cdz / cd;
+        } else {
+          [mvx, mvz] = this.steerViaNav(my, this.coverPos.x, my.y, this.coverPos.z, cdx / cd, cdz / cd, dt);
+        }
+      } else if (this.coverMode === "hold") {
+        // hold the angle: sit tight, lean out along the wall, snap back
+        this.peekTimer -= dt;
+        // a man leaning out keeps leaning until he has an angle — then snaps back
+        if (this.peeking && !this.isSeeingPlayer && this.peekAge < 1.9) {
+          this.peekTimer = Math.max(this.peekTimer, 0.12);
+        }
+        if (this.peekTimer <= 0) {
+          if (this.peeking) {
+            this.peeking = false;
+            this.peekSide *= -1;
+            this.peekTimer = 1.1 + Math.random() * 1.3;
+          } else {
+            this.peeking = true;
+            this.peekAge = 0;
+            this.peekTimer = 0.65 + Math.random() * 0.4;
+            // he leans out ready to shoot, not to look around
+            this.burstTimer = Math.min(this.burstTimer, 0.2);
+          }
+        }
+        if (this.peeking) this.peekAge += dt;
+        if (this.peeking) {
+          mvx = this.coverTangent.x * this.peekSide;
+          mvz = this.coverTangent.z * this.peekSide;
+        }
+      } else if (this.broken) {
+        // give ground, gun still toward the threat
+        [mvx, mvz] = this.steerViaNav(my, my.x - dirX * 12, my.y, my.z - dirZ * 12, -dirX, -dirZ, dt);
       } else if (this.coverTimer > 0 || rig.isReloading) {
         // duck/strafe into lateral cover while taking fire or reloading
         [mvx, mvz] = this.steerAroundWalls(my, perpX * 0.9 - dirX * 0.35, perpZ * 0.9 - dirZ * 0.35);
@@ -1132,6 +1474,12 @@ export class Fighter {
             [mvx, mvz] = this.steerViaNav(my, this.lastSeen.x, this.lastSeen.y, this.lastSeen.z, fx, fz, dt);
           }
         }
+      } else if (this.squadRole === "flank" && dist > pref - 1) {
+        // working round the shoulder instead of stacking on the pinner's line
+        const fdx = this.flankPoint.x - my.x;
+        const fdz = this.flankPoint.z - my.z;
+        const fd = Math.hypot(fdx, fdz);
+        if (fd > 1.5) [mvx, mvz] = this.steerViaNav(my, this.flankPoint.x, my.y, this.flankPoint.z, fdx / fd, fdz / fd, dt);
       } else if (dist > pref + 3.5) {
         const flankPush = this.spawn.mode === "advance" ? 0.5 : 0.25;
         [mvx, mvz] = this.steerViaNav(my, p.x, p.y, p.z, dirX + perpX * flankPush, dirZ + perpZ * flankPush, dt);
@@ -1214,16 +1562,32 @@ export class Fighter {
 
       // burst fire (with controlled pacing, reload awareness & melee hitstun interruption)
       const fireRange = this.role === "sniper" ? 64 : 42;
-      if (opts.canFire && sees && !inMeleeZone && dist < fireRange && !rig.isReloading && !rig.combat.isBusy) {
+      const canShoot = sees && !inMeleeZone && dist < fireRange;
+      // the pinner keeps shooting the last known position whenever he leans out, even if the
+      // player has slipped behind cover: rounds into a wall next to his head are the point
+      const pinFire =
+        !canShoot &&
+        !sees &&
+        this.squadRole === "pin" &&
+        this.peekTimer > 0 &&
+        this.peeking &&
+        dist < 38 &&
+        this.sightLost < 6.5 &&
+        !this.broken &&
+        this.lastSeen.lengthSq() > 0.01;
+      if (opts.canFire && (canShoot || pinFire) && !rig.isReloading && !rig.combat.isBusy) {
         this.burstTimer -= dt;
         if (this.burstTimer <= 0 && !rig.dead) {
           rig.fire();
           this.burstShots++;
-          if (this.burstShots >= opts.burstSize) {
-            this.burstTimer = 0.85 + (1 - host.mission.enemyAccuracy) * 1.1 + Math.random() * 0.6;
+          const wantShots = pinFire ? 2 : opts.burstSize;
+          if (this.burstShots >= wantShots) {
+            this.burstTimer = pinFire
+              ? 1.05 + Math.random() * 0.9
+              : 0.85 + (1 - host.mission.enemyAccuracy) * 1.1 + Math.random() * 0.6;
             this.burstShots = 0;
           } else {
-            this.burstTimer = 0.18;
+            this.burstTimer = pinFire ? 0.24 : 0.18;
           }
         }
       }
@@ -1235,7 +1599,6 @@ export class Fighter {
         this.stuckTimer += dt;
         if (this.stuckTimer > 0.55) {
           this.steerBias *= -1;
-          this.flankSign *= -1;
           this.stuckTimer = 0;
         }
       } else {
@@ -1293,14 +1656,19 @@ export class Fighter {
     mv.set(mvx, 0, mvz);
     if (mv.lengthSq() > 0.0004) mv.normalize();
     if (this.role === "heavy") mv.multiplyScalar(0.76);
+    const holdingCover = this.coverMode === "hold" && !this.peeking;
     rig.input.sprint = this.unarmedOnly
       ? sees && dist > 3.6
-      : this.role !== "heavy" && (this.state === "attack" || this.state === "alert") && !sees && dist > 14 && !holdPerch;
+      : this.broken
+        ? this.coverMode !== "hold"
+        : this.role !== "heavy" && (this.state === "attack" || this.state === "alert") && !sees && dist > 14 && !holdPerch;
     rig.input.crouch =
       !this.unarmedOnly &&
-      (this.coverTimer > 0 ||
-        rig.isReloading ||
-        (this.state === "attack" && sees && dist < 24 && Math.hypot(mvx, mvz) < 0.35));
+      (holdingCover ||
+        (this.coverMode !== "hold" &&
+          (this.coverTimer > 0 ||
+            rig.isReloading ||
+            (this.state === "attack" && sees && dist < 24 && Math.hypot(mvx, mvz) < 0.35))));
     rig.input.ads = !this.unarmedOnly && (this.state === "attack" || this.state === "alert");
     const gy = host.groundHeightAt(my.x, my.z, my.y);
     rig.update(dt, gy);

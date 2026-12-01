@@ -1,0 +1,458 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>NPC probe — squad cover, roles, morale</title>
+    <style>
+      html, body { margin: 0; background: #0a0d12; color: #e5e7eb; font: 12px/1.6 monospace; }
+      #tag { padding: 12px 14px; white-space: pre; }
+      canvas#map { display: block; margin: 4px 14px 18px; }
+    </style>
+  </head>
+  <body>
+    <div id="tag">loading…</div>
+    <script type="importmap">
+      { "imports": { "three": "/node_modules/three/build/three.module.js", "three/addons/": "/node_modules/three/examples/jsm/" } }
+    </script>
+    <script type="module">
+      import * as THREE from "three";
+      import { Enemy } from "/src/game/Enemy.ts";
+      import { SpatialAABBGrid } from "/src/game/city/SpatialIndex.ts";
+
+      const tag = document.getElementById("tag");
+      const DT = 1 / 60;
+
+      /* ---------------- arena: ground plus hard cover blocks ---------------- */
+      // [x, z, width, depth, height]
+      const BLOCKS = [
+        [0, 0, 5.0, 1.2, 1.35],       // the player's own wall
+        [-9, -7, 3.0, 1.0, 1.5],      // cover the squad can use
+        [7, -8, 3.4, 1.0, 1.4],
+        [-3, -16, 6.0, 1.0, 1.6],
+        [10, -18, 3.0, 1.0, 1.3],
+      ];
+
+      const scene = new THREE.Scene();
+      const colliders = [];
+      const aabbs = [];
+      const grid = new SpatialAABBGrid(16);
+      const mat = new THREE.MeshStandardMaterial({ color: 0x3a424e });
+      for (const [x, z, w, d, h] of BLOCKS) {
+        const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+        m.position.set(x, h / 2, z);
+        m.updateMatrixWorld(true);
+        scene.add(m);
+        colliders.push(m);
+        const b = new THREE.Box3().setFromObject(m);
+        aabbs.push(b);
+        grid.insert(b);
+      }
+
+      /* ---------------- a deliberately dumb player: stands behind his wall ---- */
+      const player = { x: 0, z: 1.9, y: 1.62 };
+
+      /* ---------------- stubbed effects so the AI can run headless ------------- */
+      const stats = { tracers: 0, playerHits: 0, impacts: 0, nearMiss: 0, comms: [] };
+
+      // does the player have a clear shot at this man's chest? (ray from his eye, world only)
+      const losDir = new THREE.Vector3();
+      const losEye = new THREE.Vector3();
+      function playerCanSee(px, pz, chestY) {
+        losEye.set(player.x, player.y, player.z);
+        losDir.set(px - player.x, chestY - player.y, pz - player.z);
+        const dist = losDir.length();
+        losDir.divideScalar(dist);
+        const rc = new THREE.Raycaster(losEye, losDir, 0, Math.max(0.05, dist - 0.05));
+        return rc.intersectObjects(colliders, false).length === 0;
+      }
+      const noop = () => {};
+      const fx = new Proxy(
+        {
+          tracer: () => {
+            stats.tracers++;
+          },
+          impact: () => {
+            stats.impacts++;
+          },
+        },
+        { get: (t, k) => (k in t ? t[k] : noop) },
+      );
+      const sfx = new Proxy({}, { get: () => noop });
+
+      const enemies = [];
+      const host = {
+        colliders,
+        aabbs,
+        spatialAABBs: grid,
+        rayQuery: (o, d, maxDist) => {
+          const rc = new THREE.Raycaster(o, d, 0, maxDist);
+          return rc.intersectObjects(colliders, false).map((h) => h.object);
+        },
+        findNavPath: null,
+        groundHeightAt: () => 0,
+        fx,
+        sfx,
+        playerPos: (out) => out.set(player.x, player.y, player.z),
+        playerAlive: () => true,
+        playerCrouching: () => false,
+        playerSprinting: () => false,
+        playerDetectMult: () => 1,
+        playerVisionRangeMult: () => 1,
+        difficultyScale: () => ({ hp: 1, damage: 1, accuracy: 1, vision: 1 }),
+        onPlayerHit: () => {
+          stats.playerHits++;
+        },
+        onNearMiss: () => {
+          stats.nearMiss++;
+        },
+        onPlayerMeleeHit: noop,
+        onKilled: noop,
+        onAlert: noop,
+        onBossEngage: noop,
+        onBossHalfHp: noop,
+        onSquadComms: (kind) => stats.comms.push(kind),
+        enemies: () => enemies,
+        mission: null,
+      };
+
+      const mission = {
+        id: 4,
+        night: false,
+        enemyHp: 100,
+        enemyAccuracy: 0.55,
+        enemyDamage: [6, 9],
+        enemyWeapon: "carbine",
+        bossWeapon: "carbine",
+        enemyAppearance: undefined,
+        bossAppearance: undefined,
+      };
+      host.mission = mission;
+
+      /* ---------------- scenarios: legacy AI vs the new squad brain ---------- */
+      const spawns = [
+        { x: -6, z: -22, y: 0, mode: "advance" },
+        { x: 4, z: -26, y: 0, mode: "advance" },
+        { x: -14, z: -18, y: 0, mode: "advance" },
+      ];
+
+      /** deterministic RNG so the legacy and the new run see the same dice */
+      function seedRandom(seed) {
+        let a = seed >>> 0;
+        Math.random = () => {
+          a = (a + 0x6d2b79f5) >>> 0;
+          let t = a;
+          t = Math.imul(t ^ (t >>> 15), t | 1);
+          t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+          return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+        };
+      }
+
+      /**
+       * Run a three-man advance on the entrenched player. `legacy` strips the new brain back to
+       * the old behaviour (no cover search, no squad jobs, no morale) so the two can be compared
+       * on identical geometry and identical RNG-free setups.
+       */
+      async function runScenario(legacy, seed) {
+        seedRandom(seed);
+        const squad = [];
+        host.enemies = () => squad;
+        for (const sp of spawns) {
+          const e = new Enemy(host, sp, mission);
+          await e.build(scene, [0x2b3a4a, 0x40546a]);
+          e.state = "attack";
+          e.suspicion = 1;
+          e.lastSeen.set(player.x, 1.3, player.z);
+          if (legacy) {
+            // the pre-round behaviour: no cover, no squad roles, no breaking
+            e.updateTactics = () => {};
+            e.assignSquadRole = () => {};
+            e.updateFlankPoint = () => {};
+            Object.defineProperty(e, "broken", { get: () => false });
+            e.coverMode = "none";
+          }
+          squad.push(e);
+        }
+
+        const stat0 = { tracers: stats.tracers, hits: stats.playerHits, nearMiss: stats.nearMiss };
+        const tracks = squad.map(() => []);
+        const timeline = [];
+        let exposed = 0;
+        let exposedChecks = 0;
+        let crouchFrames = 0;
+        let peekFrames = 0;
+        let holdFrames = 0;
+        const distSamples = [];
+
+        for (let f = 0; f < 60 * 26; f++) {
+          for (let i = 0; i < squad.length; i++) {
+            const e = squad[i];
+            e.update(DT);
+            const r = e.rig.root.position;
+            if (f % 6 === 0) {
+              tracks[i].push({
+                x: r.x,
+                z: r.z,
+                role: e.squadRole,
+                cover: e.coverMode,
+                peek: e.peeking,
+                dc: Math.hypot(e.coverPos.x - r.x, e.coverPos.z - r.z),
+              });
+            }
+            if (e.rig.input.crouch) crouchFrames++;
+            if (e.peeking) peekFrames++;
+            if (e.coverMode === "hold") holdFrames++;
+            if (f > 60 * 18) distSamples.push(Math.hypot(r.x - player.x, r.z - player.z));
+            if (f % 6 === 0) {
+              exposedChecks++;
+              if (playerCanSee(r.x, r.z, r.y + (e.rig.input.crouch ? 0.85 : 1.25))) exposed++;
+            }
+          }
+          if (f % 30 === 0) {
+            timeline.push(
+              squad.map((e) => ({
+                role: e.squadRole,
+                cover: e.coverMode,
+                peek: e.peeking,
+                hp: Math.round(e.hp),
+                d: Math.hypot(e.rig.root.position.x - player.x, e.rig.root.position.z - player.z),
+              })),
+            );
+          }
+          // the player puts one man down to 15% at 12 s: a broken man should look for a way out
+          if (f === 60 * 12) squad[2].takeDamage(85, true, squad[2].rig.root.position.clone());
+          // …and he shoots back: every 2.4 s a burst cracks past whoever is most exposed on his side
+          if (f % 144 === 72) {
+            let best = null;
+            let bestD = 32;
+            for (const e of squad) {
+              if (e.isDead) continue;
+              const r = e.rig.root.position;
+              const d = Math.hypot(r.x - player.x, r.z - player.z);
+              if (d < bestD && playerCanSee(r.x, r.z, r.y + 1.2)) {
+                best = e;
+                bestD = d;
+              }
+            }
+            if (best) {
+              best.suppressed = Math.min(1, best.suppressed + 0.5);
+              stats.nearMiss++;
+            }
+          }
+        }
+
+        const frames = 60 * 26 * squad.length;
+        const summary = squad.map((e, i) => ({
+          role: e.squadRole,
+          state: e.state,
+          cover: e.coverMode,
+          hp: Math.round(e.hp),
+          dist: +Math.hypot(e.rig.root.position.x - player.x, e.rig.root.position.z - player.z).toFixed(1),
+          sample: timeline[20][i],
+        }));
+        return {
+          squad,
+          tracks,
+          timeline,
+          summary,
+          metrics: {
+            shots: stats.tracers - stat0.tracers,
+            hits: stats.playerHits - stat0.hits,
+            nearMiss: stats.nearMiss - stat0.nearMiss,
+            exposedPct: Math.round((exposed / Math.max(1, exposedChecks)) * 100),
+            coverPct: Math.round((holdFrames / frames) * 100),
+            peekFrames,
+            crouchPct: Math.round((crouchFrames / frames) * 100),
+            meanDist: +(distSamples.reduce((a, b) => a + b, 0) / Math.max(1, distSamples.length)).toFixed(1),
+            // the man the player shot down to 15% hp: does he keep coming?
+            brokenEndDist: +Math.hypot(squad[2].rig.root.position.x - player.x, squad[2].rig.root.position.z - player.z).toFixed(1),
+          },
+        };
+      }
+
+      // three seeded trials each, so the numbers are not one lucky run
+      const seeds = [11, 2027, 99031];
+      const legacyRuns = [];
+      const nowRuns = [];
+      for (const seed of seeds) legacyRuns.push(await runScenario(true, seed));
+      for (const seed of seeds) nowRuns.push(await runScenario(false, seed));
+      const avg = (runs) => {
+        const keys = Object.keys(runs[0].metrics);
+        const out = {};
+        for (const k of keys) out[k] = Math.round(runs.reduce((a, r) => a + r.metrics[k], 0) / runs.length);
+        return out;
+      };
+      const legacy = { metrics: avg(legacyRuns) };
+      const now = { metrics: avg(nowRuns) };
+      const { squad, tracks, timeline, summary, metrics } = nowRuns[nowRuns.length - 1];
+      /* ---------------- per-second trace, for debugging the approach --------- */
+      const probe = [];
+      for (let k = 0; k < Math.min(26, Math.floor(tracks[0].length / 10)); k++) {
+        const t = tracks[0][k * 10];
+        probe.push(`t${String(k).padStart(2)} ${t.cover.padEnd(4)} ${t.role.padEnd(6)} d=${t.dc.toFixed(1)} at(${t.x.toFixed(1)},${t.z.toFixed(1)})${t.peek ? " PEEK" : ""}`);
+      }
+
+      /* ---------------- figure: where they went and what they were doing ----- */
+      const W = 1000;
+      const H = 660;
+      const cv = document.createElement("canvas");
+      cv.id = "map";
+      cv.width = W * 2;
+      cv.height = H * 2;
+      cv.style.width = W + "px";
+      cv.style.height = H + "px";
+      document.body.appendChild(cv);
+      const g = cv.getContext("2d");
+      g.scale(2, 2);
+      g.fillStyle = "#0b0f15";
+      g.fillRect(0, 0, W, H);
+
+      const mapH = 430;
+      const minX = -22, maxX = 18, minZ = -30, maxZ = 6;
+      const padX = 46, padT = 58, padB = 22;
+      const sx = (x) => padX + ((x - minX) / (maxX - minX)) * (W - padX * 2);
+      const sz = (z) => padT + ((z - minZ) / (maxZ - minZ)) * (mapH - padT - padB);
+      const colors = ["#e5a93c", "#ff5a4a", "#38bdf8"];
+
+      // cover blocks
+      for (const [x, z, w, d, h] of BLOCKS) {
+        const wpx = ((w / (maxX - minX)) * (W - padX * 2));
+        const dpx = ((d / (maxZ - minZ)) * (mapH - padT - padB));
+        g.fillStyle = `rgba(148,163,184,${0.1 + Math.min(0.24, h * 0.12)})`;
+        g.strokeStyle = "rgba(148,163,184,0.45)";
+        g.fillRect(sx(x - w / 2), sz(z - d / 2), wpx, dpx);
+        g.strokeRect(sx(x - w / 2), sz(z - d / 2), wpx, dpx);
+      }
+
+      // player and his arc of fire
+      g.fillStyle = "rgba(45,212,191,0.10)";
+      g.beginPath();
+      g.moveTo(sx(player.x), sz(player.z));
+      g.arc(sx(player.x), sz(player.z), 150, -Math.PI * 0.5 - 0.85, -Math.PI * 0.5 + 0.85);
+      g.closePath();
+      g.fill();
+      g.fillStyle = "#2dd4bf";
+      g.beginPath();
+      g.arc(sx(player.x), sz(player.z), 6, 0, Math.PI * 2);
+      g.fill();
+      g.font = "600 11px ui-monospace, monospace";
+      g.fillText("PLAYER", sx(player.x) + 10, sz(player.z) + 4);
+
+      tracks.forEach((tr, i) => {
+        g.strokeStyle = colors[i];
+        g.lineWidth = 2;
+        g.globalAlpha = 0.85;
+        g.beginPath();
+        tr.forEach((q, k) => (k ? g.lineTo(sx(q.x), sz(q.z)) : g.moveTo(sx(q.x), sz(q.z))));
+        g.stroke();
+        g.globalAlpha = 1;
+        // every frame he was tucked behind cover
+        g.fillStyle = "rgba(229,169,60,0.55)";
+        tr.forEach((q) => {
+          if (q.cover === "hold") g.fillRect(sx(q.x) - 1, sz(q.z) - 1, 2, 2);
+        });
+        // where he was peeking out
+        g.fillStyle = "#f8fafc";
+        tr.forEach((q) => {
+          if (q.peek) g.fillRect(sx(q.x) - 0.5, sz(q.z) - 0.5, 1, 1);
+        });
+        const endP = tr[tr.length - 1];
+        g.fillStyle = colors[i];
+        g.beginPath();
+        g.arc(sx(endP.x), sz(endP.z), 5, 0, Math.PI * 2);
+        g.fill();
+        g.font = "700 12px ui-monospace, monospace";
+        const label = `NPC ${i + 1} · ${summary[i].role}`;
+        g.fillText(label, sx(endP.x) + 9, sz(endP.z) - 7);
+      });
+
+      g.fillStyle = "#f2efe9";
+      g.font = "700 17px ui-monospace, monospace";
+      g.fillText("NPC FIRE AND MOVEMENT", padX, 30);
+      g.fillStyle = "#7d8696";
+      g.font = "11px ui-monospace, monospace";
+      g.fillText("26 s of a three-man advance on an entrenched player · amber = holding cover · white = leaning out to shoot", padX, 46);
+
+      /* ---- legacy vs now ---- */
+      const cmp = (label, x, color) => {
+        const y = H - 62 + (label === "NOW" ? 22 : 0);
+        g.fillStyle = color;
+        g.font = "700 11px ui-monospace, monospace";
+        g.fillText(label, padX, y);
+        g.fillStyle = "#cbd5e1";
+        g.font = "11px ui-monospace, monospace";
+        g.fillText(
+          `${x.exposedPct}% of the time in the player's line of fire · ${x.coverPct}% tucked behind cover · ` +
+            `${x.peekFrames} peeks · ${x.shots} rounds fired / ${x.hits} hits on the player`,
+          padX + 52,
+          y,
+        );
+      };
+      g.strokeStyle = "rgba(255,255,255,0.12)";
+      g.beginPath();
+      g.moveTo(padX, H - 72);
+      g.lineTo(W - padX, H - 72);
+      g.stroke();
+      cmp("LEGACY", legacy.metrics, "#8b93a3");
+      cmp("NOW", now.metrics, "#e5a93c");
+
+      /* ---- job timeline ---- */
+      const tlY = mapH + 26;
+      g.fillStyle = "#f2efe9";
+      g.font = "700 13px ui-monospace, monospace";
+      g.fillText("SQUAD JOBS OVER TIME", padX, tlY - 4);
+
+      const tlW = W - padX * 2 - 96;
+      const total = tracks[0].length;
+      const roleColor = { pin: "#e5a93c", flank: "#ff5a4a", assault: "#38bdf8" };
+      tracks.forEach((tr, i) => {
+        const y = tlY + 14 + i * 34;
+        g.fillStyle = "#9aa4b2";
+        g.font = "600 11px ui-monospace, monospace";
+        g.fillText(`NPC ${i + 1}`, padX, y + 13);
+        let prev = tr[0].role;
+        let runStart = 0;
+        for (let k = 1; k <= tr.length; k++) {
+          if (k === tr.length || tr[k].role !== prev) {
+            const x0 = padX + 62 + (runStart / total) * tlW;
+            const x1 = padX + 62 + (k / total) * tlW;
+            g.fillStyle = roleColor[prev];
+            g.globalAlpha = 0.85;
+            g.fillRect(x0, y, Math.max(1.5, x1 - x0), 18);
+            g.globalAlpha = 1;
+            if (x1 - x0 > 46) {
+              g.fillStyle = "#08121a";
+              g.font = "700 10px ui-monospace, monospace";
+              g.fillText(prev.toUpperCase(), x0 + 5, y + 13);
+            }
+            prev = tr[k]?.role ?? prev;
+            runStart = k;
+          }
+        }
+        // cover occupancy underneath
+        g.fillStyle = "rgba(229,169,60,0.9)";
+        tr.forEach((q, k) => {
+          if (q.cover === "hold") g.fillRect(padX + 62 + (k / total) * tlW, y + 20, Math.max(1, tlW / total), 2);
+        });
+      });
+
+      const m = (x) =>
+        `${String(x.exposedPct).padStart(3)}% exposed  ${String(x.coverPct).padStart(2)}% in cover  ${String(x.crouchPct).padStart(2)}% crouched  ` +
+        `${String(x.peekFrames).padStart(4)} peeks  ${String(x.shots).padStart(3)} shots / ${String(x.hits).padStart(3)} hits  ` +
+        `${String(x.nearMiss).padStart(3)} near misses  mean ${x.meanDist} m  broken man ends at ${x.brokenEndDist} m`;
+      const text =
+        `LEGACY  ${m(legacy.metrics)}\nNOW     ${m(now.metrics)}\n` +
+        `comms: ${[...new Set(stats.comms)].join(", ") || "none"}\n` +
+        summary
+          .map(
+            (s, i) =>
+              `NPC ${i + 1}: ${s.role} · ${s.state} · cover ${s.cover} · hp ${s.hp} · ${s.dist} m` +
+              (s.sample ? `  (t+10s: ${s.sample.role}/${s.sample.cover}, ${s.sample.d.toFixed(1)} m)` : ""),
+          )
+          .join("\n");
+
+      tag.textContent = text;
+      window.__npc = { summary, timeline, stats, tracks, text, probe, legacy: legacy.metrics, now: metrics };
+      document.title = "npc-probe done";
+    </script>
+  </body>
+</html>
