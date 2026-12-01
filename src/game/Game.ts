@@ -844,6 +844,7 @@ export class Game {
   /** the live combat host, kept so late-spawned squads can build */
   private combatHost: CombatHost | null = null;
   private dirScratch = new THREE.Vector3();
+  private targetScratch = new THREE.Vector3();
   /** kills of the mission's authored roster (reinforcements excluded) */
   private coreKills = 0;
   /** reinforcement fighters, excluded from elimination/halfway maths */
@@ -896,6 +897,8 @@ export class Game {
   private phase: HudState["phase"] = "idle";
   private extractBeacon: GuidanceBeacon | null = null;
   private rescueBeacon: GuidanceBeacon | null = null;
+  /** marks the prop the active objective points at (terminals, cases, crates, hostages) */
+  private objectiveBeacon: GuidanceBeacon | null = null;
   private interactables: InteractableInstance[] = [];
   private activeInteract: InteractableInstance | null = null;
   private interactHoldT = 0;
@@ -1744,6 +1747,11 @@ export class Game {
       this.rescueBeacon.dispose();
       this.rescueBeacon = null;
     }
+    if (this.objectiveBeacon) {
+      this.missionRoot.remove(this.objectiveBeacon.group);
+      this.objectiveBeacon.dispose();
+      this.objectiveBeacon = null;
+    }
 
     // dispose previous mission content
     if (this.rig) this.rig.setVisible(true);
@@ -1983,6 +1991,7 @@ export class Game {
       this.extractBeacon = extract;
       this.missionRoot.add(extract.group);
     }
+    if (!mission.practice) this.ensureObjectiveBeacon(mission);
     if (mission.rescue) {
       const rescue = new GuidanceBeacon({
         color: 0xffc857,
@@ -3467,6 +3476,7 @@ export class Game {
         changed = true;
       }
     }
+    this.updateObjectiveBeacon(dt, mDef);
     this.directionHudT += dt;
     if (changed && this.directionHudT >= 0.35) {
       this.directionHudT = 0;
@@ -3474,42 +3484,103 @@ export class Game {
     }
   }
 
-  private objectiveDistanceTo(o: ObjectiveState, mDef: MissionDef): number | null {
-    const p = this.rig?.root.position;
-    if (!p) return null;
+  /**
+   * Nearest live target for an objective, written into `out` (+Z north frame, level space).
+   * Returns false when the slot has nothing left to walk to.
+   */
+  private objectiveTargetInto(o: ObjectiveState, mDef: MissionDef, out: THREE.Vector3): boolean {
     const def = mDef.objectives.find((x) => x.id === o.id);
-    if (!def) return null;
+    if (!def) return false;
+    const p = this.rig?.root.position;
     const site = this.activeContract?.site ?? null;
     let best = Infinity;
-    const consider = (x: number, z: number) => {
-      const d = Math.hypot(p.x - x, p.z - z);
-      if (d < best) best = d;
+    const consider = (x: number, y: number, z: number) => {
+      const d = p ? (p.x - x) * (p.x - x) + (p.z - z) * (p.z - z) : 0;
+      if (d < best) {
+        best = d;
+        out.set(x, y, z);
+      }
     };
     if (def.kind === "interact") {
       for (const inst of this.interactables) {
-        if (!inst.done && inst.def.objId === o.id) consider(inst.pos.x, inst.pos.z);
+        if (!inst.done && inst.def.objId === o.id) consider(inst.pos.x, inst.pos.y, inst.pos.z);
       }
     } else if (def.kind === "destroy") {
       for (const mesh of this.level?.destroyables ?? []) {
         if (!mesh.visible) continue;
         mesh.getWorldPosition(this.dirScratch);
-        consider(this.dirScratch.x, this.dirScratch.z);
+        consider(this.dirScratch.x, this.dirScratch.y, this.dirScratch.z);
       }
     } else if (def.kind === "boss") {
       const b = this.bossEntity;
-      if (b && !b.isDead) consider(b.rig.root.position.x, b.rig.root.position.z);
+      if (b && !b.isDead) consider(b.rig.root.position.x, b.rig.root.position.y, b.rig.root.position.z);
     } else if (def.kind === "eliminate") {
       for (const e of this.enemies) {
         if (e.isDead || this.reinforcements.has(e)) continue;
-        consider(e.rig.root.position.x, e.rig.root.position.z);
+        consider(e.rig.root.position.x, e.rig.root.position.y, e.rig.root.position.z);
       }
     } else if (def.kind === "rescue") {
-      if (this.npc) consider(this.npc.x, this.npc.z);
+      if (this.npc) consider(this.npc.x, this.npc.y ?? 0, this.npc.z);
     } else if (def.kind === "reach" && def.at) {
       const [tx, , tz] = site ? localToWorldMissionPos(site, def.at[0], 0, def.at[1]) : [def.at[0], 0, def.at[1]];
-      consider(tx, tz);
+      const ty = this.level ? this.level.groundHeightAt(tx, tz, (p?.y ?? 0) + 4) : 0;
+      consider(tx, ty, tz);
     }
-    return best === Infinity ? null : Math.round(best);
+    return best !== Infinity;
+  }
+
+  private objectiveDistanceTo(o: ObjectiveState, mDef: MissionDef): number | null {
+    const p = this.rig?.root.position;
+    if (!p) return null;
+    if (!this.objectiveTargetInto(o, mDef, this.targetScratch)) return null;
+    return Math.round(Math.hypot(p.x - this.targetScratch.x, p.z - this.targetScratch.z));
+  }
+
+  /**
+   * Short column over whatever the active slot points at. Static props only (a boss or a body is
+   * not a waypoint), hidden on another storey and once the player is standing on it.
+   */
+  /** Short column over whatever the active objective points at (created once per mission/contract). */
+  private ensureObjectiveBeacon(def: MissionDef) {
+    if (this.objectiveBeacon) return;
+    const beacon = new GuidanceBeacon({
+      color: def.accent,
+      radius: 0.8,
+      height: 7.5,
+      intensity: 0.5,
+      visible: false,
+    });
+    this.objectiveBeacon = beacon;
+    this.missionRoot.add(beacon.group);
+  }
+
+  private updateObjectiveBeacon(dt: number, mDef: MissionDef) {
+    const beacon = this.objectiveBeacon;
+    if (!beacon) return;
+    const p = this.rig?.root.position;
+    const active = this.objectives.find((o) => o.active);
+    const def = active ? mDef.objectives.find((x) => x.id === active.id) : undefined;
+    if (!p || !active || !def || (def.kind !== "interact" && def.kind !== "destroy" && def.kind !== "rescue")) {
+      beacon.visible = false;
+      return;
+    }
+    if (!this.objectiveTargetInto(active, mDef, this.targetScratch)) {
+      beacon.visible = false;
+      return;
+    }
+    const t = this.targetScratch;
+    const d = Math.hypot(p.x - t.x, p.z - t.z);
+    const sameStorey = Math.abs(p.y - t.y) < 6;
+    if (d < 3.2 || !sameStorey) {
+      beacon.visible = false;
+      return;
+    }
+    beacon.visible = d < 90;
+    if (!beacon.visible) return;
+    beacon.group.position.set(t.x, t.y + 0.02, t.z);
+    beacon.setColor(mDef.accent);
+    beacon.setIntensity(clamp(0.95 - d / 130, 0.25, 0.8));
+    beacon.update(dt);
   }
 
   /* ---------------------------------------------------------------- *
@@ -3885,6 +3956,11 @@ export class Game {
       this.rescueBeacon.dispose();
       this.rescueBeacon = null;
     }
+    if (this.objectiveBeacon) {
+      this.missionRoot.remove(this.objectiveBeacon.group);
+      this.objectiveBeacon.dispose();
+      this.objectiveBeacon = null;
+    }
     if (this.contractGroup) {
       this.missionRoot.remove(this.contractGroup);
       disposeObject(this.contractGroup);
@@ -4050,6 +4126,7 @@ export class Game {
       mission: def,
     };
     this.combatHost = host;
+    this.ensureObjectiveBeacon(def);
 
     // Build localized Recast NavMesh + JoltPhysics around the active open-world compound
     if (typeof window !== "undefined") {
@@ -9425,8 +9502,8 @@ export class Game {
       };
     }
 
-    // Active step inside mission / compound
-    const nextObj = this.objectives.find((o) => !o.done && o.id !== "extract" && o.id !== "travel");
+    // Active step inside mission / compound — the same slot the HUD spotlights
+    const nextObj = this.objectives.find((o) => o.active && o.id !== "extract" && o.id !== "travel");
     if (nextObj) {
       if (nextObj.id === "boss" && this.bossEntity && !this.bossEntity.isDead) {
         const distM = Math.round(p.distanceTo(this.bossEntity.rig.root.position));

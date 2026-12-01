@@ -2,7 +2,8 @@
 
 Probe: `test/mission-direction-probe.html` (65 pure-function checks, no WebGL).
 Images in this folder: `mission-direction-hud.png` (lockdown / comms cut),
-`mission-direction-hud-sweep.png` (sweep, wave inbound), `mission-direction-briefing.png`.
+`mission-direction-hud-sweep.png` (sweep, wave inbound), `mission-direction-briefing.png`,
+`mission-direction-beacon.png` (active-step marker in world).
 
 ```
 LD_LIBRARY_PATH=/tmp/al2023/lib:/tmp/swift node /tmp/dirprobe.cjs     # the maths
@@ -69,6 +70,29 @@ The radio/dialogue card used to be pinned at `top-36`, i.e. a fixed guess at the
 objective list. With staging it now lives in the same flow column as the header and objectives
 (`DialogueCard`), so a five-objective mission pushes it down instead of hiding the list — the
 overlap that used to happen on missions 4 and 6 is gone.
+
+The bottom-centre directive bar already picked a "next step" with its own `find(!done)`; it now
+reads the same `active` flag, so the spotlight, the distance chip, the in-world marker and the
+directive can never disagree about which step is current.
+
+## 2a. In-world marker for the active step
+
+A third `GuidanceBeacon` (`objectiveBeacon`, mission accent, 0.8 m radius, 7.5 m) sits over the
+prop the active slot points at — the same fresnel column, dust and ground pool as the extraction
+marker, just short and quiet. It is deliberately narrow in scope:
+
+| active kind | marker |
+|---|---|
+| `interact` (terminals, cases, diamond, bullion) | yes, nearest unfinished prop |
+| `destroy` (jammers, relays, crates) | yes, nearest surviving prop |
+| `rescue` | yes, the hostage |
+| `boss` / `eliminate` | no — a beacon on a moving person reads as a bug |
+| `reach` | no — extraction already owns a beacon |
+
+It hides below 3.2 m (you are already there), above 90 m, and whenever the prop is on another
+storey (|Δy| ≥ 6 m), and its intensity falls off with distance. Verified by standing a beacon on a
+stand-in prop 22 m in front of the player in the calibration range: `visible true`,
+`group.position (0, 0.02, 22)`, HUD chip `22m` (screenshot `mission-direction-beacon.png`).
 
 ## 3. Escalation ladder
 
