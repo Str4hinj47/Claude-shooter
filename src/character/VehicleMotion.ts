@@ -101,6 +101,8 @@ export interface MountFrame {
   headPitch: number;
   /** 0..1 how much of the normal walking stride to keep (0 = legs fully IK'd) */
   footLock: number;
+  /** extra body turn away from the car's heading, radians (he turns in towards the door) */
+  yawOffset?: number;
 }
 
 const _v1 = new THREE.Vector3();
@@ -326,6 +328,7 @@ export function sampleMount(
   const right = new THREE.Vector3(Math.cos(anchors.yaw), 0, -Math.sin(anchors.yaw));
 
   out.yaw = anchors.yaw;
+  out.yawOffset = 0;
   out.footLock = 0;
   out.handL.copy(anchors.handL);
   out.handR.copy(anchors.handR);
@@ -353,6 +356,9 @@ export function sampleMount(
       out.handL.copy(nrp(standHip, 0.06, 0.1, -0.42));
       out.weight = 0.55 * k;
       out.torsoPitch = 0.12 * k;
+      // shoulders open towards the door he is reaching for
+      out.yawOffset = -0.5 * k;
+      out.yaw = anchors.yaw + out.yawOffset;
       return "openDoor";
     }
     if (u < 0.52) {
@@ -367,6 +373,8 @@ export function sampleMount(
       out.weight = 0.55 + 0.45 * k;
       out.torsoPitch = 0.12 + 0.34 * k;
       out.headPitch = -0.22 * k;
+      out.yawOffset = -0.5 * (1 - k);
+      out.yaw = anchors.yaw + out.yawOffset;
       return "stepIn";
     }
     // settle into the seat: hips down, both feet on the floor pan, hands to the wheel

@@ -49,7 +49,7 @@ weight)` and drives the door from the same clock (`doorAmountFor`).
 
 | u | beat | what the body does |
 | --- | --- | --- |
-| 0.00–0.22 | hand on the handle | stands at the door, right hand on the latch, door swings to 62° |
+| 0.00–0.22 | hand on the handle | stands at the door, shoulders turned 0.5 rad in, right hand on the latch, door swings to 62° |
 | 0.22–0.52 | knee up on the sill | root slides in, right foot leads onto the floor pan, hips stay up |
 | 0.52–1.00 | duck and settle | torso pitches 0.34 rad, head drops under the roofline, both feet down, both hands to the wheel, door shuts behind him |
 
