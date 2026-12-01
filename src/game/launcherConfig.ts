@@ -5,6 +5,8 @@ export interface GraphicsProfileSpec {
   label: string;
   tagline: string;
   maxDpr: number;
+  /** Multisample count on the composer's HDR buffer (0 disables MSAA). */
+  msaaSamples: number;
   useComposer: boolean;
   useN8ao: boolean;
   smaaPreset: "LOW" | "MEDIUM" | "HIGH";
@@ -28,6 +30,7 @@ export const GRAPHICS_PROFILES: Record<GraphicsPresetId, GraphicsProfileSpec> = 
     label: "SAFE / LOW VRAM",
     tagline: "Direct renderer, zero post-FX targets, procedural houses, fast boot — crash-proof on low-RAM GPUs.",
     maxDpr: 1.0,
+    msaaSamples: 0,
     useComposer: false,
     useN8ao: false,
     smaaPreset: "LOW",
@@ -47,43 +50,45 @@ export const GRAPHICS_PROFILES: Record<GraphicsPresetId, GraphicsProfileSpec> = 
   balanced: {
     id: "balanced",
     label: "BALANCED (RECOMMENDED)",
-    tagline: "SMAA + Bloom, 1024px sun shadow, throttled GLB streaming, no heavy AO pass — smooth 60 FPS.",
-    maxDpr: 1.25,
+    tagline: "4x MSAA + SMAA + Bloom, 2048px sun shadow, native-resolution pixels, throttled GLB streaming — smooth 60 FPS.",
+    maxDpr: 1.5,
+    msaaSamples: 4,
     useComposer: true,
     useN8ao: false,
-    smaaPreset: "MEDIUM",
+    smaaPreset: "HIGH",
     shadowsEnabled: true,
-    nearShadowSize: 1024,
+    nearShadowSize: 2048,
     farShadowEnabled: false,
-    farShadowSize: 512,
+    farShadowSize: 1024,
     cubeSize: 64,
     nearRadius: 230,
     lodRadius: 620,
     prewarmRadius: 300,
     maxHouseGlbs: true,
-    maxTrafficModels: 8,
-    maxAnisotropy: 4,
+    maxTrafficModels: 10,
+    maxAnisotropy: 8,
     enableJolt: true,
   },
   ultra: {
     id: "ultra",
     label: "ULTRA / DEDICATED GPU",
-    tagline: "Half-res N8AO contact shadows, dual-cascade 1536px/1024px shadows, full 780m skyline & car fleet.",
-    maxDpr: 1.5,
+    tagline: "Half-res N8AO contact shadows, dual-cascade 2048px/1536px shadows, full 780m skyline & car fleet.",
+    maxDpr: 2.0,
+    msaaSamples: 4,
     useComposer: true,
     useN8ao: true,
     smaaPreset: "HIGH",
     shadowsEnabled: true,
-    nearShadowSize: 1536,
+    nearShadowSize: 2048,
     farShadowEnabled: true,
-    farShadowSize: 1024,
+    farShadowSize: 1536,
     cubeSize: 128,
     nearRadius: 280,
     lodRadius: 780,
     prewarmRadius: 400,
     maxHouseGlbs: true,
     maxTrafficModels: 13,
-    maxAnisotropy: 4,
+    maxAnisotropy: 16,
     enableJolt: true,
   },
 };
@@ -202,9 +207,12 @@ export const CORE_PRECACHE_ASSETS: string[] = [
   "animations/combat/jab.glb",
   "animations/combat/cross.glb",
   "animations/combat/block.glb",
+  // Street traffic bodies (parked rows + AI lanes). These are the detailed
+  // models now - the old placeholder car GLBs are no longer used.
   "models/golf.glb",
-  "models/civic.glb",
-  "models/police_cruiser.glb",
+  "models/rangerover.glb",
+  "models/mercedes.glb",
+  "models/challenger.glb",
 ];
 
 /**

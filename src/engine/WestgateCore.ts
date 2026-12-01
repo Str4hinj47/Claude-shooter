@@ -106,6 +106,15 @@ export class EngineJobScheduler {
 export class WestgateEngineCore {
   readonly jobs = new EngineJobScheduler();
 
+  /**
+   * Fired whenever the adaptive scaler changes the renderer pixel ratio.
+   * The post-processing composer keeps its own render targets, so anything that
+   * changes DPR has to resize them too - otherwise the final image is rendered
+   * into a stale, smaller buffer and stretched to the canvas, which is exactly
+   * how a sharp frame turns into a pixelated one.
+   */
+  onDprChange: ((dpr: number) => void) | null = null;
+
   private profile: GraphicsProfileSpec = getLauncherProfile();
   private emaFrameMs = 16.6;
   private emaCpuMs = 4.0;
@@ -175,6 +184,20 @@ export class WestgateEngineCore {
     return 10.0;
   }
 
+  /**
+   * Supersampling ceiling from a pixel budget, not just a DPR multiplier: a 2x
+   * multiplier on a 4K panel is 33 MP and will never hold a frame rate, while on
+   * a 1080p panel the same 2x is only 8 MP and looks excellent. Budgets are per
+   * preset so ultra actually gets sharper on mid-size displays.
+   */
+  private pixelBudgetDpr(): number {
+    if (typeof window === "undefined") return 1;
+    const w = Math.max(1, window.innerWidth || 1920);
+    const h = Math.max(1, window.innerHeight || 1080);
+    const budget = this.profile.id === "ultra" ? 8.4e6 : 4.2e6;
+    return Math.max(1, Math.sqrt(budget / (w * h)));
+  }
+
   getRecommendedDpr(): number {
     return this.currentDpr;
   }
@@ -194,18 +217,23 @@ export class WestgateEngineCore {
     if (renderer) {
       this.dprCooldown = Math.max(0, this.dprCooldown - rawDtSec);
       const nativeDpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
-      const maxDpr = Math.min(nativeDpr, this.profile.maxDpr);
-      const minDpr = this.profile.id === "safe" ? 0.72 : 0.85;
+      const maxDpr = Math.min(nativeDpr, this.profile.maxDpr, this.pixelBudgetDpr());
+      // Never render below the display's native resolution on the two quality
+      // presets: sub-native DPR is what made silhouettes and thin geometry look
+      // pixelated. Effects/streaming get scaled down first instead.
+      const minDpr = this.profile.id === "safe" ? 0.85 : 1.0;
 
       // Adaptive DPR scaler to keep frame times responsive without oscillation
       if (this.dprCooldown <= 0) {
-        if (this.emaFrameMs > 26 && this.currentDpr > minDpr) {
+        if (this.emaFrameMs > 22 && this.currentDpr > minDpr) {
           this.currentDpr = Math.max(minDpr, +(this.currentDpr - 0.1).toFixed(2));
           renderer.setPixelRatio(this.currentDpr);
+          this.onDprChange?.(this.currentDpr);
           this.dprCooldown = 1.5;
-        } else if (this.emaFrameMs < 15.5 && this.currentDpr < maxDpr && this.vramPressure === "nominal") {
+        } else if (this.emaFrameMs < 13.8 && this.currentDpr < maxDpr && this.vramPressure === "nominal") {
           this.currentDpr = Math.min(maxDpr, +(this.currentDpr + 0.05).toFixed(2));
           renderer.setPixelRatio(this.currentDpr);
+          this.onDprChange?.(this.currentDpr);
           this.dprCooldown = 3.0;
         }
       }

@@ -24,6 +24,25 @@ export interface CarModel {
 }
 
 const FERRARI_SKEW = 0;
+
+/**
+ * Street traffic used to be a set of ~120 KB placeholder GLBs (blocky body, four
+ * wheels stuck on the corners) while the player drove a 2-4 MB detailed car. Any
+ * parked row therefore read as toy cars next to the hero vehicle. These ids now
+ * borrow a detailed model instead: the body is a real car mesh, and the id only
+ * keeps its own paint, physics spec and spawn weighting.
+ */
+const MODEL_SOURCE: Partial<Record<TrafficId, TrafficId>> = {
+  compact: "golf",
+  hatch: "golf",
+  crossover: "rangerover",
+  taxi: "mercedes",
+  police_cruiser: "challenger",
+};
+
+function sourceFor(id: TrafficId): TrafficId {
+  return MODEL_SOURCE[id] ?? id;
+}
 const ORIENTATION: Record<TrafficId, number> = {
   golf: 0,
   mercedes: 0,
@@ -704,6 +723,25 @@ export class ModelLibrary {
     return this.models.get(id) ?? null;
   }
 
+  private preparedScenes = new Map<TrafficId, Promise<THREE.Group>>();
+
+  private preparedScene(src: TrafficId): Promise<THREE.Group> {
+    const cached = this.preparedScenes.get(src);
+    if (cached) return cached;
+    const base = (import.meta as unknown as { env?: { BASE_URL?: string } }).env?.BASE_URL ?? "/";
+    const pending = (async (): Promise<THREE.Group> => {
+      const gltf: GLTF = await this.loader.loadAsync(`${base}models/${src}.glb`);
+      const scene = gltf.scene;
+      scene.name = src;
+      prepareNpcModel(scene, src);
+      scene.rotation.y = ORIENTATION[src];
+      scene.updateMatrixWorld(true);
+      return scene;
+    })();
+    this.preparedScenes.set(src, pending);
+    return pending;
+  }
+
   async loadModel(id: TrafficId): Promise<CarModel | null> {
     const existing = this.models.get(id);
     if (existing) return existing;
@@ -713,12 +751,13 @@ export class ModelLibrary {
     const promise = (async (): Promise<CarModel | null> => {
       try {
         await MeshoptDecoder.ready;
-        const base = (import.meta as unknown as { env?: { BASE_URL?: string } }).env?.BASE_URL ?? "/";
-        const gltf: GLTF = await this.loader.loadAsync(`${base}models/${id}.glb`);
-        const scene = gltf.scene;
+        const src = sourceFor(id);
+        // Several ids share one detailed GLB (compact/hatch -> golf, and so on).
+        // Parse and prepare each source once, then clone; clones share geometry and
+        // textures, so a shared body costs no extra VRAM.
+        const prepared = await this.preparedScene(src);
+        const scene = prepared.clone(true);
         scene.name = id;
-        prepareNpcModel(scene, id);
-        scene.rotation.y = ORIENTATION[id];
         scene.updateMatrixWorld(true);
         const box = new THREE.Box3().setFromObject(scene);
         const size = box.getSize(new THREE.Vector3());
@@ -731,14 +770,14 @@ export class ModelLibrary {
         scene.traverse((o) => {
           if ((o as THREE.Mesh).isMesh) {
             const mesh = o as THREE.Mesh;
-            upgradeVehicleMeshResolution(mesh, id);
+            upgradeVehicleMeshResolution(mesh, src);
             mesh.castShadow = true;
             mesh.receiveShadow = true;
             mesh.frustumCulled = true;
             const tuneOne = (m: THREE.Material) => {
               let out = tuned.get(m);
               if (!out) {
-                out = tuneAutomotiveMaterial(m, id);
+                out = tuneAutomotiveMaterial(m, src);
                 tuned.set(m, out);
               }
               return out;
@@ -755,7 +794,7 @@ export class ModelLibrary {
         const normalized = new THREE.Group();
         normalized.add(scene);
         if (id === "mustang") exposeMustangValanceSignals(normalized);
-        rigWheels(normalized, id);
+        rigWheels(normalized, src);
 
         // Ground contact ambient occlusion shadow beneath chassis so cars never appear to float
         const contactMat = new THREE.MeshBasicMaterial({

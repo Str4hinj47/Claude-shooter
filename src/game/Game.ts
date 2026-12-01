@@ -813,6 +813,7 @@ export class Game {
     const gfx = getLauncherProfile();
     this.renderer = new THREE.WebGLRenderer({ antialias: !gfx.useComposer, powerPreference: "high-performance", preserveDrawingBuffer: false });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, gfx.maxDpr));
+    westgateEngine.onDprChange = () => this.resize();
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.0;
@@ -2348,7 +2349,10 @@ export class Game {
       const h = Math.max(2, this.container.clientHeight || window.innerHeight);
       const composer = new EffectComposer(this.renderer, {
         frameBufferType: THREE.HalfFloatType,
-        multisampling: 0,
+        // True MSAA on the HDR buffer. SMAA alone left hard 1-pixel stair-steps on
+        // car silhouettes, thin window mullions and railings; MSAA resolves those
+        // geometry edges before SMAA cleans up the remaining shader/alpha edges.
+        multisampling: gfx.msaaSamples,
       });
       composer.setSize(w, h, false);
       composer.addPass(new RenderPass(this.scene, this.camera));
@@ -2407,7 +2411,9 @@ export class Game {
   private applyPerfTier() {
     const nativeDpr = window.devicePixelRatio || 1;
     const baseCap = getLauncherProfile().maxDpr;
-    const cap = this.perfTier === 0 ? baseCap : this.perfTier === 1 ? Math.min(baseCap, 1.15) : 1.0;
+    // Tiers trade effects and streaming distance first; resolution never drops
+    // under the native pixel grid, because that is what reads as "pixelated".
+    const cap = this.perfTier === 0 ? baseCap : this.perfTier === 1 ? Math.min(baseCap, 1.25) : 1.0;
     const nextDpr = Math.min(nativeDpr, cap);
     if (Math.abs(this.renderer.getPixelRatio() - nextDpr) > 0.02) {
       this.renderer.setPixelRatio(nextDpr);
