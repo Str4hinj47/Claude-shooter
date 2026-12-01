@@ -1,0 +1,321 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Vehicle mount probe</title>
+    <style>
+      html, body { margin: 0; background: #05070a; color: #cbd5e1; font: 11px/1.4 ui-monospace, monospace; }
+      #grid { display: grid; grid-template-columns: repeat(3, 632px); gap: 4px; padding: 4px; }
+      .cell { position: relative; }
+      .cap { position: absolute; left: 8px; top: 6px; color: #7dd3fc; text-shadow: 0 0 6px #000; letter-spacing: .04em; }
+      .sub { position: absolute; left: 8px; bottom: 6px; color: #94a3b8; text-shadow: 0 0 6px #000; }
+      #tag { padding: 6px 8px; color: #64748b; white-space: pre; }
+    </style>
+  </head>
+  <body>
+    <div id="tag">building…</div>
+    <div id="grid"></div>
+    <script type="importmap">
+      { "imports": { "three": "/node_modules/three/build/three.module.js", "three/addons/": "/node_modules/three/examples/jsm/" } }
+    </script>
+    <script type="module">
+      import * as THREE from "three";
+      import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+      import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
+      import * as SkeletonUtils from "three/addons/utils/SkeletonUtils.js";
+      import { SoldierRig } from "/src/character/SoldierRig.ts";
+      import {
+        MountAnimation,
+        applyMountPose,
+        doorAmountFor,
+        makeMountFrame,
+        resolveMountBones,
+        sampleMount,
+        sampleSeated,
+      } from "/src/character/VehicleMotion.ts";
+      import { driverAnchors, doorLocalFor, crewPassengerAnchors, DOOR_MAX_RAD } from "/src/game/vehicles/vehicleSeats.ts";
+
+      const W = 632;
+      const H = 400;
+      const loader = new GLTFLoader();
+      loader.setMeshoptDecoder(MeshoptDecoder);
+      const grid = document.getElementById("grid");
+      const log = [];
+      const stats = [];
+
+      const [carGltf, cruiserGltf, copGltf] = await Promise.all([
+        loader.loadAsync("/models/mercedes.glb"),
+        loader.loadAsync("/models/police_cruiser.glb"),
+        loader.loadAsync("/characters/police.glb"),
+      ]);
+      const mercedes = carGltf.scene;
+      const cruiser = cruiserGltf.scene;
+      cruiser.scale.setScalar(1.14); // ModelLibrary's cruiser scale
+      const dims = {
+        mercedes: new THREE.Box3().setFromObject(mercedes).getSize(new THREE.Vector3()),
+        cruiser: new THREE.Box3().setFromObject(cruiser).getSize(new THREE.Vector3()),
+        cruiserUnscaled: new THREE.Box3().setFromObject(cruiserGltf.scene).getSize(new THREE.Vector3()),
+      };
+
+      function buildScene() {
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(W, H);
+        renderer.outputColorSpace = THREE.SRGBColorSpace;
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x0b1018);
+        scene.add(new THREE.HemisphereLight(0xcfe3ff, 0x2a3444, 1.5));
+        const sun = new THREE.DirectionalLight(0xfff2dc, 2.7);
+        sun.position.set(-5, 9, 6);
+        scene.add(sun);
+        const ground = new THREE.Mesh(
+          new THREE.PlaneGeometry(60, 60),
+          new THREE.MeshStandardMaterial({ color: 0x3a4456, roughness: 0.92 }),
+        );
+        ground.rotation.x = -Math.PI / 2;
+        scene.add(ground);
+        return { renderer, scene };
+      }
+
+      function addCar(scene, template, name) {
+        const group = new THREE.Group();
+        const inner = template.clone(true);
+        inner.rotation.y = Math.PI;
+        group.add(inner);
+        scene.add(group);
+        const door = inner.getObjectByName("door_fl") ?? inner.getObjectByName("door_front_left") ?? null;
+        group.userData.driverDoor = door;
+        return { group, inner, door, name };
+      }
+
+      function seatCarOf(group, d) {
+        return { group, modelRoot: group, pos: new THREE.Vector3(), yaw: 0, width: d.x, length: d.z, height: d.y };
+      }
+
+      function copBody(scale) {
+        const clone = SkeletonUtils.clone(copGltf.scene);
+        clone.rotation.y = Math.PI;
+        clone.updateMatrixWorld(true);
+        const box = new THREE.Box3().setFromObject(clone);
+        const h = box.max.y - box.min.y;
+        if (h > 0.2) clone.scale.multiplyScalar(scale / h);
+        return clone;
+      }
+
+      const rig = await SoldierRig.load(new THREE.Scene(), undefined);
+
+      function frame(caption, sub, camPos, lookAt, setup) {
+        const { renderer, scene } = buildScene();
+        setup({ scene });
+        scene.updateMatrixWorld(true);
+        const cam = new THREE.PerspectiveCamera(36, W / H, 0.1, 200);
+        cam.position.copy(camPos);
+        cam.lookAt(lookAt);
+        renderer.render(scene, cam);
+        const cell = document.createElement("div");
+        cell.className = "cell";
+        cell.appendChild(renderer.domElement);
+        const cap = document.createElement("div");
+        cap.className = "cap";
+        cap.textContent = caption;
+        const s = document.createElement("div");
+        s.className = "sub";
+        s.textContent = sub;
+        cell.appendChild(cap);
+        cell.appendChild(s);
+        grid.appendChild(cell);
+      }
+
+      /* ---------- the sequence runner: step the real animation at 60 Hz ---------- */
+      function runTo(anim, seconds) {
+        const steps = Math.max(1, Math.round(seconds / (1 / 60)));
+        for (let i = 0; i < steps; i++) if (!anim.update(1 / 60)) break;
+        return anim;
+      }
+
+      const SIDE = new THREE.Vector3(-4.9, 1.35, 0.95);
+      const LOOK = new THREE.Vector3(-0.55, 0.8, 0.3);
+      const Q34 = new THREE.Vector3(-3.5, 2.0, 3.4);
+      const LOOK34 = new THREE.Vector3(-0.3, 0.8, 0.35);
+
+      // ---- player: getting in
+      let car = null;
+      let anchors = null;
+      for (const [cap, at, door, cam, look, sub] of [
+        ["01 · walks up, hand on the handle", 0.12, true, SIDE, LOOK, "enter · door 40% open"],
+        ["02 · knee up on the sill", 0.42, true, SIDE, LOOK, "enter · hips still above the roof"],
+        ["03 · ducking under the roofline", 0.62, true, SIDE, LOOK, "enter · torso folds, head drops"],
+        ["04 · settling into the seat", 0.86, true, SIDE, LOOK, "enter · feet on the floor pan"],
+      ]) {
+        frame(cap, sub, cam, look, ({ scene }) => {
+          const c = addCar(scene, mercedes, "mercedes");
+          car = c;
+          const seatCar = seatCarOf(c.group, dims.mercedes);
+          anchors = driverAnchors(seatCar, anchors ?? undefined, doorLocalFor(seatCar));
+          if (c.door) c.door.rotation.y = DOOR_MAX_RAD * doorAmountFor("enter", at);
+          const anim = new MountAnimation(anchors, "enter", 0.97);
+          runTo(anim, at * anim.duration);
+          if (rig.root.parent) rig.root.parent.remove(rig.root);
+          scene.add(rig.root);
+          rig.root.position.copy(anim.root);
+          rig.root.rotation.y = anim.frame.yaw;
+          rig.setVisible(true);
+          scene.updateMatrixWorld(true);
+          rig.update(1 / 60, 0);
+          rig.applyVehiclePose(anim.frame);
+        });
+      }
+
+      // ---- player: seated at the wheel
+      frame("05 · seated, hands on the wheel", "driving · 3/4 from the driver's door", Q34, LOOK34, ({ scene }) => {
+        const c = addCar(scene, mercedes, "mercedes");
+        const seatCar = seatCarOf(c.group, dims.mercedes);
+        const a = driverAnchors(seatCar);
+        if (rig.root.parent) rig.root.parent.remove(rig.root);
+        scene.add(rig.root);
+        rig.root.position.copy(a.seatRoot);
+        rig.root.rotation.y = a.yaw;
+        rig.setVisible(true);
+        scene.updateMatrixWorld(true);
+        rig.update(1 / 60, 0);
+        const f = makeMountFrame();
+        sampleSeated(a, f, 0.35, 0.5);
+        rig.applyVehiclePose(f);
+      });
+
+      // ---- player: getting out
+      frame("06 · legs swinging out of the car", "exit · 35% of the way out", SIDE, LOOK, ({ scene }) => {
+        const c = addCar(scene, mercedes, "mercedes");
+        const seatCar = seatCarOf(c.group, dims.mercedes);
+        const a = driverAnchors(seatCar);
+        if (c.door) c.door.rotation.y = DOOR_MAX_RAD * doorAmountFor("exit", 0.35);
+        const anim = new MountAnimation(a, "exit", 0.97);
+        runTo(anim, 0.35 * anim.duration);
+        if (rig.root.parent) rig.root.parent.remove(rig.root);
+        scene.add(rig.root);
+        rig.root.position.copy(anim.root);
+        rig.root.rotation.y = anim.frame.yaw;
+        rig.setVisible(true);
+        scene.updateMatrixWorld(true);
+        rig.update(1 / 60, 0);
+        rig.applyVehiclePose(anim.frame);
+      });
+
+      // ---- police: crew seated, driver stepping out, both standing
+      const COP_Q = new THREE.Vector3(-3.9, 2.0, 3.2);
+      const crewProbe = [];
+      frame("07 · police crew riding in the cruiser", "driver + passenger · glass hidden to show the seats", COP_Q, new THREE.Vector3(-0.3, 0.9, 0.2), ({ scene }) => {
+        const c = addCar(scene, cruiser, "cruiser");
+        // cutaway: drop the tinted glass so the seated crew is visible in the figure
+        c.inner.traverse((o) => {
+          if (!o.isMesh) return;
+          const mats = Array.isArray(o.material) ? o.material : [o.material];
+          if (mats.some((m) => /glass|window/i.test(m.name || ""))) o.visible = false;
+        });
+        const seatCar = seatCarOf(c.group, dims.cruiser);
+        const a = driverAnchors(seatCar);
+        for (const [body, anchor] of [
+          [copBody(1.82), a],
+          [copBody(1.82), crewPassengerAnchors(seatCar)],
+        ]) {
+          const holder = new THREE.Group();
+          holder.add(body);
+          scene.add(holder);
+          holder.position.copy(anchor.seatRoot);
+          holder.rotation.y = anchor.yaw;
+          scene.updateMatrixWorld(true);
+          const bones = resolveMountBones(body);
+          const f = makeMountFrame();
+          sampleSeated(anchor, f, 0, 0);
+          applyMountPose(bones, f);
+          crewProbe.push({
+            head: bones.head.getWorldPosition(new THREE.Vector3()).y.toFixed(2),
+            hips: bones.hips.getWorldPosition(new THREE.Vector3()).toArray().map((v) => +v.toFixed(2)),
+            ankles: bones.lFoot.getWorldPosition(new THREE.Vector3()).y.toFixed(2),
+          });
+        }
+        stats.push(`crew heads/hips ${JSON.stringify(crewProbe)}`);
+        stats.push(`cruiser dims ${dims.cruiser.x.toFixed(2)}x${dims.cruiser.y.toFixed(2)}x${dims.cruiser.z.toFixed(2)} driver seat y ${a.hip.y.toFixed(2)}`);
+      });
+
+      frame("08 · driver climbing out", "police · exit 45%", new THREE.Vector3(-4.6, 1.4, 1.1), new THREE.Vector3(-0.9, 0.9, 0.3), ({ scene }) => {
+        const c = addCar(scene, cruiser, "cruiser");
+        const seatCar = seatCarOf(c.group, dims.cruiser);
+        const a = driverAnchors(seatCar);
+        if (c.door) c.door.rotation.y = DOOR_MAX_RAD * doorAmountFor("exit", 0.45);
+        const body = copBody(1.82);
+        const holder = new THREE.Group();
+        holder.add(body);
+        scene.add(holder);
+        const anim = new MountAnimation(a, "exit", 0.95);
+        runTo(anim, 0.45 * anim.duration);
+        holder.position.copy(anim.root);
+        holder.rotation.y = anim.frame.yaw;
+        scene.updateMatrixWorld(true);
+        applyMountPose(resolveMountBones(body), anim.frame);
+      });
+
+      frame("09 · both officers on foot", "police · exit complete", new THREE.Vector3(-4.8, 1.5, 1.4), new THREE.Vector3(-0.9, 0.9, 0.3), ({ scene }) => {
+        const c = addCar(scene, cruiser, "cruiser");
+        const seatCar = seatCarOf(c.group, dims.cruiser);
+        const a = driverAnchors(seatCar);
+        let i = 0;
+        for (const anchor of [a, crewPassengerAnchors(seatCar)]) {
+          const body = copBody(1.82);
+          const holder = new THREE.Group();
+          holder.add(body);
+          scene.add(holder);
+          const anim = new MountAnimation(anchor, "exit", 0.95);
+          anim.t = -i * 0.38;
+          const steps = Math.round((anim.duration + i * 0.38) / (1 / 60));
+          for (let s = 0; s < steps; s++) if (!anim.update(1 / 60)) break;
+          holder.position.copy(anim.root);
+          holder.rotation.y = anim.frame.yaw;
+          scene.updateMatrixWorld(true);
+          applyMountPose(resolveMountBones(body), anim.frame);
+          i++;
+        }
+      });
+
+      /* ---------- measurements ---------- */
+      const seatCar = seatCarOf(car.group, dims.mercedes);
+      const a = driverAnchors(seatCar);
+      const leftX = Math.cos(a.yaw), leftZ = -Math.sin(a.yaw);
+      const localX = (p) => (p.x * leftX + p.z * leftZ);
+      const localZ = (p) => (p.x * Math.sin(a.yaw) + p.z * Math.cos(a.yaw));
+      const probeAnim = new MountAnimation(a, "enter", 0.97);
+      const trail = [];
+      let guard = 0;
+      while (guard++ < 200) {
+        const running = probeAnim.update(1 / 60);
+        trail.push({
+          u: +(probeAnim.t / probeAnim.duration).toFixed(2),
+          hipY: +probeAnim.frame.hip.y.toFixed(2),
+          w: +probeAnim.frame.weight.toFixed(2),
+          door: +doorAmountFor("enter", probeAnim.t / probeAnim.duration).toFixed(2),
+        });
+        if (!running) break;
+      }
+      stats.push(`mercedes ${dims.mercedes.x.toFixed(2)}x${dims.mercedes.y.toFixed(2)}x${dims.mercedes.z.toFixed(2)}`);
+      stats.push(`seat local x ${localX(a.hip).toFixed(2)} z ${localZ(a.hip).toFixed(2)} y ${a.hip.y.toFixed(2)}`);
+      stats.push(`wheel local z ${localZ(a.handL).toFixed(2)} y ${a.handL.y.toFixed(2)}  feet z ${localZ(a.footL).toFixed(2)}`);
+      stats.push(`door out local x ${localX(a.doorOut).toFixed(2)}  (door side is ${localX(a.hip) < 0 ? "-X" : "+X"})`);
+      const doorMats = [];
+      if (car.door) car.door.traverse((o) => {
+        if (!o.isMesh) return;
+        const mats = Array.isArray(o.material) ? o.material : [o.material];
+        for (const m of mats) doorMats.push(`${m.name || "-"}:${m.transparent ? "T" : "o"}${m.alphaTest ? "A" : ""}${m.side === 2 ? "D" : ""}`);
+      });
+      stats.push(`door meshes ${doorMats.join(" ")}`);
+      stats.push(`door node at full open: ${(car.door ? (car.door.rotation.y * 180) / Math.PI : 0).toFixed(1)}deg`);
+      stats.push(`enter duration ${probeAnim.duration}s  final stage ${probeAnim.stage}  frames ${trail.length}`);
+      stats.push(`peak hip y during entry ${Math.max(...trail.map((t) => t.hipY))}  seat hip y ${a.hip.y.toFixed(2)}`);
+      stats.push(`door opens: ${trail.filter((t) => t.door > 0.99).length} frames at 100%, closes by u=1`);
+      const midEntry = trail.find((t) => t.u > 0.4);
+      stats.push(`mid-entry u=${midEntry.u} weight=${midEntry.w} hipY=${midEntry.hipY}`);
+
+      document.getElementById("tag").textContent = stats.join("\n");
+      window.__probe = { log, stats };
+      document.title = "vehicle-probe done";
+    </script>
+  </body>
+</html>

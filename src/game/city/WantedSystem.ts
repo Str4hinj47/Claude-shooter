@@ -11,6 +11,24 @@ import { fitGlbToDimension, loadCityGlb } from "./PropModels";
 import type { ModelLibrary } from "../vehicles/ModelLibrary";
 import { spinWheels } from "../vehicles/wheels";
 import { addVehicleLights, updateVehicleLights } from "../vehicles/vehicleLights";
+import { setDoorsOpen } from "../vehicles/ModelLibrary";
+import {
+  MountAnimation,
+  applyMountPose,
+  doorAmountFor,
+  resolveMountBones,
+  sampleSeated,
+  type MountAnchors,
+  type MountBones,
+  type MountFrame,
+} from "../../character/VehicleMotion";
+import {
+  crewPassengerAnchors,
+  doorLocalFor,
+  driverAnchors,
+  type DoorLocal,
+  type SeatCar,
+} from "../vehicles/vehicleSeats";
 
 export type CrimeKind = "gunfire" | "carjack" | "assault" | "vehicular" | "robbery" | "cop_hit";
 
@@ -30,6 +48,42 @@ export interface PoliceCruiser {
   wheels: THREE.Object3D[];
   dismounted: boolean;
   stuckT: number;
+  /** body dimensions of the loaded cruiser model (seat anchors need them) */
+  dims?: { width: number; length: number; height: number };
+  /** cached door geometry so seats stay locked to the car while it drives */
+  doorLocal?: DoorLocal | null;
+  /** driver door opening while a crew member climbs out */
+  doorAnim?: number;
+  /** driver + passenger sitting in the cruiser, animated out when the crew dismounts */
+  crew?: CruiserCrewSeat[];
+}
+
+/** one body sitting in a cruiser */
+export interface CruiserCrewSeat {
+  holder: THREE.Group;
+  bones: MountBones | null;
+  seat: "driver" | "passenger";
+  frame: MountFrame;
+  anchors: MountAnchors | null;
+  leaving: MountAnimation | null;
+  hipHeight: number;
+  fallback?: boolean;
+  done: boolean;
+}
+
+function emptyMountFrame(): MountFrame {
+  return {
+    weight: 0,
+    hip: new THREE.Vector3(),
+    footL: new THREE.Vector3(),
+    footR: new THREE.Vector3(),
+    handL: new THREE.Vector3(),
+    handR: new THREE.Vector3(),
+    yaw: 0,
+    torsoPitch: 0,
+    headPitch: 0,
+    footLock: 0,
+  };
 }
 
 export interface PoliceOfficer {
@@ -466,9 +520,160 @@ export class WantedSystem {
         cruiser.group.add(model, bar);
         cruiser.modelRoot = model;
         cruiser.wheels = [];
+        cruiser.dims = { width: loaded.width, length: loaded.length, height: loaded.height };
+        cruiser.doorLocal = doorLocalFor(this.seatCarOfCruiser(cruiser));
+        this.attachCruiserCrew(cruiser);
       });
     }
     return true;
+  }
+
+  /* ---- cruiser crew: officers sit in the car and climb out of it ---- */
+
+  private maxOfficerCount(): number {
+    return this.stars <= 1 ? 3 : this.stars <= 3 ? 5 : 7;
+  }
+
+  private seatCarOfCruiser(c: PoliceCruiser): SeatCar {
+    return {
+      group: c.group,
+      modelRoot: c.modelRoot,
+      pos: new THREE.Vector3(c.x, c.y, c.z),
+      yaw: c.yaw,
+      width: c.dims?.width ?? 2.0,
+      length: c.dims?.length ?? 4.6,
+      height: c.dims?.height ?? 1.6,
+    };
+  }
+
+  private buildCrewModel(gltf: GLTF, height: number): THREE.Group | null {
+    const cloned = SkeletonUtils.clone(gltf.scene) as THREE.Group;
+    cloned.rotation.y = Math.PI;
+    cloned.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh) return;
+      m.castShadow = true;
+      m.receiveShadow = true;
+      m.userData.sharedGltfAsset = true;
+      const orig = Array.isArray(m.material) ? m.material : [m.material];
+      const up = orig.map((mat) => upgradeCharacterMaterial(mat));
+      m.material = Array.isArray(m.material) ? up : up[0];
+    });
+    cloned.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(cloned);
+    const h = box.max.y - box.min.y;
+    if (h > 0.2) cloned.scale.multiplyScalar(height / h);
+    return cloned;
+  }
+
+  /** put a driver and a passenger in the car as soon as its model exists */
+  private attachCruiserCrew(c: PoliceCruiser): void {
+    if (!this.isBrowser || c.crew || !c.modelRoot) return;
+    if (!this.copGltfPromise) this.copGltfPromise = loadCachedSoldierGltf(characterUrl("police"));
+    this.copGltfPromise
+      .then((gltf) => {
+        if (!this.group.children.includes(c.group) || !c.modelRoot) return;
+        const crew: CruiserCrewSeat[] = [];
+        for (const seat of ["driver", "passenger"] as const) {
+          const model = this.buildCrewModel(gltf, 1.82);
+          if (!model) continue;
+          const holder = new THREE.Group();
+          holder.add(model);
+          c.group.add(holder);
+          crew.push({
+            holder,
+            bones: resolveMountBones(model),
+            seat,
+            frame: emptyMountFrame(),
+            anchors: null,
+            leaving: null,
+            hipHeight: 0.95,
+            done: false,
+          });
+        }
+        c.crew = crew;
+        this.updateCruiserCrew(c, 0);
+      })
+      .catch(() => {});
+  }
+
+  /** seat every body in the car, or walk it out the door if it is leaving */
+  private updateCruiserCrew(c: PoliceCruiser, dt: number): void {
+    const crew = c.crew;
+    if (!crew || !crew.length) return;
+    const car = this.seatCarOfCruiser(c);
+    c.group.updateMatrixWorld(true);
+    let doorOpen = 0;
+    for (const m of crew) {
+      if (m.done) continue;
+      if (m.leaving) {
+        const running = m.leaving.update(dt);
+        const local = c.group.worldToLocal(m.leaving.root.clone());
+        m.holder.position.copy(local);
+        m.holder.rotation.set(0, 0, 0);
+        m.holder.updateMatrixWorld(true);
+        if (m.bones) applyMountPose(m.bones, m.leaving.frame);
+        doorOpen = Math.max(doorOpen, doorAmountFor("exit", m.leaving.t / m.leaving.duration));
+        if (!running) {
+          m.done = true;
+          c.group.remove(m.holder);
+          const p = m.leaving.root;
+          this.spawnOfficerAt(
+            p.x,
+            this.groundAt(p.x, p.z, p.y + 2) || p.y,
+            p.z,
+            c.yaw,
+          );
+        }
+        continue;
+      }
+      if (!m.bones) continue;
+      m.anchors =
+        m.seat === "driver"
+          ? driverAnchors(car, m.anchors ?? undefined, c.doorLocal)
+          : crewPassengerAnchors(car, m.anchors ?? undefined, c.doorLocal);
+      const seatLocal = c.group.worldToLocal(m.anchors.seatRoot.clone());
+      m.holder.position.set(seatLocal.x, seatLocal.y, seatLocal.z);
+      m.holder.rotation.set(0, 0, 0);
+      m.holder.updateMatrixWorld(true);
+      sampleSeated(m.anchors, m.frame, 0, 0);
+      applyMountPose(m.bones, m.frame);
+    }
+    if (c.modelRoot) {
+      const want = doorOpen > 0.001 ? doorOpen : 0;
+      if (c.doorAnim !== want) {
+        c.doorAnim = want;
+        setDoorsOpen(c.modelRoot, want);
+      }
+    }
+  }
+
+  /** officers climbing out of a stopped cruiser */
+  private startCrewDismount(c: PoliceCruiser): void {
+    const crew = c.crew;
+    const maxOfficers = this.maxOfficerCount();
+    let slots = Math.max(0, maxOfficers - this.officers.length);
+    if (!crew || !crew.length) {
+      // model still streaming: fall back to the old instant deployment
+      this.spawnOfficerAt(c.x + 2.2, c.y, c.z + 1.4, c.yaw);
+      if (this.stars >= 2 && this.officers.length < maxOfficers) {
+        this.spawnOfficerAt(c.x - 2.2, c.y, c.z - 1.4, c.yaw);
+      }
+      return;
+    }
+    let delay = 0;
+    for (const m of crew) {
+      if (m.done || m.leaving || slots <= 0) continue;
+      const anchors = m.anchors ?? driverAnchors(this.seatCarOfCruiser(c), undefined, c.doorLocal);
+      m.leaving = new MountAnimation(anchors, "exit", m.hipHeight);
+      // the passenger waits for the driver to clear the seat before sliding across
+      if (m.seat !== "driver") {
+        delay += 0.38;
+        m.leaving.t = -delay;
+      }
+      slots--;
+    }
+    if (c.modelRoot) setDoorsOpen(c.modelRoot, 0);
   }
 
   private spawnOfficerAt(x: number, y: number, z: number, yaw: number): void {
@@ -754,6 +959,10 @@ export class WantedSystem {
       c.matR.emissiveIntensity = active ? (flash ? 4.2 : 0.15) : 0.1;
       c.matB.emissiveIntensity = active ? (flash ? 0.15 : 4.2) : 0.1;
 
+      // a crew member is stepping out: hold the car still so the body does not leave the door behind
+      const bailing = c.crew?.some((m) => m.leaving) ?? false;
+      if (bailing) c.speed = 0;
+
       if (active) {
         const aimX = hasActiveSight ? playerPos.x : this.lastKnownX;
         const aimZ = hasActiveSight ? playerPos.z : this.lastKnownZ;
@@ -814,17 +1023,16 @@ export class WantedSystem {
           for (const w of c.wheels) w.rotation.x += dWheel;
         }
 
-        // Deploy officers when cruiser closes in
-        if (dist < 30 && !c.dismounted && this.officers.length < maxOfficers) {
+        // Deploy officers when the cruiser closes in — they climb out of it, they are not teleported
+        if (dist < 30 && !c.dismounted) {
           c.dismounted = true;
-          this.spawnOfficerAt(c.x + 2.2, c.y, c.z + 1.4, desiredYaw);
-          if (this.stars >= 2 && this.officers.length < maxOfficers) {
-            this.spawnOfficerAt(c.x - 2.2, c.y, c.z - 1.4, desiredYaw);
-          }
+          this.startCrewDismount(c);
         }
       }
       c.group.position.set(c.x, c.y, c.z);
       c.group.rotation.y = c.yaw;
+      c.group.updateMatrixWorld(true);
+      this.updateCruiserCrew(c, cdt);
     }
 
     // Also deploy foot patrols if player stays on foot & officers < max

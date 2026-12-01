@@ -9,6 +9,7 @@ import { DEFAULT_WEAPON_CONFIGS, type SoldierAppearance, type WeaponCustomConfig
 import { getSuitPreset, type SuitPresetDef } from "../game/characters";
 import { Spring, clamp, damp, dampAngle, easeInOut, lerp, smoothstep, wrapAngle } from "./math";
 import { WoundSet } from "./Wounds";
+import { applyMountPose, resolveMountBones, type MountBones, type MountFrame } from "./VehicleMotion";
 import {
   DrawAnimator,
   OrganicMotionNoise,
@@ -1128,6 +1129,28 @@ export class SoldierRig {
     this.rifle.group.visible = false;
     this.rifle = this.weapons.get(id)!;
     this.rifle.group.visible = true;
+  }
+
+  /** cached bone map for world-space mount poses (vehicle entry / exit / seated) */
+  private mountBones?: MountBones | null;
+
+  /** bones used by the generic mount pose solver, resolved once from whatever GLB is loaded */
+  get vehicleBones(): MountBones | null {
+    if (this.mountBones === undefined) this.mountBones = this.model ? resolveMountBones(this.model) : null;
+    return this.mountBones;
+  }
+
+  /**
+   * Apply a world-space getting-in/getting-out/seated pose on top of the normal procedural pass.
+   * Called by the game after update() — everything the rig computed this frame is the "from"
+   * pose, so weight ramps read as a blend rather than a snap.
+   */
+  applyVehiclePose(frame: MountFrame): void {
+    const bones = this.vehicleBones;
+    if (!bones) return;
+    this.root.updateMatrixWorld(true);
+    this.model.updateMatrixWorld(true);
+    applyMountPose(bones, frame);
   }
 
   /** Show/hide both character body and active weapon model together (e.g. while driving a vehicle). */

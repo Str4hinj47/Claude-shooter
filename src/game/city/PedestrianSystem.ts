@@ -10,6 +10,15 @@ import type { TerrainHeightFn } from "./HeightSystem";
 import type { TrafficSignalManager } from "./TrafficSignals";
 import { NpcVoiceSystem, type SpokenLine } from "./NpcVoices";
 import { getDistrictAt } from "./WestgateTerrain";
+import {
+  MountAnimation,
+  applyMountPose,
+  resolveMountBones,
+  type MountBones,
+  type MountFrame,
+} from "../../character/VehicleMotion";
+import { driverAnchors, seatCarOf } from "../vehicles/vehicleSeats";
+import type { DriveableVehicle } from "./VehicleSystem";
 
 export interface PedVehicleQuery {
   x: number;
@@ -74,7 +83,7 @@ export interface PedestrianAgent {
   routeIdx: number;
   routeT: number;
   routeDir: 1 | -1;
-  state: "walk" | "idle" | "wait_signal" | "flee" | "knocked";
+  state: "walk" | "idle" | "wait_signal" | "flee" | "knocked" | "exiting";
   stateTimer: number;
   speechCd: number;
   root: THREE.Group;
@@ -102,6 +111,12 @@ export interface PedestrianAgent {
   copWarnTimer: number;
   witnessSuspicion: number;
   witnessReported: boolean;
+  /** driver climbing out of a car that was just jacked */
+  bailout?: {
+    anim: MountAnimation;
+    bones: MountBones;
+    frame: MountFrame;
+  } | null;
 }
 
 const upgradedMatCache = new Map<string, Map<THREE.Material, THREE.MeshPhysicalMaterial>>();
@@ -587,7 +602,7 @@ export class PedestrianSystem {
   }
 
   /** Ejects a startled driver beside a carjacked NPC vehicle shouting at the player */
-  spawnEjectedDriver(x: number, y: number, z: number, yaw: number): SpokenLine | null {
+  spawnEjectedDriver(x: number, y: number, z: number, yaw: number, veh?: DriveableVehicle): SpokenLine | null {
     // Reuse the farthest calm pedestrian so total crowd stays constant and fast
     let candidate = this.agents[0];
     let bestD2 = -1;
@@ -602,6 +617,48 @@ export class PedestrianSystem {
     if (!candidate) return null;
     const leftX = -Math.cos(yaw);
     const leftZ = Math.sin(yaw);
+    if (!candidate.modelRequested) this.ensureAgentModel(candidate);
+
+    // The driver does not pop out onto the pavement: he starts in the seat, opens the door and
+    // climbs out, then bolts. Needs the body to be loaded, otherwise fall back to a quick eject.
+    const anchors = veh ? driverAnchors(seatCarOf(veh)) : null;
+    const bones = candidate.model ? resolveMountBones(candidate.model) : null;
+    if (anchors && bones && candidate.model) {
+      const hip = bones.hips.getWorldPosition(new THREE.Vector3());
+      const hipHeight = clamp(hip.y - candidate.root.position.y, 0.7, 1.25);
+      candidate.bailout = {
+        anim: new MountAnimation(anchors, "exit", hipHeight),
+        bones,
+        frame: {
+          weight: 0,
+          hip: new THREE.Vector3(),
+          footL: new THREE.Vector3(),
+          footR: new THREE.Vector3(),
+          handL: new THREE.Vector3(),
+          handR: new THREE.Vector3(),
+          yaw: 0,
+          torsoPitch: 0,
+          headPitch: 0,
+          footLock: 0,
+        },
+      };
+      candidate.x = anchors.seatRoot.x;
+      candidate.y = anchors.seatRoot.y;
+      candidate.z = anchors.seatRoot.z;
+      candidate.yaw = yaw;
+      candidate.targetYaw = yaw;
+      candidate.speed = 0;
+      candidate.vx = 0;
+      candidate.vz = 0;
+      candidate.state = "exiting";
+      candidate.stateTimer = 0;
+      candidate.speechCd = 6;
+      candidate.root.position.set(candidate.x, candidate.y, candidate.z);
+      candidate.root.rotation.set(0, yaw, 0);
+      candidate.root.updateMatrixWorld(true);
+      return this.voices.speak(candidate.roleId, "carjack", candidate.voiceSeed, 2.5, true);
+    }
+
     candidate.x = x + leftX * 2.1;
     candidate.z = z + leftZ * 2.1;
     candidate.y = Math.max(y, this.terrainAt(candidate.x, candidate.z));
@@ -615,7 +672,6 @@ export class PedestrianSystem {
     candidate.yaw = candidate.targetYaw;
     candidate.speechCd = 6;
     candidate.root.position.set(candidate.x, candidate.y, candidate.z);
-    if (!candidate.modelRequested) this.ensureAgentModel(candidate);
     return this.voices.speak(candidate.roleId, "carjack", candidate.voiceSeed, 2.5, true);
   }
 
@@ -982,6 +1038,38 @@ export class PedestrianSystem {
         }
       }
       if (a.state === "knocked") continue;
+      if (a.state === "exiting") {
+        // climbing out of a car he was just pulled from
+        const b = a.bailout;
+        if (!b) {
+          a.state = "flee";
+          a.stateTimer = 3.5;
+          continue;
+        }
+        const running = b.anim.update(cdt);
+        a.x = b.anim.root.x;
+        a.y = b.anim.root.y;
+        a.z = b.anim.root.z;
+        a.yaw = b.anim.frame.yaw;
+        a.root.position.set(a.x, a.y, a.z);
+        a.root.rotation.set(0, a.yaw, 0);
+        a.root.updateMatrixWorld(true);
+        if (a.mixer) a.mixer.update(0);
+        applyMountPose(b.bones, b.anim.frame);
+        if (!running) {
+          a.bailout = null;
+          a.state = "flee";
+          a.stateTimer = 4.5;
+          const away = Math.atan2(a.x - b.anim.anchors.hip.x, a.z - b.anim.anchors.hip.z);
+          a.vx = Math.sin(away) * 3.2;
+          a.vz = Math.cos(away) * 3.2;
+          a.targetSpeed = 3.4;
+          a.speed = 2.6;
+          a.targetYaw = away;
+          a.yaw = away;
+        }
+        continue;
+      }
 
       // Ambient street chatter near the player
       if (!latestLine && this.ambientVoiceTimer <= 0 && dFocus2 < 14 * 14 && a.speechCd <= 0 && a.state !== "flee") {

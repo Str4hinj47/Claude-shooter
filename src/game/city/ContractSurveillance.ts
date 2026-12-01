@@ -13,6 +13,19 @@ import type { NpcVoiceSystem } from "./NpcVoices";
 import type { TerrainHeightFn } from "./HeightSystem";
 export type GroundHeightFn = (x: number, z: number, y: number) => number;
 import { recordSurveillanceContract } from "../progression";
+import {
+  MountAnimation,
+  applyMountPose,
+  doorAmountFor,
+  makeMountFrame,
+  resolveMountBones,
+  sampleSeated,
+  type MountAnchors,
+  type MountBones,
+  type MountFrame,
+} from "../../character/VehicleMotion";
+import { doorLocalFor, driverAnchors, seatCarOf, type DoorLocal } from "../vehicles/vehicleSeats";
+import { setDoorsOpen } from "../vehicles/ModelLibrary";
 
 export interface ScriptDialogueLine {
   speaker: "target" | "colleague" | "phone";
@@ -1222,6 +1235,16 @@ export class ContractSurveillanceSystem {
   private driveStepIdx = 0;
   private walkLoopIdx = 0;
   private inVehicle = false;
+  /** the target getting into / out of his car, or sitting at its wheel */
+  private targetRide: {
+    mode: "enter" | "exit" | "seated";
+    anim: MountAnimation | null;
+    bones: MountBones;
+    frame: MountFrame;
+    anchors: MountAnchors;
+    doorLocal: DoorLocal | null;
+    hipHeight: number;
+  } | null = null;
   private vehicleRouteDone = true;
   private driveQueue: [number, number][] = [];
   private stuckDriveTimer = 0;
@@ -1358,6 +1381,7 @@ export class ContractSurveillanceSystem {
       110,
     );
     this.inVehicle = false;
+    this.targetRide = null;
     this.vehicleRouteDone = true;
     this.walkLoopIdx = 0;
 
@@ -1591,6 +1615,102 @@ export class ContractSurveillanceSystem {
       .catch(() => {});
   }
 
+  /* ---- the target's car: he climbs in, sits at the wheel, climbs out ---- */
+
+  private beginTargetRide(mode: "enter" | "exit", car: DriveableVehicle, t: SpawnedActor): void {
+    const geom = seatCarOf(car);
+    const doorLocal = doorLocalFor(geom);
+    const anchors = driverAnchors(geom, undefined, doorLocal);
+    const bones = t.model ? resolveMountBones(t.model) : null;
+    if (!bones) {
+      // body not streamed yet: keep the old behaviour rather than freeze the contract
+      if (mode === "enter") {
+        this.inVehicle = true;
+        t.root.visible = false;
+      } else {
+        this.inVehicle = false;
+        t.x = anchors.doorOut.x;
+        t.z = anchors.doorOut.z;
+        t.y = this.groundAt(t.x, t.z, car.pos.y + 2);
+        t.root.visible = true;
+      }
+      return;
+    }
+    const hip = bones.hips.getWorldPosition(new THREE.Vector3());
+    const hipHeight = clamp(hip.y - t.root.position.y, 0.7, 1.25);
+    this.targetRide = {
+      mode,
+      anim: new MountAnimation(anchors, mode, hipHeight),
+      bones,
+      frame: makeMountFrame(),
+      anchors,
+      doorLocal,
+      hipHeight,
+    };
+    t.root.visible = true;
+    const start = mode === "enter" ? anchors.doorOut : anchors.seatRoot;
+    t.x = start.x;
+    t.y = start.y;
+    t.z = start.z;
+    t.yaw = anchors.yaw;
+    t.root.position.copy(start);
+    t.root.rotation.set(0, anchors.yaw, 0);
+    t.root.updateMatrixWorld(true);
+  }
+
+  private updateTargetRide(cdt: number, t: SpawnedActor): void {
+    const ride = this.targetRide;
+    if (!ride) return;
+    const car = this.targetVehicle;
+
+    if (ride.mode === "seated") {
+      if (!car) {
+        this.targetRide = null;
+        return;
+      }
+      ride.anchors = driverAnchors(seatCarOf(car), ride.anchors, ride.doorLocal);
+      t.x = ride.anchors.seatRoot.x;
+      t.y = ride.anchors.seatRoot.y;
+      t.z = ride.anchors.seatRoot.z;
+      t.yaw = car.yaw;
+      t.root.position.copy(ride.anchors.seatRoot);
+      t.root.rotation.set(0, car.yaw, 0);
+      t.root.visible = true;
+      t.root.updateMatrixWorld(true);
+      sampleSeated(ride.anchors, ride.frame, car.steerAngle ?? 0, Math.abs(car.speed) > 0.4 ? 0.4 : 0);
+      applyMountPose(ride.bones, ride.frame);
+      return;
+    }
+
+    const anim = ride.anim!;
+    const running = anim.update(cdt);
+    if (car?.modelRoot) setDoorsOpen(car.modelRoot, doorAmountFor(anim.mode, anim.t / anim.duration));
+    t.x = anim.root.x;
+    t.y = anim.root.y;
+    t.z = anim.root.z;
+    t.yaw = anim.frame.yaw;
+    t.root.position.copy(anim.root);
+    t.root.rotation.set(0, anim.frame.yaw, 0);
+    t.root.visible = true;
+    t.root.updateMatrixWorld(true);
+    applyMountPose(ride.bones, anim.frame);
+
+    if (!running) {
+      if (anim.mode === "enter") {
+        this.inVehicle = true;
+        ride.mode = "seated";
+        ride.anim = null;
+        if (car?.modelRoot) setDoorsOpen(car.modelRoot, 0);
+      } else {
+        this.targetRide = null;
+        this.inVehicle = false;
+        t.y = this.groundAt(t.x, t.z, t.y + 2);
+        t.root.position.set(t.x, t.y, t.z);
+        t.root.updateMatrixWorld(true);
+      }
+    }
+  }
+
   private setActorMotion(actor: SpawnedActor, clip: "idle" | "walk" | "run", dt: number): void {
     if (!actor.actions) return;
     const rate = Math.min(1, dt * 8);
@@ -1609,6 +1729,7 @@ export class ContractSurveillanceSystem {
     this.scriptLineIdx = 0;
     this.scriptTimer = 1.8;
     this.walkLoopIdx = 0;
+    this.targetRide = null;
 
     // If parking spot changed, drive target's car through waypoints to the new parking spot
     if (this.targetVehicle) {
@@ -1633,6 +1754,7 @@ export class ContractSurveillanceSystem {
     this.targetActor.hp = 0;
     this.targetActor.root.visible = false;
     this.inVehicle = false;
+    this.targetRide = null;
     this.accidentKill = isAccident;
 
     const detached = this.targetActor.model;
@@ -2006,7 +2128,10 @@ export class ContractSurveillanceSystem {
         !this.targetVehicle.disabled &&
         this.vehicles.activeVehicle !== this.targetVehicle;
 
-      if (!this.vehicleRouteDone && carUsable && this.targetVehicle) {
+      if (this.targetRide && this.targetRide.mode !== "seated") {
+        // climbing in or out: the animation owns the body
+        this.updateTargetRide(cdt, t);
+      } else if (!this.vehicleRouteDone && carUsable && this.targetVehicle) {
         const car = this.targetVehicle;
         if (!this.inVehicle) {
           // Walk to car driver door
@@ -2016,8 +2141,7 @@ export class ContractSurveillanceSystem {
           const dz = doorZ - t.z;
           const dist = Math.hypot(dx, dz);
           if (dist < 1.35) {
-            this.inVehicle = true;
-            t.root.visible = false;
+            this.beginTargetRide("enter", car, t);
           } else {
             const wantYaw = Math.atan2(dx, dz);
             t.yaw = dampAngle(t.yaw, wantYaw, 6, cdt);
@@ -2041,12 +2165,8 @@ export class ContractSurveillanceSystem {
               car.yaw = phase.parkYaw;
               car.speed = 0;
               this.vehicles.syncScriptedVehicle(car, cdt, 0);
-              this.inVehicle = false;
               this.vehicleRouteDone = true;
-              t.x = car.pos.x - Math.cos(car.yaw) * 1.65;
-              t.z = car.pos.z + Math.sin(car.yaw) * 1.65;
-              t.y = this.groundAt(t.x, t.z, car.pos.y + 2);
-              t.root.visible = true;
+              this.beginTargetRide("exit", car, t);
             } else {
               this.driveStepIdx++;
             }
@@ -2070,6 +2190,7 @@ export class ContractSurveillanceSystem {
                 car.disabled = true;
                 car.speed = 0;
                 this.inVehicle = false;
+                this.targetRide = null;
                 this.vehicleRouteDone = true;
                 t.x = car.pos.x - Math.cos(car.yaw) * 1.65;
                 t.z = car.pos.z + Math.sin(car.yaw) * 1.65;
@@ -2152,9 +2273,14 @@ export class ContractSurveillanceSystem {
         }
       }
 
-      t.root.position.set(t.x, t.y, t.z);
-      t.root.rotation.y = t.yaw;
-      t.mixer?.update(cdt);
+      // sitting at the wheel: keep him on the seat as the car drives
+      if (this.targetRide?.mode === "seated") this.updateTargetRide(cdt, t);
+
+      if (!this.targetRide) {
+        t.root.position.set(t.x, t.y, t.z);
+        t.root.rotation.y = t.yaw;
+        t.mixer?.update(cdt);
+      }
 
       // Count nearby witnesses & active CCTV cameras around target
       let witnesses = 0;

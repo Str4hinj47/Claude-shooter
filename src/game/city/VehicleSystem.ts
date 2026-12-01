@@ -39,6 +39,7 @@ import { clamp, damp, dampAngle, lerp, smoothstep, wrapAngle } from "../../chara
 import type { TrafficSignalManager } from "./TrafficSignals";
 import type { PedVehicleQuery } from "./PedestrianSystem";
 import type { DeadBodyRecord } from "./BodyCarrySystem";
+import { exitPointFor, seatCarOf, type SeatCar } from "../vehicles/vehicleSeats";
 
 export type VehicleClass = CarId;
 
@@ -73,6 +74,8 @@ export interface DriveableVehicle {
   paintHex?: number;
   doorAnim: number;
   doorTimer: number;
+  /** when set, the driver door is driven to this 0..1 opening by a mount animation instead of the enter/exit pulse */
+  doorHold?: number;
   vx: number;
   vz: number;
   yawVel: number;
@@ -1264,16 +1267,32 @@ export class WestgateVehicleManager {
     return best;
   }
 
-  enterVehicle(v: DriveableVehicle): void {
-    if (this.activeVehicle === v || v.disabled) return;
+  /**
+   * Stop a car's traffic logic and hand it to the player *before* the body has finished
+   * climbing in, so it cannot drive away mid-animation. Fires the carjack reaction once.
+   */
+  claimForPlayer(v: DriveableVehicle): void {
+    if (this.activeVehicle === v) return;
     const wasOccupiedNpc = v.isNpcTraffic;
-    this.activeVehicle = v;
     v.driverActive = true;
     v.isNpcTraffic = false;
     v.lane = null;
+    v.npcSignal = null;
+    v.npcBraking = false;
+    v.turnCurve = null;
+    // whatever he was doing, the car stops for the body climbing in
+    v.speed = 0;
+    v.vx = 0;
+    v.vz = 0;
     if (wasOccupiedNpc) {
       this.onCarjack?.(v);
     }
+  }
+
+  enterVehicle(v: DriveableVehicle): void {
+    if (this.activeVehicle === v || v.disabled) return;
+    this.claimForPlayer(v);
+    this.activeVehicle = v;
     v.doorTimer = 0.28;
     syncVehiclePhysicsFromWorld(v.physState, v.vx, v.vz, v.yaw, 0);
     v.physState.steer = 0;
@@ -1312,11 +1331,28 @@ export class WestgateVehicleManager {
       if (ind?.left) ind.left.value = 0;
       if (ind?.right) ind.right.value = 0;
     }
-    const leftX = Math.cos(v.yaw);
-    const leftZ = -Math.sin(v.yaw);
-    const exit = new THREE.Vector3(v.pos.x + leftX * (v.width * 0.5 + 1.15), v.pos.y, v.pos.z + leftZ * (v.width * 0.5 + 1.15));
+    // step out on the side the door is actually on (the wrapper puts the driver's door at -X,
+    // which the old +left maths had backwards — bodies used to be ejected on the passenger side)
+    const exit = exitPointFor(seatCarOf(v), new THREE.Vector3());
     exit.y = this.bridge.groundHeightAt(exit.x, exit.z, v.pos.y + 1.6);
     return exit;
+  }
+
+  /** drive the driver door to an explicit 0..1 opening; mount animations call this every frame */
+  setDoorAmount(v: DriveableVehicle, amount: number): void {
+    v.doorHold = Math.max(0, Math.min(1, amount));
+    v.doorTimer = 0;
+  }
+
+  /** hand the door back to the enter/exit pulse (already shut — do not let the pulse pop it) */
+  releaseDoor(v: DriveableVehicle): void {
+    v.doorHold = undefined;
+    v.doorTimer = 0;
+  }
+
+  /** world-space seat geometry for this car */
+  seatCar(v: DriveableVehicle): SeatCar {
+    return seatCarOf(v);
   }
 
   toggleSignal(side: "left" | "right"): void {
@@ -1594,7 +1630,12 @@ export class WestgateVehicleManager {
       }
 
       // Door open/close pulse animation on enter/exit (for models with hinged doors like Range Rover)
-      if (v.doorTimer > 0) {
+      if (v.doorHold !== undefined) {
+        // a body is getting in or out: the animation owns the hinge, ease toward its target
+        const k = Math.min(1, safeDt * 11);
+        v.doorAnim += (v.doorHold - v.doorAnim) * k;
+        if (Math.abs(v.doorHold - v.doorAnim) < 0.004) v.doorAnim = v.doorHold;
+      } else if (v.doorTimer > 0) {
         v.doorTimer = Math.max(0, v.doorTimer - safeDt);
         v.doorAnim = Math.min(1, v.doorAnim + safeDt * 6.5);
       } else if (v.doorAnim > 0) {

@@ -23,6 +23,9 @@ import { NavMeshSystem } from "./ai/NavMeshSystem";
 import { JoltPhysicsWorld } from "./physics/JoltPhysicsWorld";
 import { buildBvhForObjects, disposeBvhForObjects, installBvhPatches } from "./physics/BvhAccelerator";
 import { OrganicMotionNoise } from "../character/AnimationMotion";
+import { MountAnimation, doorAmountFor, sampleSeated, type MountAnchors, type MountFrame } from "../character/VehicleMotion";
+import { doorLocalFor, driverAnchors, seatCarOf, type DoorLocal } from "./vehicles/vehicleSeats";
+import type { DriveableVehicle, WestgateVehicleManager } from "./city/VehicleSystem";
 import { Spring, clamp, damp, lerp } from "../character/math";
 import { Ally, Enemy, Fighter, RescueNPC, resolveCircleAABBs, type CombatHost, type SoundKind, type SquadCommsKind } from "./Enemy";
 import {
@@ -913,6 +916,29 @@ export class Game {
   private readonly vehCamTargetTmp = new THREE.Vector3();
   private readonly vehCamLookTmp = new THREE.Vector3();
   private vehCamPlaced = false;
+
+  /** player getting in / out of a car — the body is animated, not teleported */
+  private mountAnim: MountAnimation | null = null;
+  private mountVehicle: DriveableVehicle | null = null;
+  private mountAnchors: MountAnchors | null = null;
+  /** seat anchors of the car being driven, so the player stays posed at the wheel */
+  private seatAnchors: MountAnchors | null = null;
+  /** walk-up to the driver's door before the climb-in starts */
+  private mountApproach: { target: THREE.Vector3; walk: number } | null = null;
+  /** the driven car's door geometry, measured once so seats can be rebuilt every frame for free */
+  private seatDoor: DoorLocal | null = null;
+  private mountFrame: MountFrame = {
+    weight: 0,
+    hip: new THREE.Vector3(),
+    footL: new THREE.Vector3(),
+    footR: new THREE.Vector3(),
+    handL: new THREE.Vector3(),
+    handR: new THREE.Vector3(),
+    yaw: 0,
+    torsoPitch: 0,
+    headPitch: 0,
+    footLock: 0,
+  };
 
   constructor(
     private container: HTMLElement,
@@ -5177,7 +5203,11 @@ export class Game {
       const activeAir = this.level?.aircraft?.activeAircraft ?? null;
       const activeBoat = this.level?.boats?.activeBoat ?? null;
 
-      if (activeAir && !dead) {
+      if (this.mountAnim) {
+        /* ---- getting in / out: the body animation owns the player, controls are locked ---- */
+        this.updateVehicleMount(dt, gripScale, darkness);
+        this.updateCamera(rawDt, dt);
+      } else if (activeAir && !dead) {
         /* ---- flying helicopter or fixed-wing airplane ---- */
         this.level!.aircraft!.update(dt, {
           throttle: (k.has("KeyW") ? 1 : 0) - (k.has("KeyS") ? 1 : 0),
@@ -5287,9 +5317,14 @@ export class Game {
           this.lastSignalKey = signalKey;
           this.emitHud();
         }
-        rig.setVisible(false);
-        rig.root.position.copy(activeVeh.pos);
-        rig.groundY = activeVeh.pos.y;
+        if (this.seatAnchors) {
+          // the player stays in the driver's seat instead of vanishing — hands on the wheel
+          this.posePlayerSeated(dt, activeVeh.steerAngle, throttle);
+        } else {
+          rig.setVisible(false);
+          rig.root.position.copy(activeVeh.pos);
+          rig.groundY = activeVeh.pos.y;
+        }
         this.nearbyVehicleName = null;
         this.nearbyHomeStation = null;
 
@@ -6608,7 +6643,7 @@ export class Game {
     }
     if (vehicles) {
       vehicles.onCarjack = (v) => {
-        pedestrians?.spawnEjectedDriver(v.pos.x, v.pos.y, v.pos.z, v.yaw);
+        pedestrians?.spawnEjectedDriver(v.pos.x, v.pos.y, v.pos.z, v.yaw, v);
         wanted?.reportCrime("carjack", v.pos);
         this.activityToast = {
           title: `Carjacked ${v.spec.name}`,
@@ -7541,8 +7576,198 @@ export class Game {
     this.level?.wanted?.reportCrime("gunfire", originPos);
   }
 
+  /* ---- vehicle mounting ------------------------------------------------
+     Getting in and out is a real, IK-driven body animation: walk to the door, open it,
+     knee up on the sill, duck under the roof, lower onto the seat, door shut. Exiting runs
+     the same beats backwards. The player, the police and pedestrians all use this path.
+  --------------------------------------------------------------------- */
+
+  /** standing hip height of the player's body — keeps the "stood beside the car" poses right */
+  private playerHipHeight(): number {
+    const bones = this.rig?.vehicleBones;
+    if (!bones) return 0.97;
+    const hip = bones.hips.getWorldPosition(new THREE.Vector3());
+    return clamp(hip.y - this.rig.root.position.y, 0.72, 1.3);
+  }
+
+  private beginVehicleMount(v: DriveableVehicle): void {
+    const vehicles = this.level?.vehicles;
+    if (!vehicles || !this.rig) return;
+    const car = seatCarOf(v);
+    const doorLocal = doorLocalFor(car);
+    const anchors = driverAnchors(car, undefined, doorLocal);
+    const hipH = this.playerHipHeight();
+    vehicles.claimForPlayer(v);
+    vehicles.setDoorAmount(v, 0);
+    this.mountAnchors = anchors;
+    this.mountVehicle = v;
+    this.seatDoor = doorLocal;
+    this.mountAnim = new MountAnimation(anchors, "enter", hipH);
+    this.mountApproach = null;
+    // if he is not already at the door, let him walk the last couple of metres
+    const flat = new THREE.Vector3(anchors.doorOut.x - this.rig.root.position.x, 0, anchors.doorOut.z - this.rig.root.position.z);
+    if (flat.length() > 0.45) this.mountApproach = { target: anchors.doorOut.clone(), walk: 0 };
+    else this.plantAtDoor(anchors);
+    this.rig.setVisible(true);
+    this.rig.input.move.set(0, 0, 0);
+    this.rig.input.sprint = false;
+    this.crouchToggle = false;
+    this.nearbyVehicleName = null;
+  }
+
+  private plantAtDoor(anchors: MountAnchors): void {
+    const rig = this.rig;
+    rig.root.position.set(anchors.doorOut.x, anchors.doorOut.y, anchors.doorOut.z);
+    rig.root.rotation.y = anchors.yaw;
+    rig.groundY = anchors.doorOut.y;
+    rig.aimYaw = anchors.yaw;
+    rig.vel.set(0, 0, 0);
+    rig.vy = 0;
+    rig.root.updateMatrixWorld(true);
+  }
+
+  /** advance a get-in / get-out animation; returns true while the player is locked in it */
+  private updateVehicleMount(dt: number, gripScale: number, darkness: number): boolean {
+    const anim = this.mountAnim;
+    const rig = this.rig;
+    if (!anim || !rig) return false;
+    const vehicles = this.level?.vehicles ?? null;
+    const v = this.mountVehicle;
+    // keep the rest of the street alive while the player is busy with a door
+    if (vehicles) vehicles.update(dt, { throttle: 0, steer: 0, handbrake: false }, rig.root.position, gripScale, this.camera, darkness);
+
+    // phase 0 — walk the last stretch to the driver's door
+    if (this.mountApproach) {
+      const to = this.mountApproach.target.clone().sub(rig.root.position);
+      to.y = 0;
+      const d = to.length();
+      if (d < 0.28) {
+        this.mountApproach = null;
+        this.plantAtDoor(anim.anchors);
+      } else {
+        to.normalize();
+        rig.input.move.copy(to);
+        rig.input.sprint = d > 1.6;
+        rig.input.ads = false;
+        rig.setCombatBlock(false);
+        rig.aimYaw = Math.atan2(to.x, to.z);
+        this.mountApproach.walk += dt;
+        rig.update(dt, this.level?.groundHeightAt(rig.root.position.x, rig.root.position.z, rig.root.position.y) ?? rig.groundY);
+        return true;
+      }
+    }
+
+    const running = anim.update(dt);
+    // no rifle in your hands while you climb through a door
+    if (rig.rifle.group.visible) rig.rifle.group.visible = false;
+    rig.root.rotation.y = anim.frame.yaw;
+    rig.input.move.set(0, 0, 0);
+    rig.input.sprint = false;
+    rig.input.ads = false;
+    rig.setCombatBlock(false);
+    rig.update(dt, rig.root.position.y);
+    rig.root.position.copy(anim.root);
+    rig.root.updateMatrixWorld(true);
+    rig.applyVehiclePose(anim.frame);
+    if (v && vehicles) vehicles.setDoorAmount(v, doorAmountFor(anim.mode, anim.t / anim.duration));
+    if (running) return true;
+
+    // finished
+    this.mountAnim = null;
+    if (v && vehicles) vehicles.releaseDoor(v);
+    if (anim.mode === "enter" && v) {
+      this.seatAnchors = this.mountAnchors;
+      this.mountAnchors = null;
+      this.completeVehicleEntry(v);
+    } else {
+      this.mountAnchors = null;
+      this.mountVehicle = null;
+      this.seatAnchors = null;
+      this.seatDoor = null;
+      rig.setVisible(true);
+      rig.vel.set(0, 0, 0);
+      rig.vy = 0;
+      rig.groundY = rig.root.position.y;
+      this.emitHud();
+    }
+    return false;
+  }
+
+  private beginVehicleDismount(vehicles: WestgateVehicleManager): void {
+    const v = vehicles.activeVehicle;
+    const rig = this.rig;
+    if (!v || !rig) return;
+    if (!this.seatDoor) this.seatDoor = doorLocalFor(seatCarOf(v));
+    const anchors = this.seatAnchors ?? driverAnchors(seatCarOf(v), undefined, this.seatDoor);
+    const hipH = this.playerHipHeight();
+    // freeze the driving pose so the first frame of the exit blends from the wheel, not from a stand
+    rig.setVisible(true);
+    rig.root.position.copy(anchors.seatRoot);
+    rig.root.rotation.y = anchors.yaw;
+    rig.root.updateMatrixWorld(true);
+    sampleSeated(anchors, this.mountFrame, v.steerAngle, 0);
+    rig.applyVehiclePose(this.mountFrame);
+    this.mountAnchors = anchors;
+    this.mountVehicle = v;
+    this.mountAnim = new MountAnimation(anchors, "exit", hipH);
+    this.mountApproach = null;
+    this.seatAnchors = null;
+    vehicles.setDoorAmount(v, 0);
+    vehicles.exitVehicle();
+    this.vehAudio.setActive(false);
+    this.engineHud = null;
+    this.crouchToggle = false;
+    this.nearbyVehicleName = null;
+    this.emitHud();
+  }
+
+  /** the player is seated at the wheel: keep the body posed on the seat while the car moves */
+  private posePlayerSeated(dt: number, steer: number, throttle: number): void {
+    const rig = this.rig;
+    const vehicles = this.level?.vehicles;
+    const v = vehicles?.activeVehicle;
+    const anchorStore = this.seatAnchors;
+    if (!rig || !v || !anchorStore) return;
+    // anchors follow the car, so the body stays locked to the seat as it drives
+    driverAnchors(seatCarOf(v), anchorStore, this.seatDoor);
+    rig.setVisible(true);
+    if (rig.rifle.group.visible) rig.rifle.group.visible = false;
+    rig.root.position.copy(anchorStore.seatRoot);
+    rig.root.rotation.y = v.yaw;
+    rig.input.move.set(0, 0, 0);
+    rig.input.sprint = false;
+    rig.input.ads = false;
+    rig.update(dt, anchorStore.seatRoot.y);
+    rig.root.updateMatrixWorld(true);
+    sampleSeated(anchorStore, this.mountFrame, steer, throttle);
+    rig.applyVehiclePose(this.mountFrame);
+  }
+
+  private completeVehicleEntry(nearV: DriveableVehicle): void {
+    const vehicles = this.level?.vehicles;
+    if (!vehicles || !this.rig) return;
+    vehicles.enterVehicle(nearV);
+    // the climb-in animation already opened and shut the door; do not pulse it again
+    nearV.doorTimer = 0;
+    const audioCar: CarId = nearV.spec.id;
+    this.vehAudio.setCar(audioCar);
+    this.vehAudio.setPerspective(this.vehCam.preset === "hood" || this.vehCam.preset === "bumper" ? "cabin" : "exterior");
+    this.vehAudio.setActive(true);
+    this.rig.setVisible(true);
+    this.crouchToggle = false;
+    this.camYaw = nearV.yaw;
+    this.yaw = nearV.yaw;
+    this.camPitch = 0.08;
+    this.freeYaw = 0;
+    this.freePitch = 0;
+    this.freeIdle = 0;
+    this.emitHud();
+  }
+
   private tryToggleVehicle() {
     if (this.phase !== "ready" || this.paused || !this.rig || this.rig.dead) return;
+    // mid-animation: the body is busy climbing in or out
+    if (this.mountAnim) return;
     const vehicles = this.level?.vehicles;
     if (!vehicles) return;
     // Don't hijack [F] when holding/standing over a mission interactable
@@ -7589,15 +7814,7 @@ export class Game {
     }
 
     if (vehicles.activeVehicle) {
-      const exitPos = vehicles.exitVehicle();
-      this.vehAudio.setActive(false);
-      this.engineHud = null;
-      this.rig.setVisible(true);
-      if (exitPos) {
-        this.rig.root.position.copy(exitPos);
-        this.rig.groundY = exitPos.y;
-      }
-      this.emitHud();
+      this.beginVehicleDismount(vehicles);
       return;
     }
 
@@ -7711,20 +7928,7 @@ export class Game {
           return;
         }
       }
-      vehicles.enterVehicle(nearV);
-      const audioCar: CarId = nearV.spec.id;
-      this.vehAudio.setCar(audioCar);
-      this.vehAudio.setPerspective(this.vehCam.preset === "hood" || this.vehCam.preset === "bumper" ? "cabin" : "exterior");
-      this.vehAudio.setActive(true);
-      this.rig.setVisible(false);
-      this.crouchToggle = false;
-      this.camYaw = nearV.yaw;
-      this.yaw = nearV.yaw;
-      this.camPitch = 0.08;
-      this.freeYaw = 0;
-      this.freePitch = 0;
-      this.freeIdle = 0;
-      this.emitHud();
+      this.beginVehicleMount(nearV);
       return;
     }
 
