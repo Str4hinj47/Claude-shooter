@@ -59,6 +59,8 @@ export interface BulletRoundOptions {
   /** optional tracer drawn along the round's real path */
   tracer?: boolean;
   tracerColor?: number;
+  /** arbitrary per-round metadata carried through to the callbacks (suppressed, owner, …) */
+  meta?: Record<string, string | number | boolean>;
   onHit: (hit: BulletHit) => void;
   /** round punched through: entry-side puff, called with the entry hit */
   onExit?: (hit: BulletHit) => void;

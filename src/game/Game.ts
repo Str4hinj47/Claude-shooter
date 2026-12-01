@@ -1482,6 +1482,9 @@ export class Game {
 
   /* ------------------------------------------------------------ */
   async startMission(id: number, cb: GameCallbacks, opts?: { fromOpenWorld?: boolean; surveillanceId?: string }) {
+    // nothing from the previous fight carries over
+    this.ballistics.clear();
+    this.whizzed = new WeakSet<BulletRound>();
     const isCampaignContract = id >= 1 && id <= 6;
     const pendingSurveillanceId = opts?.surveillanceId ?? null;
     if (
@@ -4574,6 +4577,7 @@ export class Game {
         drag: w.ballisticDrag,
         pierce: w.pierce,
         tracer: p === 0 && this.ballistics.active < 10,
+        meta: { suppressed: isSuppressed },
         onHit: (hit) => this.onBulletImpact(hit, isSuppressed),
         onExit: (hit) => this.onBulletExit(hit),
         onRicochet: (hit, nd) => this.onBulletRicochet(hit, nd),
@@ -4703,7 +4707,8 @@ export class Game {
         round.alive = false;
         return true;
       }
-      if (this.level?.contracts?.hitAtPoint(px, py, pz, effDmg, round.damage < 0.001, this.rig.root.position)) {
+      const quiet = round.opts.meta?.suppressed === true;
+      if (this.level?.contracts?.hitAtPoint(px, py, pz, effDmg, quiet, this.rig.root.position)) {
         this.impactFeedback(isHead ? 0.28 : 0.22, isHead, false);
         if (isHead) this.sfx.headshotPing();
         this.shotsHit++;
