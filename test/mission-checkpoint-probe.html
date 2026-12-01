@@ -1,0 +1,104 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Mission checkpoint probe</title>
+    <style>
+      html, body { margin: 0; background: #0a0d12; color: #e5e7eb; font: 12px/1.45 ui-monospace, monospace; }
+      #wrap { padding: 18px 22px; max-width: 860px; }
+      h1 { font-size: 13px; letter-spacing: .22em; text-transform: uppercase; color: #7dd3fc; margin: 0 0 4px; }
+      .sub { color: #8b93a3; margin-bottom: 14px; }
+      .row { display: flex; gap: 8px; padding: 3px 0; border-bottom: 1px solid rgba(255,255,255,.05); }
+      .ok { color: #34d399; }
+      .bad { color: #f87171; }
+      .name { flex: 0 0 50%; }
+      .val { flex: 1; color: #9aa3b2; }
+      #sum { margin-top: 14px; padding: 8px 10px; border-left: 3px solid #34d399; background: #0f141c; font-weight: 700; letter-spacing: .1em; }
+      #sum.bad { border-left-color: #f87171; }
+    </style>
+  </head>
+  <body>
+    <div id="wrap">
+      <h1>Mission checkpoint · pure-function probe</h1>
+      <div class="sub">capture normalisation · forward-only guard · HUD labels · grace window</div>
+      <div id="rows"></div>
+      <div id="sum">running…</div>
+    </div>
+    <script type="importmap">
+      { "imports": { "three": "/node_modules/three/build/three.module.js", "three/addons/": "/node_modules/three/examples/jsm/" } }
+    </script>
+    <script type="module">
+      import {
+        CHECKPOINT_GRACE_SEC,
+        checkpointLabel,
+        checkpointResumeHint,
+        makeCheckpoint,
+        shouldReplaceCheckpoint,
+      } from "/src/game/missionCheckpoint.ts";
+      import { MISSIONS } from "/src/game/story.ts";
+
+      const rows = [];
+      let failures = 0;
+      const eq = (name, got, want) => {
+        const ok = JSON.stringify(got) === JSON.stringify(want);
+        if (!ok) failures++;
+        rows.push({ name, ok, got, want });
+      };
+
+      const base = { x: 1, y: 2, z: 3, yawDeg: 0, label: "Checkpoint · test", objectiveIndex: 0, missionSec: 4 };
+
+      /* ---- capture normalisation ---- */
+      eq("yaw: negative wraps", makeCheckpoint({ ...base, yawDeg: -90 }).yawDeg, 270);
+      eq("yaw: over a turn wraps", makeCheckpoint({ ...base, yawDeg: 450 }).yawDeg, 90);
+      eq("yaw: keeps fraction", makeCheckpoint({ ...base, yawDeg: 359.5 }).yawDeg, 359.5);
+      eq("clock: never negative", makeCheckpoint({ ...base, missionSec: -12 }).missionSec, 0);
+      eq(
+        "position is carried through untouched",
+        (() => {
+          const c = makeCheckpoint({ ...base, x: -12.25, y: 3.5, z: 88.125 });
+          return [c.x, c.y, c.z];
+        })(),
+        [-12.25, 3.5, 88.125],
+      );
+
+      /* ---- forward-only guard ---- */
+      eq("guard: first capture always lands", shouldReplaceCheckpoint(null, { objectiveIndex: -1, isExtract: false }), true);
+      eq("guard: same slot does not re-capture", shouldReplaceCheckpoint(base, { objectiveIndex: 0, isExtract: false }), false);
+      eq("guard: later slot moves the respawn forward", shouldReplaceCheckpoint(base, { objectiveIndex: 2, isExtract: false }), true);
+      eq("guard: cleared out of order cannot walk it back", shouldReplaceCheckpoint({ ...base, objectiveIndex: 3 }, { objectiveIndex: 1, isExtract: false }), false);
+      eq("guard: extraction never becomes a checkpoint", shouldReplaceCheckpoint(base, { objectiveIndex: 9, isExtract: true }), false);
+      eq("guard: extraction rejected even with no checkpoint", shouldReplaceCheckpoint(null, { objectiveIndex: 0, isExtract: true }), false);
+
+      /* ---- HUD copy ---- */
+      eq("label: insertion", checkpointLabel(-1, 0, ""), "Checkpoint · insertion");
+      eq("label: first slot of four", checkpointLabel(0, 4, "Steal the gem"), "Checkpoint · 1/4 Steal the gem");
+      eq("label: last slot of four", checkpointLabel(3, 4, "Leave the area"), "Checkpoint · 4/4 Leave the area");
+      eq("label: clamps when the index overruns", checkpointLabel(6, 4, "Extra"), "Checkpoint · 4/4 Extra");
+      eq("label: unknown total still reads", checkpointLabel(1, 0, "Scrub"), "Checkpoint · 2/2 Scrub");
+      eq("resume hint: none", checkpointResumeHint(null), null);
+      eq("resume hint: passes the label", checkpointResumeHint({ ...base, label: "Checkpoint · 2/4 Scrub" }), "Checkpoint · 2/4 Scrub");
+      eq("grace window", CHECKPOINT_GRACE_SEC, 2);
+
+      /* ---- shipped mission data can carry checkpoints ---- */
+      for (const m of MISSIONS) {
+        const ids = m.objectives.map((o) => o.id);
+        eq(`M${m.id} objective ids are unique`, ids.length === new Set(ids).size, true);
+        eq(`M${m.id} practice flag is explicit`, typeof m.practice, m.practice === undefined ? "undefined" : "boolean");
+      }
+
+      const out = document.getElementById("rows");
+      for (const r of rows) {
+        const d = document.createElement("div");
+        d.className = "row";
+        const detail = r.ok ? `${JSON.stringify(r.got)}` : `got ${JSON.stringify(r.got)} · want ${JSON.stringify(r.want)}`;
+        d.innerHTML = `<span class="${r.ok ? "ok" : "bad"}">${r.ok ? "✔" : "✘"}</span><span class="name">${r.name}</span><span class="val">${detail}</span>`;
+        out.appendChild(d);
+      }
+      const sum = document.getElementById("sum");
+      sum.textContent = failures === 0 ? `PASS · ${rows.length} checks` : `FAIL · ${failures} of ${rows.length} checks`;
+      sum.className = failures === 0 ? "" : "bad";
+      window.__probe = { checks: rows.length, failures, rows };
+      window.__ready = true;
+    </script>
+  </body>
+</html>

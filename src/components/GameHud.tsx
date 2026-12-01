@@ -505,6 +505,13 @@ export function GameHud({
               ))}
             </div>
 
+            {hud.checkpoint && (
+              <div className="flex items-center gap-1.5 pl-3 font-mono text-[9px] uppercase tracking-[0.18em] text-[#808a9c] drop-shadow-[0_1px_3px_rgba(0,0,0,0.95)]">
+                <span className="text-[#38bdf8]">◇</span>
+                <span className="truncate">{hud.checkpoint.label}</span>
+              </div>
+            )}
+
             {/* radio traffic belongs under the objective chain, not on top of it */}
             {hud.dialogue && <DialogueCard d={hud.dialogue} />}
 

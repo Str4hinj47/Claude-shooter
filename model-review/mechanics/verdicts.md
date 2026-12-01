@@ -57,7 +57,7 @@ player drives closer. Colour changes are uniform updates, no rebuilds.
   bigger deal than it was.
 * Mission 6 (citadel) and mission 5 (HQ) interior props have not been reviewed yet.
 
-## 4. Mission direction (2026-11 pass)
+## 4. Mission direction & checkpoints (2026-11 pass)
 
 Objective staging, the escalation ladder and reinforcement waves are written up in
 `mission-direction.md` (figures `mission-direction-hud.png`, `-hud-sweep.png`, `-briefing.png`,
@@ -67,3 +67,8 @@ probe `test/mission-direction-probe.html`). Two consequences for this file:
   and cutting it stops them permanently;
 * the `top-36` dialogue overlap that hid objectives on 4- and 5-objective missions is fixed by
   putting radio traffic in the same flow column as the objective chain.
+
+Checkpoints are written up separately in `mission-checkpoints.md` (figures
+`mission-checkpoint-hud.png`, `mission-checkpoint-kia.png`, probe
+`test/mission-checkpoint-probe.html`): death now resumes at the last secured objective on the same
+`missionSeq`, without rebuilding the level or replaying the deployment.

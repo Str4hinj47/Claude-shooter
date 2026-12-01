@@ -115,6 +115,12 @@ export function PauseAndEndOverlays({
               <div className="mt-2 font-mono text-xs uppercase tracking-[0.2em] text-[#8a909e]">
                 {hud.mission?.codename} · {hud.mission?.name}
               </div>
+              {hud.checkpoint && (
+                <div className="mt-3 flex items-center gap-2 border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-3 py-1.5 font-mono text-[10px] uppercase tracking-[0.16em] text-[#bae6fd]">
+                  <RotateCcw className="size-3 shrink-0" />
+                  <span className="truncate">{hud.checkpoint.label}</span>
+                </div>
+              )}
             </div>
 
             {endInfo?.reward &&
@@ -134,12 +140,26 @@ export function PauseAndEndOverlays({
                 tone="signal"
                 onClick={() => {
                   onClearEndInfo?.();
-                  gameRef.current?.respawn();
+                  const g = gameRef.current;
+                  // resume where the last objective fell; fall back to a full restart
+                  if (!g?.retryFromCheckpoint()) g?.respawn();
                 }}
               >
                 <RotateCcw className="size-3.5" />
-                Retry mission
+                {hud.checkpoint ? "Retry from checkpoint" : "Retry mission"}
               </TacticalButton>
+              {hud.checkpoint && (
+                <TacticalButton
+                  tone="ghost"
+                  onClick={() => {
+                    onClearEndInfo?.();
+                    gameRef.current?.respawn();
+                  }}
+                >
+                  <RotateCcw className="size-3.5" />
+                  Restart mission
+                </TacticalButton>
+              )}
               {hud.hasOpenWorldReturn && (
                 <TacticalButton
                   tone="ice"

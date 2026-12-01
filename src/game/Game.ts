@@ -28,6 +28,14 @@ import { doorLocalFor, driverAnchors, seatCarOf, type DoorLocal } from "./vehicl
 import type { DriveableVehicle, WestgateVehicleManager } from "./city/VehicleSystem";
 import { Spring, clamp, damp, lerp } from "../character/math";
 import {
+  CHECKPOINT_GRACE_SEC,
+  checkpointLabel,
+  checkpointResumeHint,
+  makeCheckpoint,
+  shouldReplaceCheckpoint,
+  type MissionCheckpoint,
+} from "./missionCheckpoint";
+import {
   compassFromDelta,
   objectiveTally,
   reinforcementBudget,
@@ -263,6 +271,8 @@ export interface HudState {
   mission: MissionHud | null;
   objectives: ObjectiveState[];
   dialogue: DialogueLine | null;
+  /** where "Retry" resumes: null on missions that have not secured a checkpoint yet */
+  checkpoint: { label: string; objectiveIndex: number } | null;
   boss: BossHud | null;
   paused: boolean;
   kills: number;
@@ -905,6 +915,10 @@ export class Game {
   private interactTickCd = 0;
   private destroyableHp = new Map<THREE.Object3D, number>();
   private practiceRespawnT = 0;
+  /** last secured checkpoint (in-place respawn, no level rebuild) */
+  private checkpoint: MissionCheckpoint | null = null;
+  /** seconds of post-respawn damage immunity */
+  private spawnGraceT = 0;
   private nearbyVehicleName: string | null = null;
   private vehCam: CameraSettings = { preset: "close", ...CAMERA_PRESETS.close };
   private freeCamera = { sensitivity: 1, autoCenter: false };
@@ -1710,6 +1724,8 @@ export class Game {
     this.reinforcements.clear();
     this.directionHudT = 0;
     this.directionDirty = true;
+    this.checkpoint = null;
+    this.spawnGraceT = 0;
     this.paused = false;
     this.enemies = [];
     this.enemyHits = [];
@@ -2033,6 +2049,7 @@ export class Game {
       }
     } catch {}
     this.phase = "ready";
+    this.captureCheckpoint(-1, checkpointLabel(-1, 0, ""));
     if (pendingContractId !== null) {
       const def = MISSIONS.find((m) => m.id === pendingContractId);
       if (def) {
@@ -2877,6 +2894,8 @@ export class Game {
    */
   damage(n: number, angle: number, impact?: THREE.Vector3, kind: "bullet" | "melee" | "blast" = "bullet") {
     if (!this.rig || this.rig.dead || this.phase !== "ready") return;
+    // checkpoint respawn grace: enough to break contact, not enough to fight an army from
+    if (this.spawnGraceT > 0) return;
     const inPitBout = !!this.level?.fightPit?.isBoutInProgress;
     const scaled = n * this.stats.damageTakenMult;
     const absorbed = !inPitBout && this.armor > 0 ? Math.min(this.armor, scaled * 0.7) : 0;
@@ -3026,6 +3045,126 @@ export class Game {
   }
 
   /** story missions: full rebuild; practice: quick reset */
+  /* ---------------------------------------------------------------- *
+   * Checkpoints
+   * ---------------------------------------------------------------- */
+
+  /**
+   * Remember where the operative stood the moment a slot was secured. The world is *not*
+   * snapshotted: dead guards stay dead and wrecked props stay wrecked, so a respawn drops the
+   * player back into the compound they already fought through, not into a reset one.
+   */
+  private captureCheckpoint(objectiveIndex: number, label: string, isExtract = false) {
+    const p = this.rig?.root.position;
+    const mDef = this.activeContract?.def ?? this.mission;
+    if (!p || !mDef || mDef.practice) return;
+    if (!shouldReplaceCheckpoint(this.checkpoint, { objectiveIndex, isExtract })) return;
+    this.checkpoint = makeCheckpoint({
+      x: p.x,
+      y: p.y,
+      z: p.z,
+      yawDeg: THREE.MathUtils.radToDeg(this.rig?.aimYaw ?? 0),
+      label,
+      objectiveIndex,
+      missionSec: this.missionElapsedSec,
+    });
+    this.emitHud();
+  }
+
+  /** True when a death can be answered with an in-place respawn instead of a level rebuild. */
+  canRetryFromCheckpoint(): boolean {
+    // a compound contract runs on the open-world mission object, so judge the contract's def
+    const def = this.activeContract?.def ?? this.mission;
+    if (!def || def.practice) return false;
+    return Boolean(this.checkpoint && this.rig?.dead && this.phase === "dead");
+  }
+
+  /**
+   * K.I.A. → back on your feet at the last secured checkpoint: same mission, same world state,
+   * full kit, two seconds of grace to break contact. Returns false when there is nothing to
+   * resume from (the caller then falls back to a full mission restart).
+   */
+  retryFromCheckpoint(): boolean {
+    const cp = this.checkpoint;
+    const rig = this.rig;
+    const level = this.level;
+    if (!cp || !rig || !level || !this.canRetryFromCheckpoint()) return false;
+
+    // step out of whatever we were sitting in when we died
+    this.mountAnim = null;
+    this.mountAnchors = null;
+    this.mountVehicle = null;
+    this.seatAnchors = null;
+    this.mountApproach = null;
+    this.seatDoor = null;
+    if (level.vehicles?.activeVehicle) level.vehicles.exitVehicle();
+    if (level.aircraft?.activeAircraft) level.aircraft.exitAircraft();
+    if (level.boats?.activeBoat) level.boats.exitBoat();
+    rig.setVisible(true);
+
+    // clear transient combat state so the respawn is not inside last frame's explosion
+    this.ballistics.clear();
+    this.grenades?.clear();
+    this.bossMortarActive = false;
+    this.bossMortarCd = 0;
+    for (const ms of this.bossMortarStrikes) {
+      this.missionRoot.remove(ms.ring);
+      ms.ring.geometry.dispose();
+      (ms.ring.material as THREE.Material).dispose();
+    }
+    this.bossMortarStrikes = [];
+    this.bossSmokeT = 0;
+    this.bossSmokePos = null;
+    this.damageFlash = 0;
+    this.camTrauma = 0;
+    this.suppression = 0;
+    this.outOfCombatT = 0;
+    this.practiceRespawnT = 0;
+    this.cinematicState = null;
+    this.dialogueQueue = [];
+    this.dialogue = null;
+    this.stopDialogueAudio();
+    this.holstered = false;
+    this.crouchToggle = false;
+    this.mapOpen = false;
+    this.weaponWheelOpen = false;
+
+    // full kit: a checkpoint is a resupply, not a continuation of the bleeding
+    this.stats = getPlayerStats();
+    this.maxHealth = this.stats.maxHp;
+    this.health = this.maxHealth;
+    this.armor = this.maxArmor;
+    this.stamina = this.maxStamina;
+    this.staminaExhausted = false;
+    this.woundLeg = this.woundArm = this.woundTorso = 0;
+    this.bleedAcc = 0;
+
+    // stand him back up on solid ground at the checkpoint
+    const gy = level.groundHeightAt(cp.x, cp.z, cp.y + 2);
+    const pos = new THREE.Vector3(cp.x, Number.isFinite(gy) ? gy : cp.y, cp.z);
+    rig.respawn(pos);
+    const sv = loadSave();
+    rig.setWeaponConfigs(sv.weaponConfigs);
+    this.weaponConfigs = sv.weaponConfigs ?? {};
+    rig.setAppearance(sv.appearance);
+    this.applyStatsToRig(sv);
+    this.resetWeapons();
+    const yaw = THREE.MathUtils.degToRad(cp.yawDeg);
+    rig.aimYaw = yaw;
+    this.yaw = this.camYaw = yaw;
+    this.pitch = this.camPitch = 0.05;
+
+    this.spawnGraceT = CHECKPOINT_GRACE_SEC;
+    this.phase = "ready";
+    this.paused = false;
+    this.pausedRendered = false;
+    this.activityToast = { title: "CHECKPOINT", subtitle: cp.label, accent: "#38bdf8" };
+    this.activityToastTimer = 2.8;
+    this.emitHud();
+    this.requestLock(true);
+    return true;
+  }
+
   respawn() {
     if (!this.mission) return;
     this.ballistics.clear();
@@ -3450,6 +3589,8 @@ export class Game {
     this.activityToastTimer = tally.allDone ? 4.6 : 3.2;
     this.sfx.interactDone();
     this.directionDirty = true;
+    const slot = this.objectives.indexOf(o);
+    this.captureCheckpoint(slot, checkpointLabel(slot, tally.total, o.label), o.id === "extract");
   }
 
   /** Keeps `stage` / `active` / `dist` / `hint` fresh so the HUD can point the player. */
@@ -4021,6 +4162,8 @@ export class Game {
     this.reinforcements.clear();
     this.directionHudT = 0;
     this.directionDirty = true;
+    this.checkpoint = null;
+    this.spawnGraceT = 0;
     this.dialogueQueue = [];
     this.dialogue = null;
 
@@ -4049,6 +4192,8 @@ export class Game {
       this.objectives[0].done = true;
       this.objectives[0].progress = 1;
       this.activeContract.stage = "infiltrate";
+      this.checkpoint = null;
+      this.captureCheckpoint(-1, "Checkpoint · compound entry");
       void this.spawnContractEncounter();
       this.activityToast = {
         title: `${def.codename} · ${def.name}`,
@@ -4276,6 +4421,8 @@ export class Game {
           this.approachBeacon = null;
         }
         ac.stage = "infiltrate";
+        this.checkpoint = null;
+        this.captureCheckpoint(-1, "Checkpoint · compound entry");
         void this.spawnContractEncounter();
         this.activityToast = {
           title: `${def.codename} · ON SITE`,
@@ -5677,6 +5824,7 @@ export class Game {
     if (this.driveByCd > 0) this.driveByCd = Math.max(0, this.driveByCd - rawDt);
     if (this.phase === "ready") {
       this.missionElapsedSec += rawDt;
+      if (this.spawnGraceT > 0) this.spawnGraceT = Math.max(0, this.spawnGraceT - rawDt);
       const k = this.keys;
       const activeVeh = vehicles?.activeVehicle ?? null;
       const activeAir = this.level?.aircraft?.activeAircraft ?? null;
@@ -8988,6 +9136,9 @@ export class Game {
       mission: hudMission,
       objectives: this.objectives,
       dialogue: this.dialogue,
+      checkpoint: this.checkpoint
+        ? { label: checkpointResumeHint(this.checkpoint) ?? this.checkpoint.label, objectiveIndex: this.checkpoint.objectiveIndex }
+        : null,
       boss,
       paused: this.paused,
       kills: this.killed,
