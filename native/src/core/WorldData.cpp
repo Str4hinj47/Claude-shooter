@@ -477,9 +477,18 @@ void WorldData::expandProceduralArchitecture() {
         addLocalBox(ci, false, kd.pos, rootQ, px, h * 0.5f, -d * 0.5f - 0.08f, 0.32f, h, 0.22f, idQ, darkSteel);
         addLocalBox(ci, false, kd.pos, rootQ, px, h * 0.5f,  d * 0.5f + 0.08f, 0.32f, h, 0.22f, idQ, darkSteel);
       }
-      const float bandStep = std::max(7.2f, h / 5.0f);
+      // A string course is a projecting moulding on the four facades, not a floor plate. These
+      // used to be emitted as one w+0.45 x 0.36 x d+0.45 slab per 7.2 m of height, so every kit
+      // tower carried a stack of 19 m wide stone plates hanging out over its own roof and over
+      // the street - the "wide plates" that read as geometry errors from street level and air.
+      const float bandStep = std::max(9.0f, h / 4.0f);
+      const float bt = 0.20f;   // projection off the wall
+      const float bh = 0.24f;   // moulding height
       for (float by = bandStep; by < h - 1.5f; by += bandStep) {
-        addLocalBox(ci, false, kd.pos, rootQ, 0.0f, by, 0.0f, w + 0.45f, 0.36f, d + 0.45f, idQ, stoneBase);
+        addLocalBox(ci, false, kd.pos, rootQ, 0.0f, by, d * 0.5f + bt * 0.5f, w + bt * 2.0f, bh, bt, idQ, stoneBase);
+        addLocalBox(ci, false, kd.pos, rootQ, 0.0f, by, -d * 0.5f - bt * 0.5f, w + bt * 2.0f, bh, bt, idQ, stoneBase);
+        addLocalBox(ci, false, kd.pos, rootQ, -w * 0.5f - bt * 0.5f, by, 0.0f, bt, bh, d + bt * 2.0f, idQ, stoneBase);
+        addLocalBox(ci, false, kd.pos, rootQ, w * 0.5f + bt * 0.5f, by, 0.0f, bt, bh, d + bt * 2.0f, idQ, stoneBase);
       }
       if (kd.balconies && w >= 9.0f && h >= 10.0f && h <= 30.0f) {
         const float floorStep = std::max(5.2f, h / 4.0f);

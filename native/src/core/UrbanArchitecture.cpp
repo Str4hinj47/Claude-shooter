@@ -4127,7 +4127,10 @@ void buildRealUrbanArchitecture(WorldData& world) {
     const glm::vec3 o(gb.pos.x, gb.pos.y, gb.pos.z);
     const float w = gb.w;
     const float dd = gb.d;
-    const float band = dense ? 11.0f : 6.0f;
+    // An 11 m apron on every side made each building sit in a stone plateau; on a slope the slab
+    // was also held at the building's base height, so it hung out over the falling ground as a
+    // thin floating plate. Real aprons are a couple of metres, and they follow the ground.
+    const float band = dense ? 4.6f : 3.6f;
     // front / back bands run the full width; side bands run only the depth so
     // the four slabs never share a coplanar face (no z-fighting at the corners)
     // Test the band at three stations along its length: a single centre probe
@@ -4147,18 +4150,46 @@ void buildRealUrbanArchitecture(WorldData& world) {
     };
     const float halfLenFB = (w + band * 2.0f) * 0.5f - band * 0.5f;
     const float halfLenLR = dd * 0.5f - band * 0.5f;
+    // Slabs are cut into short segments, each dropped onto the ground it covers, and segments whose
+    // ground has fallen away from the building base are skipped. Flat lots get a flush apron; a
+    // hillside no longer gets a paper-thin plate cantilevered out over the slope.
+    const float cosYaw = std::cos(gb.yaw);
+    const float sinYaw = std::sin(gb.yaw);
+    auto apronRun = [&](bool alongZ, float lx0, float lz0, float len, float bandW, bool kerb) {
+      const int segs = std::max(1, static_cast<int>(std::ceil(len / 3.0f)));
+      const float segLen = len / static_cast<float>(segs);
+      for (int si = 0; si < segs; ++si) {
+        const float u = -len * 0.5f + segLen * (static_cast<float>(si) + 0.5f);
+        const float lx = alongZ ? lx0 : u;
+        const float lz = alongZ ? u : lz0;
+        const float wx = o.x + cosYaw * lx + sinYaw * lz;
+        const float wz = o.z - sinYaw * lx + cosYaw * lz;
+        const float gy = world.heightfield.sampleHeight(wx, wz);
+        if (std::fabs(gy - gb.pos.y) > 1.35f) continue;
+        const glm::vec3 segO(o.x, gy, o.z);
+        if (alongZ) {
+          B.lbox(segO, gb.yaw, lx, 0.045f, lz, bandW, 0.09f, segLen + 0.06f, apron);
+        } else {
+          B.lbox(segO, gb.yaw, lx, 0.045f, lz, segLen + 0.06f, 0.09f, bandW, apron);
+        }
+        if (kerb) {
+          const float kSign = (lz0 >= 0.0f) ? 1.0f : -1.0f;
+          const float kOff = lz0 + kSign * (bandW * 0.5f);
+          B.lbox(segO, gb.yaw, lx, 0.10f, kOff, segLen + 0.06f, 0.14f, 0.20f, kConcreteDk);
+        }
+      }
+    };
     for (int fb = 0; fb < 2; ++fb) {
       const float lz = (fb == 0 ? 1.0f : -1.0f) * (dd * 0.5f + band * 0.5f - 0.30f);
       if (!bandClear(0.0f, lz, halfLenFB, band * 0.5f)) continue;
       if (onCarriageway(o.x + sinY * lz, o.z + cosY * lz, nullptr)) continue;
-      B.lbox(o, gb.yaw, 0.0f, 0.045f, lz, w + band * 2.0f, 0.09f, band, apron);
-      B.lbox(o, gb.yaw, 0.0f, 0.10f, lz + (fb == 0 ? 1.0f : -1.0f) * (band * 0.5f), w + band * 2.0f, 0.14f, 0.20f, kConcreteDk);
+      apronRun(false, 0.0f, lz, w + band * 2.0f, band, true);
     }
     for (int lr = 0; lr < 2; ++lr) {
       const float lx = (lr == 0 ? 1.0f : -1.0f) * (w * 0.5f + band * 0.5f - 0.30f);
       if (!bandClear(lx, 0.0f, halfLenLR, band * 0.5f)) continue;
       if (onCarriageway(o.x + cosY * lx, o.z - sinY * lx, nullptr)) continue;
-      B.lbox(o, gb.yaw, lx, 0.045f, 0.0f, band, 0.09f, dd, apron);
+      apronRun(true, lx, 0.0f, dd, band, false);
     }
   }
 
